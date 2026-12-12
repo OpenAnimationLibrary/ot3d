@@ -202,6 +202,8 @@ void orientationConstraints(const QString &directory) {
   TPersist *data = nullptr;
   {
     TIStream in(saved);
+    // Raw Xsheet fixtures have no TNZ header to select modern scene units.
+    in.setVersion(VersionNumber(71, 1));
     in >> data;
   }
   std::unique_ptr<TPersist> owner(data);
@@ -502,6 +504,8 @@ int main(int argc, char **argv) {
     TPersist *data = nullptr;
     {
       TIStream in(saved);
+      // Raw Xsheet fixtures have no TNZ header to select modern scene units.
+      in.setVersion(VersionNumber(71, 1));
       in >> data;
     }
     std::unique_ptr<TPersist> restoredOwner(data);
