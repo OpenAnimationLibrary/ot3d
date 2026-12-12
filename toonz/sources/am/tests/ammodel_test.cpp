@@ -115,6 +115,9 @@ DiffuseColor=255 0 0
         "five-point patch center rasterized as a hole");
   otam::Limits budget;
   budget.triangles = 5 * 3 * 3 - 1;
+  check(otam::previewMesh(doc, 0, 3, budget).triangles.size() == 28,
+        "five-point preview did not adapt to triangle budget");
+  budget.triangles = 6;
   rejects([&] { otam::previewMesh(doc, 0, 3, budget); });
 }
 

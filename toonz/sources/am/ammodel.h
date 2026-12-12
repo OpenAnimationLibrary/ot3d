@@ -22,7 +22,7 @@ using Matrix = std::array<double, 16>;  // Row major; column vectors.
 
 struct Limits {
   std::size_t bytes     = 64 * 1024 * 1024;
-  std::size_t records   = 1000000;
+  std::size_t records   = 4000000;
   std::size_t triangles = 500000;
   unsigned depth        = 64;
 };

@@ -15,12 +15,14 @@ inline bool canConnectFxPort(const TFxPort *port, TFx *fx) {
   return !policy || policy->canConnect(fx);
 }
 
-// Shared with Multiple Models: dynamically grown ports retain their type.
+// Dynamic groups normally use raster ports. Typed groups must retain their
+// connection policy when the schematic grows, or a scene is cloned/loaded.
 class TFxDynamicPortFactory {
 public:
   virtual ~TFxDynamicPortFactory()                    = default;
   virtual TFxPort *createDynamicPort(int group) const = 0;
 };
+
 inline TFxPort *createDynamicFxPort(const TFx *fx, int group) {
   const auto *factory = dynamic_cast<const TFxDynamicPortFactory *>(fx);
   return factory ? factory->createDynamicPort(group) : new TRasterFxPort;

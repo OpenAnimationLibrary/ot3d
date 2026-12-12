@@ -338,6 +338,7 @@ TFx *TFx::clone(TFx *fx, bool recursive) const {
 
       int groupIdx = namedPort.second->getGroupIndex();
       if (groupIdx >= 0 && !fx->getInputPort(namedPort.first)) {
+        // addInputPort takes ownership, including on failure.
         fx->addInputPort(namedPort.first, createDynamicFxPort(fx, groupIdx),
                          groupIdx);
       }

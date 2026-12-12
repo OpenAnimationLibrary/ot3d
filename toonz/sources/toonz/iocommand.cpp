@@ -5,6 +5,7 @@
 #include "iocommand.h"
 
 #include "amactionmenu.h"
+#include "amchoreography.h"
 #include "vectoractionmenu.h"
 
 // Toonz includes
@@ -107,6 +108,9 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QTemporaryFile>
+#include <QCryptographicHash>
+#include <QSaveFile>
+#include <QProgressDialog>
 
 // boost includes
 #include <boost/optional.hpp>
@@ -494,8 +498,32 @@ void placeModel(TXsheet *xsheet, int column,
   object->getParam(TStageObject::T_Z)->setDefaultValue(position[2]);
 }
 
+void placeChoreographyModel(TXsheet *xsheet, int column,
+                            const otam::ChoreographyInstance &instance) {
+  auto *object = xsheet->getStageObject(TStageObjectId::ColumnId(column));
+  object->setName(instance.name);
+  // Native model geometry uses centimeters. Stage XY channels use inches;
+  // Z uses stage units (72 per inch), matching amModelPlacement().
+  object->getParam(TStageObject::T_X)
+      ->setDefaultValue(instance.position[0] / 2.54);
+  object->getParam(TStageObject::T_Y)
+      ->setDefaultValue(instance.position[1] / 2.54);
+  object->getParam(TStageObject::T_Z)
+      ->setDefaultValue(instance.position[2] * Stage::inch / 2.54);
+  object->getParam(TStageObject::T_RotationX)
+      ->setDefaultValue(instance.rotation[0]);
+  object->getParam(TStageObject::T_RotationY)
+      ->setDefaultValue(instance.rotation[1]);
+  object->getParam(TStageObject::T_Angle)
+      ->setDefaultValue(instance.rotation[2]);
+  object->getParam(TStageObject::T_ScaleX)->setDefaultValue(instance.scale[0]);
+  object->getParam(TStageObject::T_ScaleY)->setDefaultValue(instance.scale[1]);
+  object->getParam(TStageObject::T_ScaleZ)->setDefaultValue(instance.scale[2]);
+}
+
 class LoadLevelUndo final : public TUndo {
   std::optional<std::array<double, 3>> m_modelPosition;
+  std::optional<otam::ChoreographyInstance> m_choreographyInstance;
   TXshLevelP m_level;
   TFilePath m_levelSetFolder;
   int m_row, m_col, m_rowCount;
@@ -519,6 +547,9 @@ public:
   void setIsFirstTime(bool flag) { m_isFirstTime = flag; }
   void setModelPosition(const std::array<double, 3> &position) {
     m_modelPosition = position;
+  }
+  void setChoreographyInstance(const otam::ChoreographyInstance &instance) {
+    m_choreographyInstance = instance;
   }
   void setCells(TXsheet *xsh, int row, int col, int rowCount) {
     m_row      = row;
@@ -581,6 +612,8 @@ public:
       xsh->setCells(m_row, m_col, m_rowCount, &m_cells[0]);
     }
     if (m_modelPosition) placeModel(xsh, m_col, *m_modelPosition);
+    if (m_choreographyInstance)
+      placeChoreographyModel(xsh, m_col, *m_choreographyInstance);
     app->getCurrentXsheet()->notifyXsheetChanged();
     if (app->getCurrentFrame()->isEditingLevel() &&
         app->getCurrentLevel()->getLevel() == 0)
@@ -1103,7 +1136,8 @@ TXshLevel *loadLevel(
     bool expose, std::vector<TFrameId> &fIds, TFrameId xFrom = TFrameId(),
     TFrameId xTo = TFrameId(), std::wstring levelName = L"", int step = -1,
     int inc = -1, int frameCount = -1, bool doesFileActuallyExist = true,
-    const std::optional<std::array<double, 3>> &modelPosition = std::nullopt) {
+    const std::optional<std::array<double, 3>> &modelPosition = std::nullopt,
+    const otam::ChoreographyInstance *choreographyInstance    = nullptr) {
   TFilePath actualPath = scene->decodeFilePath(rd.m_path);
 
   LoadLevelUndo *undo                  = 0;
@@ -1119,7 +1153,7 @@ TXshLevel *loadLevel(
   std::wstring name = actualPath.getWideName();
 
   const bool removeUnused =
-      isFirstTime && expose && !modelPosition &&
+      isFirstTime && expose && !modelPosition && !choreographyInstance &&
       Preferences::instance()->isAutoRemoveUnusedLevelsEnabled();
   const bool isAM = actualPath.getType() == "mdl";
   if (removeUnused && !isAM) {
@@ -1220,7 +1254,7 @@ TXshLevel *loadLevel(
           TXshColumn::toColumnType(levelType);
       bool columnInserted = false;
       auto *target        = scene->getXsheet()->getColumn(col0);
-      if (modelPosition) {
+      if (modelPosition || choreographyInstance) {
         xsh->insertColumn(col0);
         columnInserted = true;
       } else if (target && target->getCellColumn() && !target->isEmpty()) {
@@ -1249,6 +1283,10 @@ TXshLevel *loadLevel(
       if (modelPosition) {
         placeModel(xsh, col0, *modelPosition);
         undo->setModelPosition(*modelPosition);
+      }
+      if (choreographyInstance) {
+        placeChoreographyModel(xsh, col0, *choreographyInstance);
+        undo->setChoreographyInstance(*choreographyInstance);
       }
     }
     if ((row1 != -1 || col1 != -1) && xl->getSimpleLevel())
@@ -3819,6 +3857,175 @@ public:
 } saveProjectTemplate;
 
 //-----------------------------------------------------------------------------
+
+namespace {
+QByteArray readChoreographyResource(const QString &path) {
+  QFile file(path);
+  if (!file.open(QIODevice::ReadOnly))
+    throw std::runtime_error("Cannot read A:M resource: " + path.toStdString());
+  const auto budget = qint64(otam::Limits().bytes);
+  if (file.size() <= 0 || file.size() > budget)
+    throw std::runtime_error(
+        "A:M resource is empty or exceeds the source size limit: " +
+        path.toStdString());
+  auto bytes = file.read(budget + 1);
+  if (bytes.size() > budget || file.error() != QFileDevice::NoError)
+    throw std::runtime_error("Could not read the complete A:M resource: " +
+                             path.toStdString());
+  return bytes;
+}
+
+class ImportAMChoreography final : public MenuItemHandler {
+public:
+  ImportAMChoreography() : MenuItemHandler(MI_ImportAMChoreography) {}
+  void execute() override {
+    auto *app = TApp::instance();
+    if (app->getCurrentFrame()->isEditingLevel() ||
+        app->getCurrentXsheet()->getXsheet() !=
+            app->getCurrentScene()->getScene()->getXsheet()) {
+      DVGui::warning(QObject::tr(
+          "Switch to the top scene Xsheet to import a choreography."));
+      return;
+    }
+    const auto path = QFileDialog::getOpenFileName(
+        app->getMainWindow(), QObject::tr("Import A:M Choreography"), QString(),
+        QObject::tr("Animation:Master Choreographies (*.cho *.CHO)"));
+    if (path.isEmpty()) return;
+    try {
+      const auto bytes        = readChoreographyResource(path);
+      const auto choreography = otam::parseChoreography(
+          std::string(bytes.constData(), std::size_t(bytes.size())));
+      auto *scene          = app->getCurrentScene()->getScene();
+      const QDir sourceDir = QFileInfo(path).absoluteDir();
+      std::map<std::size_t, TFilePath> paths;
+      // Resolve each unique source once. Instances keep only a source index;
+      // geometry and the native preview mesh are shared by all its columns.
+      for (const auto &instance : choreography.instances) {
+        if (paths.count(instance.model)) continue;
+        const auto &model = choreography.models.at(instance.model);
+        QString modelPath;
+        if (!model.source.empty()) {
+          const auto source = QByteArray::fromStdString(model.source);
+          const auto digest =
+              QCryptographicHash::hash(source, QCryptographicHash::Sha256)
+                  .toHex();
+          const auto coded =
+              TFilePath("+extras") + TFilePath("AM-Choreography") +
+              TFilePath((QString::fromLatin1(digest) + ".mdl").toStdWString());
+          modelPath = scene->decodeFilePath(coded).getQString();
+          const QFileInfo info(modelPath);
+          if (info.exists()) {
+            if (readChoreographyResource(modelPath) != source)
+              throw std::runtime_error("An extracted model has changed: " +
+                                       modelPath.toStdString());
+          } else {
+            if (!QDir().mkpath(info.absolutePath()))
+              throw std::runtime_error(
+                  "Could not create the extracted model folder");
+            QSaveFile output(modelPath);
+            if (!output.open(QIODevice::WriteOnly) ||
+                output.write(source) != source.size() || !output.commit())
+              throw std::runtime_error("Could not save an embedded model: " +
+                                       modelPath.toStdString());
+          }
+        } else {
+          auto reference = QString::fromStdString(model.path);
+          reference.replace('\\', '/');
+          modelPath = QDir::isAbsolutePath(reference)
+                          ? reference
+                          : sourceDir.filePath(reference);
+          if (!QFileInfo(modelPath).isFile()) {
+            // Moving an A:M package often invalidates an absolute Windows path.
+            const auto beside =
+                sourceDir.filePath(QFileInfo(reference).fileName());
+            if (QFileInfo(beside).isFile())
+              modelPath = beside;
+            else {
+              modelPath = QFileDialog::getOpenFileName(
+                  app->getMainWindow(),
+                  QObject::tr("Locate A:M Model: %1").arg(reference),
+                  sourceDir.absolutePath(),
+                  QObject::tr("Animation:Master Models (*.mdl *.MDL)"));
+              if (modelPath.isEmpty()) return;
+            }
+          }
+          if (QFileInfo(modelPath).suffix().compare("mdl",
+                                                    Qt::CaseInsensitive) != 0)
+            throw std::runtime_error(
+                "A choreography model must reference an .mdl file");
+        }
+        paths.emplace(
+            instance.model,
+            TFilePath(QFileInfo(modelPath).canonicalFilePath().toStdWString()));
+      }
+      const int row = app->getCurrentFrame()->getFrameIndex();
+      int column    = std::max(0, app->getCurrentColumn()->getColumnIndex());
+      int loaded    = 0;
+      std::set<TFilePath> failedSources;
+      QProgressDialog progress(
+          QObject::tr("Loading A:M models…"), QObject::tr("Cancel"), 0,
+          int(choreography.instances.size()), app->getMainWindow());
+      progress.setWindowModality(Qt::WindowModal);
+      progress.setMinimumDuration(0);
+      int processed = 0;
+      {
+        TUndoScopedBlock undo;
+        for (const auto &instance : choreography.instances) {
+          progress.setValue(processed++);
+          QApplication::processEvents();
+          if (progress.wasCanceled()) break;
+          progress.setLabelText(
+              QObject::tr("Loading %1")
+                  .arg(QString::fromStdString(instance.name)));
+          const auto &modelPath = paths.at(instance.model);
+          if (failedSources.count(modelPath)) continue;
+          IoCmd::LoadResourceArguments::ResourceData rd(modelPath);
+          std::vector<TFrameId> fids{TFrameId(1)};
+          int endColumn     = -1;
+          const auto &model = choreography.models.at(instance.model);
+          const auto levelName =
+              model.source.empty()
+                  ? std::wstring()
+                  : QString::fromStdString(model.name).toStdWString();
+          auto *level =
+              loadLevel(scene, rd, TFilePath(), row, column, -1, endColumn,
+                        true, fids, TFrameId(1), TFrameId(1), levelName, 1, 1,
+                        1, true, std::nullopt, &instance);
+          if (!level) {
+            failedSources.insert(modelPath);
+            continue;
+          }
+          ++loaded;
+          ++column;
+        }
+      }
+      progress.close();
+      if (loaded) {
+        app->getCurrentXsheet()->notifyXsheetChanged();
+        app->getCurrentScene()->notifyCastChange();
+        app->getCurrentScene()->setDirtyFlag(true);
+        app->getCurrentColumn()->setColumnIndex(column - 1);
+        app->getCurrentTool()->onImageChanged(
+            (TImage::Type)app->getCurrentImageType());
+      }
+      QString message =
+          QObject::tr(
+              "Imported %1 of %2 model instances as columns.\n"
+              "This imports the starting layout only. Cameras, lights, "
+              "constraints and animation are not imported.")
+              .arg(loaded)
+              .arg(qulonglong(choreography.instances.size()));
+      for (const auto &warning : choreography.warnings)
+        message += "\n" + QString::fromStdString(warning);
+      DVGui::info(message);
+    } catch (const TException &e) {
+      DVGui::error(QString::fromStdWString(e.getMessage()));
+    } catch (const std::exception &e) {
+      DVGui::error(QString::fromUtf8(e.what()));
+    }
+  }
+} importAMChoreography;
+}  // namespace
 
 class OpenRecentSceneFileCommandHandler final : public MenuItemHandler {
 public:
