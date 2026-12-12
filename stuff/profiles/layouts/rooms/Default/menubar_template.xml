@@ -265,6 +265,8 @@
     <menu title="View">
         <command>MI_ViewTable</command>
         <command>MI_ViewCamera</command>
+        <command>MI_3DWireframe</command>
+        <command>MI_Frame3DGroupCamera</command>
         <command>MI_ViewColorcard</command>
         <command>MI_ViewBBox</command>
         <separator/>

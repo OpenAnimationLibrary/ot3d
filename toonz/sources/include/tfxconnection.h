@@ -1,5 +1,6 @@
 #pragma once
 #include "tfx.h"
+#include "trasterfx.h"
 
 // Optional policy separate from TFxPort: do not change existing plugin vtables.
 class TFxPortConnectionPolicy {
@@ -12,4 +13,15 @@ inline bool canConnectFxPort(const TFxPort *port, TFx *fx) {
   if (!port) return false;
   const auto *policy = dynamic_cast<const TFxPortConnectionPolicy *>(port);
   return !policy || policy->canConnect(fx);
+}
+
+// Shared with Multiple Models: dynamically grown ports retain their type.
+class TFxDynamicPortFactory {
+public:
+  virtual ~TFxDynamicPortFactory()                    = default;
+  virtual TFxPort *createDynamicPort(int group) const = 0;
+};
+inline TFxPort *createDynamicFxPort(const TFx *fx, int group) {
+  const auto *factory = dynamic_cast<const TFxDynamicPortFactory *>(fx);
+  return factory ? factory->createDynamicPort(group) : new TRasterFxPort;
 }

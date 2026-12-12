@@ -248,6 +248,46 @@ void RenderScene::setSurfaceShader(SurfaceShader shader) {
   };
 }
 
+std::vector<SceneSource> depthSources(const RenderScene &root,
+                                      const int *canceled) {
+  std::vector<SceneSource> result;
+  std::function<void(const RenderScene &, SceneSource, unsigned)> visit;
+  visit = [&](const RenderScene &scene, SceneSource placement, unsigned depth) {
+    if (canceled && *canceled) return;
+    require(depth < 64, "3D group nesting exceeds 64");
+    require(result.size() < 10000, "3D group exceeds 10000 model sources");
+    if (depth) {
+      for (int k = 0; k < 3; ++k)
+        placement.colorScale[k] =
+            1 - (1 - placement.colorScale[k]) * (1 - scene.colorScale[k]);
+      placement.colorScale[3] *= scene.colorScale[3];
+    }
+    if (!scene.triangles.empty()) {
+      require(scene.layers.empty(), "3D groups cannot also contain triangles");
+      if (!result.empty())
+        require(
+            result.front().scene->depthSpace == scene.depthSpace,
+            "Shared 3D depth requires a common camera/projection. Use native "
+            "model columns with the scene camera, or disable Shared Depth.");
+      placement.scene = &scene;
+      result.push_back(placement);
+    }
+    for (const auto &layer : scene.layers) {
+      if (!layer.scene) continue;
+      auto child    = placement;
+      const auto &a = placement.affine;
+      const auto &b = layer.affine;
+      child.affine  = {{a[0] * b[0] + a[1] * b[3], a[0] * b[1] + a[1] * b[4],
+                        a[0] * b[2] + a[1] * b[5] + a[2],
+                        a[3] * b[0] + a[4] * b[3], a[3] * b[1] + a[4] * b[4],
+                        a[3] * b[2] + a[4] * b[5] + a[5]}};
+      visit(*layer.scene, child, depth + 1);
+    }
+  };
+  visit(root, {}, 0);
+  return result;
+}
+
 RenderScene prepareRender(const Asset &asset, const RenderOptions &o,
                           const int *canceled) {
   for (double v : o.position) require(std::isfinite(v), "Non-finite GLB position.");
@@ -275,6 +315,28 @@ RenderScene prepareRender(const Asset &asset, const RenderOptions &o,
           "GLB animation time must be finite.");
 
   RenderScene out;
+  out.depthSpace = {1, double(o.perspective), o.cameraDistance,
+                    o.perspective ? o.fieldOfView : o.orthoHeight};
+  for (const auto &t : o.transforms)
+    if (t.camera) {
+      out.depthSpace.insert(out.depthSpace.end(), t.position.begin(),
+                            t.position.end());
+      out.depthSpace.insert(out.depthSpace.end(), t.rotation.begin(),
+                            t.rotation.end());
+      out.depthSpace.insert(out.depthSpace.end(), t.scale.begin(),
+                            t.scale.end());
+    }
+  out.viewerUnitsPerWorldUnit = 100;
+  out.unprojectPoint          = [o](const ProjectedVertex &v) {
+    const double factor =
+        o.perspective
+                     ? ProjectionHeight / (2 * std::tan(o.fieldOfView * Pi / 360))
+                     : ProjectionHeight / o.orthoHeight;
+    const double z = o.perspective ? -1 / v.depth : v.depth;
+    const double k = o.perspective ? factor / -z : factor;
+    const auto p   = Instance(o).worldSpace({v.x / k, v.y / k, z});
+    return std::array<double, 3>{{p.x, p.y, p.z}};
+  };
   require(o.colors.empty() || o.colors.size() == asset.materials.size() + 1,
           "GLB material color count does not match the asset.");
   for (const auto &color : o.colors)
@@ -803,19 +865,21 @@ struct ContourSample {
   double dx = 0, dy = 0;
   std::size_t triangle = 0;
   float a = 0, b = 0, alpha = 0;
+  const RenderScene *source = nullptr;
 };
 
 float contourIllumination(const RenderScene &scene, const ContourSample &sample,
                           bool imageBasedLighting) {
-  const auto &triangle = scene.triangles[sample.triangle];
+  const auto &source   = sample.source ? *sample.source : scene;
+  const auto &triangle = source.triangles[sample.triangle];
   float illumination   = triangle.illumination;
-  if (scene.surfaceShader && sample.triangle < scene.surfaceCount) {
-    const auto surface = scene.surfaceShader(
+  if (source.surfaceShader && sample.triangle < source.surfaceCount) {
+    const auto surface = source.surfaceShader(
         sample.triangle, {{sample.a, sample.b, 1.0 - sample.a - sample.b}});
     if (surface.illumination >= 0) illumination = surface.illumination;
     if (imageBasedLighting) {
       illumination = std::max(0.f, illumination);
-      for (const auto &layer : scene.environments) {
+      for (const auto &layer : source.environments) {
         if (!layer.map || !layer.diffuseLighting) continue;
         const auto energy = layer.map->irradiance(
             layer.direction(surface.normal), surface.diffuseFalloff);
@@ -869,9 +933,10 @@ bool drawContours(const RenderScene &scene, const ToonLineRaster &toon,
     const auto &b = hits[index(x + offsetX, y + offsetY)];
     if (a.alpha == 0 && b.alpha == 0) return false;
     const auto &front = a.depth >= b.depth ? a : b;
-    if (!scene.triangles[front.triangle].toonSurface) return false;
+    if (!front.source || !front.source->triangles[front.triangle].toonSurface)
+      return false;
     if (a.alpha > 0 && b.alpha > 0) {
-      if (a.triangle == b.triangle) return false;
+      if (a.source == b.source && a.triangle == b.triangle) return false;
       // Compare both projected depth planes at the midpoint. A sloping face
       // or a continuous tessellation edge must not create a contour.
       const double stepA = (offsetX * a.dx + offsetY * a.dy) * 0.25;
@@ -914,7 +979,14 @@ bool drawContours(const RenderScene &scene, const ToonLineRaster &toon,
     if (toon.style.bottomWeight > 0)
       weight += toon.style.bottomWeight * underside(frontX, frontY, front);
     if (toon.style.lightingInfluence > 0) {
-      const float illumination = contourIllumination(scene, front, ibl);
+      const bool sourceIbl =
+          front.source &&
+          std::any_of(front.source->environments.begin(),
+                      front.source->environments.end(), [](const auto &layer) {
+                        return layer.map && layer.diffuseLighting;
+                      });
+      const float illumination =
+          contourIllumination(scene, front, ibl || sourceIbl);
       if (illumination >= 0)
         weight +=
             toon.style.lightingInfluence * (1 - std::min(illumination, 1.f));
@@ -1112,6 +1184,7 @@ std::vector<ColorPixel> renderLayeredTile(const RenderScene &scene,
                                           const ToonLineRaster *inherited,
                                           bool padded) {
   require(tile.width >= 0 && tile.height >= 0, "Invalid GLB tile dimensions.");
+  if (canceled && *canceled) return {};
   const std::size_t count = std::size_t(tile.width) * std::size_t(tile.height);
   struct Sample { double depth = -std::numeric_limits<double>::infinity(); ColorPixel color; };
   require(
@@ -1125,6 +1198,7 @@ std::vector<ColorPixel> renderLayeredTile(const RenderScene &scene,
           "Invalid GLB tile origin.");
   if (!count || scene.empty()) return std::vector<ColorPixel>(count);
   require(nesting < 64, "3D Merge nesting exceeds the render limit.");
+  const bool grouped = !scene.layers.empty() && !scene.sharedDepth;
   const auto &matrix = tile.affine;
   std::optional<ToonLineRaster> local;
   if (!inherited && scene.toonLine) {
@@ -1144,18 +1218,18 @@ std::vector<ColorPixel> renderLayeredTile(const RenderScene &scene,
     }
   }
   const auto *toon = inherited ? inherited : (local ? &*local : nullptr);
-  if (toon && scene.layers.empty() &&
+  if (toon && !grouped && !scene.sharedDepth &&
       (scene.wireframe ||
        !std::any_of(scene.triangles.begin(), scene.triangles.end(),
                     [](const auto &t) { return t.toonSurface; })))
     toon = nullptr;
-  if (toon && scene.layers.empty() && !padded)
+  if (toon && !grouped && !padded)
     return renderToonTile(scene, tile, canceled, nesting, *toon);
 
   // Four hits per pixel, a quarter-pixel edge grid, component indices and
   // radius-smoothing buffers (including vector growth).
   const std::size_t contourMemory =
-      toon && scene.layers.empty()
+      toon && !grouped
           ? 4 * (sizeof(ContourSample) + sizeof(float)) +
                 16 * (sizeof(unsigned char) + sizeof(int) + 2 * sizeof(float))
           : 0;
@@ -1168,7 +1242,7 @@ std::vector<ColorPixel> renderLayeredTile(const RenderScene &scene,
   bool linearSampling = scene.linearSampling;
   for (const auto &layer : scene.layers)
     linearSampling |= layer.scene && layer.scene->linearSampling;
-  if (!scene.layers.empty()) {
+  if (grouped) {
     require(scene.triangles.empty(),
             "3D groups cannot also contain triangles.");
     for (const auto &layer : scene.layers) {
@@ -1209,125 +1283,160 @@ std::vector<ColorPixel> renderLayeredTile(const RenderScene &scene,
   // Account for vector growth as well as the already allocated tile buffers.
   const std::size_t fragmentLimit =
       (MemoryLimit - baseMemory) / (4 * sizeof(Fragment));
-  std::size_t triangleIndex = 0;
-  const auto &m = tile.affine;
-  for (const auto &triangle : scene.triangles) {
-    const auto shaderIndex = triangleIndex++;
-    if (canceled && *canceled) return {};
-    auto v = triangle.vertices;
-    for (auto &p : v) {
-      const double x = m[0] * p.x + m[1] * p.y + m[2] - tile.x;
-      p.y = m[3] * p.x + m[4] * p.y + m[5] - tile.y; p.x = x;
-      require(std::isfinite(p.x) && std::isfinite(p.y), "GLB image affine overflows.");
-    }
-    const double area = edge(v[0], v[1], v[2].x, v[2].y);
-    if (std::abs(area) < 1e-12) continue;
-    double x0 = std::min({v[0].x, v[1].x, v[2].x}), x1 = std::max({v[0].x, v[1].x, v[2].x});
-    double y0 = std::min({v[0].y, v[1].y, v[2].y}), y1 = std::max({v[0].y, v[1].y, v[2].y});
-    if (x1 < 0 || y1 < 0 || x0 >= tile.width || y0 >= tile.height) continue;
-    const int left = int(std::max(0.0, std::floor(x0))), bottom = int(std::max(0.0, std::floor(y0)));
-    const int right = int(std::min(double(tile.width - 1), std::floor(x1)));
-    const int top = int(std::min(double(tile.height - 1), std::floor(y1)));
-    const double lengths[] = {std::hypot(v[1].x - v[0].x, v[1].y - v[0].y),
-                              std::hypot(v[2].x - v[1].x, v[2].y - v[1].y),
-                              std::hypot(v[0].x - v[2].x, v[0].y - v[2].y)};
-    double depthX = 0, depthY = 0;
-    if (toon) {
-      const double db = v[1].depth - v[0].depth, dc = v[2].depth - v[0].depth;
-      depthX = ((v[2].y - v[0].y) * db - (v[1].y - v[0].y) * dc) / area;
-      depthY = ((v[1].x - v[0].x) * dc - (v[2].x - v[0].x) * db) / area;
-    }
-    for (int y = bottom; y <= top; ++y) {
+  const auto sources = scene.sharedDepth ? depthSources(scene, canceled)
+                                         : std::vector<SceneSource>{{&scene}};
+  for (const auto &view : sources) {
+    const auto &source = *view.scene;
+    require(!source.toonLine || toon || !scene.sharedDepth,
+            "Place Toon Line after a Shared Depth merge for a common contour");
+    const auto &a = tile.affine;
+    const auto &b = view.affine;
+    const std::array<double, 6> m{
+        {a[0] * b[0] + a[1] * b[3], a[0] * b[1] + a[1] * b[4],
+         a[0] * b[2] + a[1] * b[5] + a[2], a[3] * b[0] + a[4] * b[3],
+         a[3] * b[1] + a[4] * b[4], a[3] * b[2] + a[4] * b[5] + a[5]}};
+    std::size_t triangleIndex = 0;
+    for (const auto &triangle : source.triangles) {
+      const auto shaderIndex = triangleIndex++;
       if (canceled && *canceled) return {};
-      for (int x = left; x <= right; ++x)
-        for (int s = 0; s < 4; ++s) {
-          const double px = x + 0.25 + 0.5 * (s & 1),
-                       py = y + 0.25 + 0.5 * (s >> 1);
-          const double e0 = edge(v[0], v[1], px, py),
-                       e1 = edge(v[1], v[2], px, py),
-                       e2 = edge(v[2], v[0], px, py);
-          const double a = e1 / area, b = e2 / area, c = e0 / area;
-          if (a < -1e-12 || b < -1e-12 || c < -1e-12) continue;
-          const double depth = a * v[0].depth + b * v[1].depth + c * v[2].depth;
-          const auto site    = (std::size_t(y) * tile.width + x) * 4 + s;
-          Sample &sample     = samples[site];
-          const bool line =
-              !scene.wireframe ||
-              (triangle.edges[0] && std::abs(e0) <= 0.65 * lengths[0]) ||
-              (triangle.edges[1] && std::abs(e1) <= 0.65 * lengths[1]) ||
-              (triangle.edges[2] && std::abs(e2) <= 0.65 * lengths[2]);
-          const double epsilon = 1e-10 * std::max(1.0, std::abs(depth));
-          if (scene.sampleShader || depth > sample.depth + epsilon) {
-            ColorPixel color{triangle.color[0], triangle.color[1],
-                             triangle.color[2], 1};
-            if (triangle.textured) {
-              color = {};
-              if (scene.texture && scene.textureWidth > 0 &&
-                  scene.textureHeight > 0) {
-                // The plane uses an orthographic camera; UVs interpolate
-                // linearly.
-                {
-                  const double u = a * triangle.uv[0][0] +
-                                   b * triangle.uv[1][0] +
-                                   c * triangle.uv[2][0];
-                  const double v = a * triangle.uv[0][1] +
-                                   b * triangle.uv[1][1] +
-                                   c * triangle.uv[2][1];
-                  if (u >= 0 && u <= 1 && v >= 0 && v <= 1) {
-                    const int tx = std::min(scene.textureWidth - 1,
-                                            int(u * scene.textureWidth));
-                    const int ty = std::min(scene.textureHeight - 1,
-                                            int(v * scene.textureHeight));
-                    color =
-                        (*scene.texture)[std::size_t(ty) * scene.textureWidth +
-                                         tx];
+      auto v = triangle.vertices;
+      for (auto &p : v) {
+        const double x = m[0] * p.x + m[1] * p.y + m[2] - tile.x;
+        p.y            = m[3] * p.x + m[4] * p.y + m[5] - tile.y;
+        p.x            = x;
+        require(std::isfinite(p.x) && std::isfinite(p.y),
+                "GLB image affine overflows.");
+      }
+      const double area = edge(v[0], v[1], v[2].x, v[2].y);
+      if (std::abs(area) < 1e-12) continue;
+      double x0 = std::min({v[0].x, v[1].x, v[2].x}),
+             x1 = std::max({v[0].x, v[1].x, v[2].x});
+      double y0 = std::min({v[0].y, v[1].y, v[2].y}),
+             y1 = std::max({v[0].y, v[1].y, v[2].y});
+      if (x1 < 0 || y1 < 0 || x0 >= tile.width || y0 >= tile.height) continue;
+      const int left   = int(std::max(0.0, std::floor(x0))),
+                bottom = int(std::max(0.0, std::floor(y0)));
+      const int right  = int(std::min(double(tile.width - 1), std::floor(x1)));
+      const int top    = int(std::min(double(tile.height - 1), std::floor(y1)));
+      const double lengths[] = {std::hypot(v[1].x - v[0].x, v[1].y - v[0].y),
+                                std::hypot(v[2].x - v[1].x, v[2].y - v[1].y),
+                                std::hypot(v[0].x - v[2].x, v[0].y - v[2].y)};
+      double depthX = 0, depthY = 0;
+      if (toon) {
+        const double db = v[1].depth - v[0].depth, dc = v[2].depth - v[0].depth;
+        depthX = ((v[2].y - v[0].y) * db - (v[1].y - v[0].y) * dc) / area;
+        depthY = ((v[1].x - v[0].x) * dc - (v[2].x - v[0].x) * db) / area;
+      }
+      for (int y = bottom; y <= top; ++y) {
+        if (canceled && *canceled) return {};
+        for (int x = left; x <= right; ++x)
+          for (int s = 0; s < 4; ++s) {
+            const double px = x + 0.25 + 0.5 * (s & 1),
+                         py = y + 0.25 + 0.5 * (s >> 1);
+            const double e0 = edge(v[0], v[1], px, py),
+                         e1 = edge(v[1], v[2], px, py),
+                         e2 = edge(v[2], v[0], px, py);
+            const double a = e1 / area, b = e2 / area, c = e0 / area;
+            if (a < -1e-12 || b < -1e-12 || c < -1e-12) continue;
+            const double depth =
+                a * v[0].depth + b * v[1].depth + c * v[2].depth;
+            const auto site = (std::size_t(y) * tile.width + x) * 4 + s;
+            Sample &sample  = samples[site];
+            const bool line =
+                !source.wireframe ||
+                (triangle.edges[0] && std::abs(e0) <= 0.65 * lengths[0]) ||
+                (triangle.edges[1] && std::abs(e1) <= 0.65 * lengths[1]) ||
+                (triangle.edges[2] && std::abs(e2) <= 0.65 * lengths[2]);
+            const double epsilon = 1e-10 * std::max(1.0, std::abs(depth));
+            if (scene.sharedDepth || source.sampleShader ||
+                depth > sample.depth + epsilon) {
+              ColorPixel color{triangle.color[0], triangle.color[1],
+                               triangle.color[2], 1};
+              if (triangle.textured) {
+                color = {};
+                if (source.texture && source.textureWidth > 0 &&
+                    source.textureHeight > 0) {
+                  // The plane uses an orthographic camera; UVs interpolate
+                  // linearly.
+                  {
+                    const double u = a * triangle.uv[0][0] +
+                                     b * triangle.uv[1][0] +
+                                     c * triangle.uv[2][0];
+                    const double v = a * triangle.uv[0][1] +
+                                     b * triangle.uv[1][1] +
+                                     c * triangle.uv[2][1];
+                    if (u >= 0 && u <= 1 && v >= 0 && v <= 1) {
+                      const int tx = std::min(source.textureWidth - 1,
+                                              int(u * source.textureWidth));
+                      const int ty = std::min(source.textureHeight - 1,
+                                              int(v * source.textureHeight));
+                      color        = (*source.texture)[std::size_t(ty) *
+                                                    source.textureWidth +
+                                                tx];
+                    }
                   }
                 }
               }
-            }
-            if (scene.sampleShader) {
-              color = scene.sampleShader(shaderIndex, {{a, b, c}});
-              require(std::isfinite(color.alpha) && color.alpha >= 0 &&
-                          color.alpha <= 1 && std::isfinite(color.r) &&
-                          std::isfinite(color.g) && std::isfinite(color.b),
-                      "Invalid material sample.");
-            }
-            if (toon && color.alpha > 0 &&
-                depth > contourHits[site].depth + epsilon)
-              contourHits[site] = {depth,    depthX,   depthY,     shaderIndex,
-                                   float(a), float(b), color.alpha};
-            if (scene.sampleShader) {
-              if (color.alpha == 1) {
-                // Opaque material hits only need the closest depth, exactly as
-                // ordinary opaque geometry. Avoid allocating transparency hits
-                // for every back face of a shiny closed model.
-                if (depth > sample.depth + epsilon)
-                  sample = {depth, line ? color : ColorPixel{}};
-                else if (scene.wireframe && line &&
-                         std::abs(depth - sample.depth) <= epsilon)
-                  sample.color = color;
-              } else if (line && color.alpha > 0 &&
-                         depth > sample.depth + epsilon) {
-                require(
-                    fragments.size() < fragmentLimit,
-                    "Material transparency exceeds the 256 MiB tile budget; "
-                    "reduce tile size.");
-                fragments.push_back(
-                    {(std::size_t(y) * tile.width + x) * 4 + s, depth, color});
+              if (source.sampleShader) {
+                color = source.sampleShader(shaderIndex, {{a, b, c}});
+                require(std::isfinite(color.alpha) && color.alpha >= 0 &&
+                            color.alpha <= 1 && std::isfinite(color.r) &&
+                            std::isfinite(color.g) && std::isfinite(color.b),
+                        "Invalid material sample.");
               }
-              continue;
+              if (scene.sharedDepth) {
+                const auto &filter = view.colorScale;
+                color.r =
+                    ((1 - filter[0]) * color.r + filter[0] * color.alpha) *
+                    filter[3];
+                color.g =
+                    ((1 - filter[1]) * color.g + filter[1] * color.alpha) *
+                    filter[3];
+                color.b =
+                    ((1 - filter[2]) * color.b + filter[2] * color.alpha) *
+                    filter[3];
+                color.alpha *= filter[3];
+              }
+              if (toon && color.alpha > 0 &&
+                  depth > contourHits[site].depth + epsilon)
+                contourHits[site] = {depth,       depthX,   depthY,
+                                     shaderIndex, float(a), float(b),
+                                     color.alpha, &source};
+              if (scene.sharedDepth || source.sampleShader) {
+                if (color.alpha == 1) {
+                  // Opaque material hits only need the closest depth, exactly
+                  // as ordinary opaque geometry. Avoid allocating transparency
+                  // hits for every back face of a shiny closed model.
+                  if (depth > sample.depth + epsilon)
+                    sample = {depth, line ? color : ColorPixel{}};
+                  else if (source.wireframe && line &&
+                           std::abs(depth - sample.depth) <= epsilon)
+                    sample.color = color;
+                } else if (line && color.alpha > 0 &&
+                           depth > sample.depth + epsilon) {
+                  require(
+                      fragments.size() < fragmentLimit,
+                      "Material transparency exceeds the 256 MiB tile budget; "
+                      "reduce tile size.");
+                  fragments.push_back(
+                      {(std::size_t(y) * tile.width + x) * 4 + s, depth,
+                       color});
+                }
+                continue;
+              }
+              // Transparent texels do not occlude other geometry.
+              if (color.alpha > 0)
+                sample = {depth, line ? color : ColorPixel{}};
+            } else if (source.wireframe && line &&
+                       std::abs(depth - sample.depth) <= epsilon) {
+              sample.color = {triangle.color[0], triangle.color[1],
+                              triangle.color[2], 1};
             }
-            // Transparent texels do not occlude other geometry.
-            if (color.alpha > 0) sample = {depth, line ? color : ColorPixel{}};
-          } else if (scene.wireframe && line &&
-                     std::abs(depth - sample.depth) <= epsilon) {
-            sample.color = {triangle.color[0], triangle.color[1],
-                            triangle.color[2], 1};
           }
-        }
+      }
     }
   }
-  if (scene.sampleShader) {
+  if (scene.sharedDepth || scene.sampleShader) {
     std::stable_sort(fragments.begin(), fragments.end(),
                      [](const Fragment &a, const Fragment &b) {
                        return a.sample < b.sample ||
@@ -1433,6 +1542,24 @@ RenderScene prepareImagePlane(
       require(std::isfinite(v) && v > 0, "Invalid image plane scale.");
   }
   RenderScene scene;
+  scene.depthSpace = {1, 0, 10, 10};
+  for (const auto &t : transforms)
+    if (t.camera) {
+      scene.depthSpace.insert(scene.depthSpace.end(), t.position.begin(),
+                              t.position.end());
+      scene.depthSpace.insert(scene.depthSpace.end(), t.rotation.begin(),
+                              t.rotation.end());
+      scene.depthSpace.insert(scene.depthSpace.end(), t.scale.begin(),
+                              t.scale.end());
+    }
+  scene.viewerUnitsPerWorldUnit = 100;
+  scene.unprojectPoint          = [transforms](const ProjectedVertex &v) {
+    Vec p{v.x / 100, v.y / 100, v.depth};
+    for (auto i = transforms.rbegin(); i != transforms.rend(); ++i)
+      if (i->camera) p = transform(p, *i);
+    p.z += 10;
+    return std::array<double, 3>{{p.x, p.y, p.z}};
+  };
   scene.textureWidth  = width;
   scene.textureHeight = height;
   scene.texture       = std::move(pixels);

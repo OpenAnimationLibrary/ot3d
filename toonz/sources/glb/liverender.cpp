@@ -23,6 +23,9 @@ void append(LiveFrame &out, const RenderScene &scene,
             const std::atomic<bool> *obsolete) {
   require(depth < 64, "Live Render group nesting exceeds 64");
   if ((canceled && *canceled) || (obsolete && obsolete->load())) return;
+  require(!scene.sharedDepth || scene.layers.empty(),
+          "Shared Depth groups use the software renderer or normal Viewer; GPU "
+          "Live Render is not supported yet");
   require(!scene.toonLine, "Toon Line uses the software renderer; use Preview");
   for (int k = 0; k < 3; ++k)
     scale[k] = 1 - (1 - scale[k]) * (1 - scene.colorScale[k]);

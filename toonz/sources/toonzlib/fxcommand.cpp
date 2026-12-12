@@ -2014,7 +2014,7 @@ void DeleteLinksUndo::undo() const {
     for (d = 0; d != dCount; ++d) {
       const DynamicLink &link = dynLinks[d];
 
-      TFxPort *port = new TRasterFxPort;  // isAControlPort... semi-obsolete
+      TFxPort *port = createDynamicFxPort(outputFx, link.m_groupIndex);
       port->setFx(link.m_inputFx);
 
       outputFx->addInputPort(link.m_portName, port, link.m_groupIndex);

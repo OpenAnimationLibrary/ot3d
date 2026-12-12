@@ -79,6 +79,121 @@ int main() {
   auto run = [&](const char *name, auto test) {
     test(); ++passed; std::cout << "PASS " << name << '\n';
   };
+  run("shared depth merges 49 models without source-order stacking or geometry "
+      "copies",
+      [] {
+        auto model = std::make_shared<RenderScene>(
+            prepareRender(triangle(), RenderOptions{}));
+        RenderScene group;
+        group.sharedDepth = true;
+        std::vector<std::shared_ptr<RenderScene>> owners;
+        for (int i = 0; i < 49; ++i) {
+          auto source                = std::make_shared<RenderScene>(*model);
+          source->sampleShader       = {};
+          source->triangles[0].color = {{float(i) / 48, 0, 1 - float(i) / 48}};
+          for (auto &v : source->triangles[0].vertices) v.depth = i;
+          owners.push_back(source);
+          group.layers.push_back({source});
+        }
+        const auto views = depthSources(group);
+        check(views.size() == 49 && views[0].scene == owners[0].get(),
+              "shared immutable sources lost");
+        auto pixels       = renderTile(group, tile());
+        const auto center = pixels[40 * 80 + 40];
+        near(center.r, 1);
+        near(center.b, 0);
+        std::reverse(group.layers.begin(), group.layers.end());
+        equal(pixels, renderTile(group, tile()));
+        group.sharedDepth  = false;
+        const auto layered = renderTile(group, tile());
+        check(layered[40 * 80 + 40].b > 0.9,
+              "legacy layer composition changed");
+        int canceled      = 1;
+        group.sharedDepth = true;
+        check(renderTile(group, tile(), &canceled).empty(),
+              "merge cancellation ignored");
+      });
+  run("shared depth resolves intersecting geometry and nested placement", [] {
+    auto red = std::make_shared<RenderScene>(
+        prepareRender(triangle(), RenderOptions{}));
+    auto blue                           = std::make_shared<RenderScene>(*red);
+    red->triangles[0].color             = {{1, 0, 0}};
+    blue->triangles[0].color            = {{0, 0, 1}};
+    red->triangles[0].vertices[0].depth = -2;
+    red->triangles[0].vertices[1].depth = 2;
+    red->triangles[0].vertices[2].depth = 0;
+    for (auto &v : blue->triangles[0].vertices) v.depth = 0;
+    RenderScene reference = *red;
+    reference.triangles.push_back(blue->triangles[0]);
+    auto nested = std::make_shared<RenderScene>();
+    nested->layers.push_back({blue, {{1, 0, 13, 0, 1, -7}}});
+    RenderScene group;
+    group.sharedDepth = true;
+    group.layers.push_back({red});
+    group.layers.push_back({nested, {{1, 0, -13, 0, 1, 7}}});
+    equal(renderTile(reference, tile()), renderTile(group, tile()));
+    auto clone           = group;
+    auto mismatch        = std::make_shared<RenderScene>(*blue);
+    mismatch->depthSpace = {99};
+    clone.layers.push_back({mismatch});
+    rejects([&] { renderTile(clone, tile()); });
+  });
+  run("shared depth retains source material alpha, filters and downstream "
+      "contours",
+      [] {
+        auto nearModel = std::make_shared<RenderScene>(
+            prepareRender(triangle(), RenderOptions{}));
+        auto farModel = std::make_shared<RenderScene>(*nearModel);
+        for (auto &v : nearModel->triangles[0].vertices) v.depth = 2;
+        for (auto &v : farModel->triangles[0].vertices) v.depth = 1;
+        nearModel->sampleShader = [](std::size_t,
+                                     const std::array<double, 3> &) {
+          return ColorPixel{0.5, 0, 0, 0.5};
+        };
+        farModel->triangles[0].color = {{0, 0, 1}};
+        RenderScene group;
+        group.sharedDepth = true;
+        group.layers      = {{nearModel}, {farModel}};
+        const auto pixels = renderTile(group, tile());
+        const auto center = pixels[40 * 80 + 40];
+        near(center.alpha, 1);
+        near(center.r, linearToSrgb(0.5));
+        near(center.b, linearToSrgb(0.5));
+        nearModel->colorScale[3] = 0;
+        const auto hidden        = renderTile(group, tile());
+        near(hidden[40 * 80 + 40].b, 1);
+        near(hidden[40 * 80 + 40].r, 0);
+        nearModel->colorScale[3]            = 1;
+        nearModel->triangles[0].toonSurface = true;
+        farModel->triangles[0].toonSurface  = true;
+        group.toonLine                      = ToonLineStyle{};
+        check(coverage(renderTile(group, tile())) > 0,
+              "shared contour lost its source triangle");
+      });
+  run("shared depth retains separate source textures and cutouts", [] {
+    auto red =
+        std::make_shared<std::vector<ColorPixel>>(4, ColorPixel{1, 0, 0, 1});
+    (*red)[1] = {};
+    auto blue =
+        std::make_shared<std::vector<ColorPixel>>(4, ColorPixel{0, 0, 1, 1});
+    ModelTransform front;
+    front.position[2] = 1;
+    auto nearPlane =
+        std::make_shared<RenderScene>(prepareImagePlane(2, 2, red, {front}));
+    auto farPlane =
+        std::make_shared<RenderScene>(prepareImagePlane(2, 2, blue, {}));
+    RenderScene group;
+    group.sharedDepth = true;
+    group.layers      = {{nearPlane}, {farPlane}};
+    RenderTile request;
+    request.width = request.height = 2;
+    request.x = request.y = -1;
+    const auto pixels     = renderTile(group, request);
+    near(pixels[0].r, 1);
+    near(pixels[0].b, 0);
+    near(pixels[1].b, 1);
+    near(pixels[1].r, 0);
+  });
   run("image plane preserves cutout alpha through 3D rotation", [] {
     auto pixels  = std::make_shared<std::vector<ColorPixel>>(4);
     (*pixels)[0] = {1, 0, 0, 1};

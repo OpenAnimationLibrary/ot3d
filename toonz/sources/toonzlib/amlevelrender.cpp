@@ -788,7 +788,23 @@ public:
       mesh = otam::projected(mesh, cameraPose, m_camera.imageToStage);
     auto scene        = std::make_shared<otglb::RenderScene>();
     scene->warnings   = mesh.warnings;
+    scene->depthSpace = {3, double(m_project)};
+    scene->depthSpace.insert(scene->depthSpace.end(), cameraPose.begin(),
+                             cameraPose.end());
+    scene->depthSpace.insert(scene->depthSpace.end(),
+                             m_camera.imageToStage.begin(),
+                             m_camera.imageToStage.end());
+    const auto filmInverse = otam::inverse(m_camera.imageToStage);
+    scene->unprojectPoint  = [project = m_project, cameraPose,
+                             filmInverse](const otglb::ProjectedVertex &v) {
+      if (!project) return otam::Vec3{{v.x, v.y, v.depth}};
+      const auto p = otam::transform(filmInverse, {{v.x, v.y, v.depth}});
+      if (!(p[2] > 0)) throw std::runtime_error("Invalid native model depth");
+      return otam::transform(cameraPose,
+                              {{p[0] / p[2], p[1] / p[2], -1000 / p[2]}});
+    };
     if (worldBounds) {
+      scene->worldBounds = worldBounds;
       std::array<double, 3> center{};
       for (int k = 0; k < 3; ++k)
         center[k] = ((*worldBounds)[k] + (*worldBounds)[k + 3]) / 2;

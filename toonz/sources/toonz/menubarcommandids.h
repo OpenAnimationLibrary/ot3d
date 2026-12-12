@@ -525,4 +525,7 @@
 #define MI_OpenLocator "MI_OpenLocator"
 #define MI_OpenAlignmentPanel "MI_OpenAlignmentPanel"
 
+#define MI_3DWireframe "MI_3DWireframe"
+#define MI_Frame3DGroupCamera "MI_Frame3DGroupCamera"
+
 #endif
