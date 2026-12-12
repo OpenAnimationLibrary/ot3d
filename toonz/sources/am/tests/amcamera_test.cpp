@@ -90,7 +90,34 @@ void matrixEqual(const otam::Matrix &a, const otam::Matrix &b) {
 }
 void orientationConstraints(const QString &directory) {
   ToonzScene scene;
-  auto *sheet   = scene.getXsheet();
+  scene.setScenePath(TFilePath(directory + "/orientation.tnz"));
+  auto *sheet = scene.getXsheet();
+  // Xsheet persistence omits trailing empty columns, including their stage
+  // objects. Expose real levels so this round-trip exercises an occupied rig.
+  const QString modelPath = directory + "/orientation-model.mdl";
+  {
+    QFile file(modelPath);
+    check(file.open(QIODevice::WriteOnly) &&
+              file.write(amtest::source.data(), amtest::source.size()) ==
+                  qint64(amtest::source.size()),
+          "write constraint model fixture");
+  }
+  auto *modelLevel = scene.loadLevel(TFilePath(modelPath));
+  check(modelLevel && modelLevel->getAMLevel(), "load constraint model");
+  check(sheet->setCell(0, 0, TXshCell(modelLevel, TFrameId(1))),
+        "expose constraint model");
+  TXshSimpleLevelP drawingLevel = new TXshSimpleLevel(L"Constraint drawing");
+  drawingLevel->setScene(&scene);
+  drawingLevel->setType(OVL_XSHLEVEL);
+  drawingLevel->setPath(TFilePath(directory + "/constraint-drawing..png"));
+  TRaster32P raster(8, 8);
+  raster->fill(TPixel32::Red);
+  drawingLevel->setFrame(TFrameId(1), TRasterImageP(new TRasterImage(raster)));
+  for (int column = 1; column <= 3; ++column)
+    check(sheet->setCell(0, column,
+                         TXshCell(drawingLevel.getPointer(), TFrameId(1))),
+          "expose constrained drawing");
+  check(sheet->getFirstFreeColumnIndex() == 4, "constraint rig is empty");
   auto *tree    = sheet->getStageObjectTree();
   auto *model   = sheet->getStageObject(TStageObjectId::ColumnId(0));
   auto *drawing = sheet->getStageObject(TStageObjectId::ColumnId(1));
@@ -180,6 +207,8 @@ void orientationConstraints(const QString &directory) {
   std::unique_ptr<TPersist> owner(data);
   auto *restored = dynamic_cast<TXsheet *>(data);
   check(restored, "constraint scene reopen");
+  check(restored->getFirstFreeColumnIndex() == 4,
+        "saved constraint rig lost occupied columns");
   auto *restoredDrawing = restored->getStageObject(drawing->getId());
   check(restoredDrawing->getConstraints().size() == 1,
         "saved constraint missing");
