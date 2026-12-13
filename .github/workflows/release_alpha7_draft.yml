@@ -199,6 +199,44 @@ jobs:
           [artifact] = [item for item in artifacts if not item['expired'] and
                         item['name'] == f'Opentoonz-Windows-{sha}']
 
+          # A metadata-only retry reuses the already verified draft files.
+          release_metadata = api('releases/479756669')
+          if not release_metadata['draft']:
+              raise RuntimeError('Refusing to modify a published release')
+          expected_files = [f'{package_name}.zip', 'SHA256SUMS']
+          existing_files = {a['name']: a for a in release_metadata['assets']}
+          if all(name in existing_files for name in expected_files):
+              out = Path('release-assets')
+              out.mkdir(exist_ok=True)
+              for name in expected_files:
+                  with (out / name).open('wb') as output:
+                      subprocess.run(['gh', 'api', '--allow-escape-sequences',
+                          f"repos/{repo}/releases/assets/{existing_files[name]['id']}",
+                          '-H', 'Accept: application/octet-stream'], stdout=output, check=True)
+              checksum, filename = (out / 'SHA256SUMS').read_text().strip().split()
+              if filename != expected_files[0] or sha256(out / filename) != checksum:
+                  raise RuntimeError('Existing draft checksum does not match its ZIP')
+              with zipfile.ZipFile(out / filename) as existing_zip:
+                  prefix = package_name + '/'
+                  info = json.loads(existing_zip.read(prefix + 'BUILD_INFO.json'))
+                  if (info['source_sha'], info['source_tree'], info['compiler'],
+                      info['workflow_run'], info['source_artifact_digest']) != (
+                      sha, tree, compiler, run['html_url'], artifact['digest']):
+                      raise RuntimeError('Existing draft provenance does not match the verified source')
+                  if any(name.lower().endswith('_test.exe') for name in existing_zip.namelist()):
+                      raise RuntimeError('Existing package contains regression executables')
+                  for required in ('LICENSE.txt', 'OT3D-docs/COMPATIBILITY.md',
+                                   'OT3D-docs/AM_CHOREOGRAPHY.md', 'OT3D-docs/3D_MERGE.md',
+                                   'OT3D-docs/ORIENTATION_CONSTRAINTS.md'):
+                      existing_zip.getinfo(prefix + required)
+                  notes = existing_zip.read(prefix + 'README-OT3D.md').decode('utf-8')
+              verification_url = f"https://github.com/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+              notes = notes.replace(info['packaging_run'], verification_url)
+              notes += f"\nPackage creation: {info['packaging_run']}. Final draft verification: {verification_url}.\n"
+              (out / 'RELEASE_NOTES.md').write_text(notes, encoding='utf-8')
+              print('Reused and verified existing draft ZIP:', checksum)
+              raise SystemExit(0)
+
           archive = Path('windows-build.zip')
           with archive.open('wb') as file:
               subprocess.run(['gh', 'api', '--allow-escape-sequences', f"repos/{repo}/actions/artifacts/{artifact['id']}/zip"],
@@ -306,7 +344,7 @@ jobs:
               return json.loads(subprocess.check_output(['gh', 'api', path]))
           def guard():
               release = api(endpoint)
-              if not release['draft'] or release['tag_name'] != tag:
+              if not release['draft'] or release['tag_name'] not in (tag, 'untagged-2cb5d619de83a698cc6a'):
                   raise RuntimeError('The designated draft changed or was published; refusing to modify it')
               return release
           class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -348,7 +386,7 @@ jobs:
               raise RuntimeError('Downloaded draft checksum failed')
           guard()
           payload = {'body': Path('release-assets/RELEASE_NOTES.md').read_text(),
-                     'name': 'OT3D 0.1.0-alpha.7', 'target_commitish': sha,
+                     'name': 'OT3D 0.1.0-alpha.7', 'target_commitish': sha, 'tag_name': tag,
                      'draft': True, 'prerelease': True}
           Path('draft-update.json').write_text(json.dumps(payload))
           subprocess.run(['gh', 'api', '--method', 'PATCH', endpoint,
