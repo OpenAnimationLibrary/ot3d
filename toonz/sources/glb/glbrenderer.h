@@ -168,6 +168,14 @@ struct RenderLayer {
   std::array<double, 6> affine{{1, 0, 0, 0, 1, 0}};
 };
 struct RenderScene {
+  // Shared-depth groups keep source meshes/shaders immutable and rasterize all
+  // leaves against one depth buffer. Other groups retain layer compositing.
+  bool sharedDepth = false;
+  // Exact camera/projection identity. Depth values are comparable only within
+  // the same space. Native A:M and native GLB columns use the scene camera.
+  std::vector<double> depthSpace;
+  std::function<std::array<double, 3>(const ProjectedVertex &)> unprojectPoint;
+  double viewerUnitsPerWorldUnit = 1.0;
   // Screen-style RGB tint and opacity, applied once after coverage sampling.
   // Default is identity. Native model columns use this instead of a raster
   // wrapper which would prevent downstream geometry transforms/lighting.
@@ -196,6 +204,7 @@ struct RenderScene {
   std::vector<std::string> splineGroups;  // Native spline assignment discovery.
   // Geometry metadata used by target-aware FX without raster evaluation.
   std::optional<std::array<double, 3>> worldCenter;
+  std::optional<std::array<double, 6>> worldBounds;
   using WorldTriangle = std::array<std::array<double, 3>, 3>;
   std::function<std::vector<RenderTriangle>(const WorldTriangle &)>
       projectTriangle;
@@ -219,6 +228,16 @@ struct RenderTile {
   // Row-major 2D affine: a11,a12,a13,a21,a22,a23.
   std::array<double, 6> affine{{1, 0, 0, 0, 1, 0}};
 };
+
+struct SceneSource {
+  const RenderScene *scene = nullptr;
+  std::array<double, 6> affine{{1, 0, 0, 0, 1, 0}};
+  std::array<float, 4> colorScale{{0, 0, 0, 1}};
+};
+// Non-owning views into an immutable scene tree; the caller keeps the root
+// alive. No triangle arrays are duplicated. Rejects incompatible depth spaces.
+std::vector<SceneSource> depthSources(const RenderScene &scene,
+                                      const int *canceled = nullptr);
 
 // Opaque, two-sided geometry. With options.animation == NoIndex this preserves
 // the original static base-geometry path. Otherwise embedded node animation and
