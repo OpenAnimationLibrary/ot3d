@@ -187,7 +187,7 @@ jobs:
           if not required_steps <= passed_steps:
               raise RuntimeError('Required native verification steps did not pass')
           log = subprocess.check_output(
-              ['gh', 'api', f"repos/{repo}/actions/jobs/{windows_job['id']}/logs"]
+              ['gh', 'api', '--allow-escape-sequences', f"repos/{repo}/actions/jobs/{windows_job['id']}/logs"]
           ).decode('utf-8', errors='replace')
           import re
           compiler_match = re.search(r'The CXX compiler identification is MSVC ([0-9.]+)', log)
@@ -201,7 +201,7 @@ jobs:
 
           archive = Path('windows-build.zip')
           with archive.open('wb') as file:
-              subprocess.run(['gh', 'api', f"repos/{repo}/actions/artifacts/{artifact['id']}/zip"],
+              subprocess.run(['gh', 'api', '--allow-escape-sequences', f"repos/{repo}/actions/artifacts/{artifact['id']}/zip"],
                              stdout=file, check=True)
           digest = 'sha256:' + sha256(archive)
           if digest != artifact['digest']:
@@ -339,7 +339,7 @@ jobs:
                       asset = json.load(response)
               downloaded = verified / path.name
               with downloaded.open('wb') as output:
-                  subprocess.run(['gh', 'api', f"repos/{repo}/releases/assets/{asset['id']}",
+                  subprocess.run(['gh', 'api', '--allow-escape-sequences', f"repos/{repo}/releases/assets/{asset['id']}",
                                   '-H', 'Accept: application/octet-stream'], stdout=output, check=True)
               if hashlib.sha256(downloaded.read_bytes()).digest() != hashlib.sha256(path.read_bytes()).digest():
                   raise RuntimeError('Draft asset download differs from the verified package')
