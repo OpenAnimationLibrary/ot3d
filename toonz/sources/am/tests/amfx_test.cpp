@@ -1455,6 +1455,128 @@ void testRenderModes(ToonzScene &scene, TXshLevel *level, const QString &path) {
           "render modes changed unlit image source colors");
   scene.getProperties()->getOutputProperties()->setRenderSettings(normal);
 }
+void testSceneGroup(const QString &path, const QTemporaryDir &temp) {
+  ToonzScene scene;
+  auto *level     = scene.loadLevel(TFilePath(path));
+  auto *sheet     = scene.getXsheet();
+  TFxP mergeOwner = new Merge3DFx;
+  auto &merge     = *static_cast<Merge3DFx *>(mergeOwner.getPointer());
+  auto *shared =
+      dynamic_cast<TBoolParam *>(merge.getParams()->getParam("sharedDepth"));
+  require(shared && shared->getValue(),
+          "new merge must default to shared 3D depth");
+  for (int i = 0; i < 49; ++i) {
+    require(sheet->setCell(0, i, TXshCell(level, TFrameId(1))),
+            "expose group model");
+    if (i >= 2) {
+      const auto name = "Model" + std::to_string(i - 1);
+      require(merge.addInputPort(name, merge.createDynamicPort(0), 0),
+              "grow typed model input");
+    }
+    merge.getInputPort(i)->setFx(sheet->getColumn(i)->getFx());
+    auto *object = sheet->getStageObject(TStageObjectId::ColumnId(i));
+    object->getParam(TStageObject::T_X)->setValue(0, (i % 7) * 0.25);
+    object->getParam(TStageObject::T_Y)->setValue(0, (i / 7) * 0.25);
+    object->getParam(TStageObject::T_Z)->setValue(0, (i % 3) * 10);
+  }
+  const auto before  = merge.get3DRenderGeometry(0, nullptr);
+  const auto sources = otglb::depthSources(*before);
+  require(sources.size() == 49, "49-model scene geometry query");
+  TFxP transformOwner = new Transform3DFx;
+  auto &transform = *static_cast<Transform3DFx *>(transformOwner.getPointer());
+  transform.getInputPort(0)->setFx(&merge);
+  set(transform, "positionX", 30);
+  set(transform, "positionY", -12);
+  set(transform, "rotationY", 25);
+  set(transform, "rotationZ", 30);
+  set(transform, "scaleX", 120);
+  const auto after  = transform.get3DRenderGeometry(0, nullptr);
+  const auto moved  = otglb::depthSources(*after);
+  const auto matrix = otam::multiply(
+      otam::translation(30, -12, 0),
+      otam::multiply(otam::rotation(0, 25, 30), otam::scaling(1.2, 1, 1)));
+  require(moved.size() == 49, "group controller lost models");
+  for (std::size_t i = 0; i < sources.size(); ++i) {
+    const auto &a = *sources[i].scene, &b = *moved[i].scene;
+    require(a.unprojectPoint && b.unprojectPoint,
+            "editing geometry has no world pose");
+    const auto p        = a.unprojectPoint(a.triangles[0].vertices[0]);
+    const auto expected = otam::transform(matrix, p);
+    const auto actual   = b.unprojectPoint(b.triangles[0].vertices[0]);
+    for (int k = 0; k < 3; ++k)
+      require(std::abs(expected[k] - actual[k]) < 1e-6,
+              "group rotation/scale did not reach every world-space model");
+  }
+  auto built       = buildSceneFx(&scene, 0, sheet, transformOwner, BSFX_NO_TR);
+  TFxP clone       = built->clone(true);
+  const auto *copy = dynamic_cast<T3DRenderSource *>(clone.getPointer());
+  require(
+      copy &&
+          otglb::depthSources(*copy->get3DRenderGeometry(0, nullptr)).size() ==
+              49,
+      "render clone lost expanded model inputs");
+  auto *dag = sheet->getFxDag();
+  dag->getInternalFxs()->addFx(&merge);
+  dag->getInternalFxs()->addFx(&transform);
+  const auto saved = temp.filePath("merge-group.xml");
+  {
+    TOStream stream{TFilePath(saved)};
+    stream << sheet;
+  }
+  TPersist *persist = nullptr;
+  {
+    TIStream stream{TFilePath(saved)};
+    stream >> persist;
+  }
+  std::unique_ptr<TPersist> owner(persist);
+  auto *restored = dynamic_cast<TXsheet *>(persist);
+  require(restored, "restore group sheet");
+  auto *fxs                = restored->getFxDag()->getInternalFxs();
+  Merge3DFx *restoredMerge = nullptr;
+  for (int i = 0; i < fxs->getFxCount(); ++i)
+    if (auto *fx = dynamic_cast<Merge3DFx *>(fxs->getFx(i))) restoredMerge = fx;
+  require(restoredMerge && restoredMerge->getInputPortCount() == 49,
+          "scene reload lost model inputs");
+  for (int i = 0; i < 49; ++i)
+    require(dynamic_cast<T3DSourcePort *>(restoredMerge->getInputPort(i)) &&
+                restoredMerge->getInputPort(i)->getFx(),
+            "scene reload lost typed model connection");
+  require(dynamic_cast<TBoolParam *>(
+              restoredMerge->getParams()->getParam("sharedDepth"))
+              ->getValue(),
+          "scene reload lost shared depth mode");
+
+  // Old files have the same Foreground/Background names and no sharedDepth tag.
+  TFxP empty        = new Merge3DFx;
+  const auto legacy = temp.filePath("legacy-merge.xml");
+  {
+    TOStream stream{TFilePath(legacy)};
+    stream << empty.getPointer();
+  }
+  QFile file(legacy);
+  require(file.open(QIODevice::ReadOnly), "read legacy merge fixture");
+  auto text = file.readAll();
+  file.close();
+  const auto start = text.indexOf("<sharedDepth>");
+  const auto end   = text.indexOf("</sharedDepth>", start);
+  require(start >= 0 && end >= start, "serialized Shared Depth parameter");
+  text.remove(start, end + int(sizeof("</sharedDepth>") - 1) - start);
+  require(file.open(QIODevice::WriteOnly | QIODevice::Truncate),
+          "write legacy merge fixture");
+  file.write(text);
+  file.close();
+  persist = nullptr;
+  {
+    TIStream stream{TFilePath(legacy)};
+    stream >> persist;
+  }
+  std::unique_ptr<TPersist> legacyOwner(persist);
+  auto *old = dynamic_cast<Merge3DFx *>(persist);
+  require(old && !dynamic_cast<TBoolParam *>(
+                      old->getParams()->getParam("sharedDepth"))
+                      ->getValue(),
+          "old 3D Merge scene changed composition");
+}
 }  // namespace
 int main(int argc, char **argv) {
   QGuiApplication app(argc, argv);
@@ -1492,6 +1614,7 @@ int main(int argc, char **argv) {
     testToonLine(scene);
     testShine(scene, temp.filePath("shine.mat"));
     testSurfaceSmoothing();
+    testSceneGroup(path, temp);
     const auto original = level->getAMLevel()->mesh();
     TFxP transformOwner = new Transform3DFx;
     auto &transform =
@@ -1621,6 +1744,8 @@ int main(int argc, char **argv) {
     testMultipleModels(scene, &glb, temp);
     TFxP mergeOwner = new Merge3DFx;
     auto &merge     = *static_cast<Merge3DFx *>(mergeOwner.getPointer());
+    dynamic_cast<TBoolParam *>(merge.getParams()->getParam("sharedDepth"))
+        ->setValue(false);
     merge.getInputPort(0)->setFx(column);
     merge.getInputPort(1)->setFx(&glb);
     light.getInputPort(0)->setFx(&merge);

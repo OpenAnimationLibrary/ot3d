@@ -3552,6 +3552,19 @@ void MainWindow::defineActions() {
 
   // Visualization
 
+  createViewerAction(MI_Frame3DGroupCamera,
+                     QT_TR_NOOP("Frame 3D Group with Camera"), "");
+  auto *wireframe3D = createToggle(MI_3DWireframe, QT_TR_NOOP("3D Wireframe"),
+                                   "", true, MenuViewCommandType, "");
+  const auto syncWireframe3D = [wireframe3D] {
+    auto *viewer =
+        dynamic_cast<HybridSceneViewer *>(TApp::instance()->getActiveViewer());
+    wireframe3D->setEnabled(viewer != nullptr);
+    if (viewer) wireframe3D->setChecked(viewer->is3DWireframeEnabled());
+  };
+  connect(TApp::instance(), &TApp::activeViewerChanged, wireframe3D,
+          syncWireframe3D);
+  syncWireframe3D();
   createViewerAction(V_ZoomIn, QT_TR_NOOP("Zoom In"), "+");
   createViewerAction(V_ZoomOut, QT_TR_NOOP("Zoom Out"), "-");
   createViewerAction(V_ViewReset, QT_TR_NOOP("Reset View"), "Alt+0");

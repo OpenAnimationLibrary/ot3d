@@ -1546,6 +1546,8 @@ QMenuBar *StackedMenuBar::createFullMenuBar() {
   QMenu *viewMenu = addMenu(tr("View"), fullMenuBar);
   addMenuItem(viewMenu, MI_ViewTable);
   addMenuItem(viewMenu, MI_ViewCamera);
+  addMenuItem(viewMenu, MI_3DWireframe);
+  addMenuItem(viewMenu, MI_Frame3DGroupCamera);
   addMenuItem(viewMenu, MI_ViewColorcard);
   addMenuItem(viewMenu, MI_ViewBBox);
   viewMenu->addSeparator();

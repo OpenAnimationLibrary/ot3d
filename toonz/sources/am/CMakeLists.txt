@@ -7,6 +7,7 @@ else()
 endif()
 add_library(otam STATIC
     ammodel.cpp ammodel.h amselection.h
+    amframing.cpp amframing.h
     amorientation.cpp amorientation.h
     amnormals.cpp
     ammaterial.cpp ammaterial.h
@@ -31,6 +32,9 @@ if(BUILD_AM_TESTS)
     add_executable(ammodel_test tests/ammodel_test.cpp)
     target_link_libraries(ammodel_test PRIVATE otam)
     add_test(NAME ammodel COMMAND ammodel_test)
+    add_executable(amframing_test tests/amframing_test.cpp)
+    target_link_libraries(amframing_test PRIVATE otam)
+    add_test(NAME amframing COMMAND amframing_test)
     add_executable(ammaterial_test tests/ammaterial_test.cpp)
     target_link_libraries(ammaterial_test PRIVATE otam)
     add_test(NAME ammaterial COMMAND ammaterial_test)

@@ -1,5 +1,7 @@
 #include "stdfx.h"
 #include "t3dsource.h"
+#include "tnotanimatableparam.h"
+#include "tfxparam.h"
 
 #include <algorithm>
 #include <cmath>
@@ -30,13 +32,17 @@ void copyMerge3DPixels(TRasterPT<PIXEL> raster,
 }  // namespace
 
 // Keep each source unevaluated until downstream lighting/transforms have been
-// forwarded. The raster boundary uses ordinary foreground-over-background.
+// forwarded. New nodes share depth across all models; saved two-input nodes
+// retain their original layer composition until Shared Depth is enabled.
 class Merge3DFx final : public TStandardRasterFx,
                         public T3DRenderSource,
-                        public T3DRenderGroup {
+                        public T3DRenderGroup,
+                        public TFxDynamicPortFactory {
   FX_PLUGIN_DECLARATION(Merge3DFx)
   T3DSourcePort m_foreground, m_background;
-  TAffine m_affines[2];  // Render-tree-only column placement.
+  TFxPortDG m_models;
+  TBoolParamP m_sharedDepth;
+  std::vector<TAffine> m_affines;  // Render-tree-only column placement.
 
   std::shared_ptr<const otglb::RenderScene> scene(
       double frame, const int *canceled, const otglb::LightingRig *lighting,
@@ -46,11 +52,13 @@ class Merge3DFx final : public TStandardRasterFx,
       const otam::InkBindings *ink                = nullptr,
       const otam::NormalSmoothingStack *smoothing = nullptr) const {
     auto result                  = std::make_shared<otglb::RenderScene>();
-    const T3DSourcePort *ports[] = {&m_foreground, &m_background};
+    result->sharedDepth          = m_sharedDepth->getValue();
     TRectD bounds;
-    for (int i = 1; i >= 0; --i) {
+    for (int i = getInputPortCount() - 1; i >= 0; --i) {
       if (canceled && *canceled) return {};
-      auto *source = ports[i]->source();
+      const auto *port = dynamic_cast<const T3DSourcePort *>(getInputPort(i));
+      if (!port) throw std::runtime_error("Invalid 3D Merge model input");
+      auto *source = port->source();
       if (!source) continue;
       auto child =
           geometryOnly
@@ -63,8 +71,19 @@ class Merge3DFx final : public TStandardRasterFx,
         if (std::find(result->splineGroups.begin(), result->splineGroups.end(),
                       group) == result->splineGroups.end())
           result->splineGroups.push_back(group);
+      if (child->worldBounds) {
+        if (!result->worldBounds)
+          result->worldBounds = child->worldBounds;
+        else
+          for (int k = 0; k < 3; ++k) {
+            (*result->worldBounds)[k] =
+                std::min((*result->worldBounds)[k], (*child->worldBounds)[k]);
+            (*result->worldBounds)[k + 3] = std::max(
+                (*result->worldBounds)[k + 3], (*child->worldBounds)[k + 3]);
+          }
+      }
       if (child->empty()) continue;
-      const auto &a = m_affines[i];
+      const auto a  = i < int(m_affines.size()) ? m_affines[i] : TAffine();
       const auto &b = child->bounds;
       bounds += a * TRectD(b[0], b[1], b[2], b[3]);
       result->linearSampling |= child->linearSampling;
@@ -83,17 +102,32 @@ class Merge3DFx final : public TStandardRasterFx,
   }
 
 public:
-  Merge3DFx() {
+  Merge3DFx() : m_models("Model", 1), m_sharedDepth(true) {
     addInputPort("Foreground", m_foreground);
     addInputPort("Background", m_background);
+    bindParam(this, "sharedDepth", m_sharedDepth);
     enableComputeInFloat(true);
   }
+  int dynamicPortGroupsCount() const override { return 1; }
+  const TFxPortDG *dynamicPortGroup(int group) const override {
+    return group == 0 ? &m_models : nullptr;
+  }
+  TFxPort *createDynamicPort(int group) const override {
+    return group == 0 ? new T3DSourcePort : nullptr;
+  }
+  void loadData(TIStream &stream) override {
+    // The old node had no parameters and composited Foreground over Background.
+    m_sharedDepth->setValue(false);
+    TStandardRasterFx::loadData(stream);
+  }
   void set3DInputAffine(int input, const TAffine &affine) override {
-    if (input >= 0 && input < 2) m_affines[input] = affine;
+    if (input < 0 || input >= getInputPortCount()) return;
+    m_affines.resize(getInputPortCount());
+    m_affines[input] = affine;
   }
   TFx *clone(bool recursive = true) const override {
     auto *result = static_cast<Merge3DFx *>(TFx::clone(recursive));
-    std::copy(std::begin(m_affines), std::end(m_affines), result->m_affines);
+    result->m_affines = m_affines;
     return result;
   }
   std::string getAlias(double frame,

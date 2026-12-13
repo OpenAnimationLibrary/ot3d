@@ -129,6 +129,7 @@ class SceneViewer : public TToolViewer, public Previewer::Listener {
   double m_zoomScale3D;
   double m_phi3D;
   double m_theta3D;
+  double m_roll3D = 0;
   double m_minZ;
 
   // current pan/zoom matrix (two different matrices are used for editing scenes
@@ -261,6 +262,7 @@ public:
   double getZoomScale3D() const { return m_zoomScale3D; }
   double getPhi3D() const { return m_phi3D; }
   double getTheta3D() const { return m_theta3D; }
+  double getRoll3D() const { return m_roll3D; }
 
   TAffine getViewAffine(int viewMode) const { return m_viewAff[viewMode]; }
   int getReferenceMode() const { return m_referenceMode; }
@@ -268,7 +270,7 @@ public:
   //! Restores zoom/pan only: clears rotation and flips for that view mode.
   void setViewZoomPan(int viewMode, const TAffine &aff);
   void setCamera3DViewState(const TPointD &pan, double zoom, double phi,
-                            double theta);
+                            double theta, double roll = 0);
 
   double projectToZ(const TPointD &delta) override;
 

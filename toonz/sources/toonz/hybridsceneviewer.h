@@ -10,6 +10,7 @@ class QLabel;
 namespace otglb {
 class LiveGpu;
 struct LiveFrame;
+struct RenderScene;
 }  // namespace otglb
 
 // Replacement behind the existing SceneViewer panel identifier. Inherited
@@ -21,9 +22,12 @@ class HybridSceneViewer final : public SceneViewer {
 
   bool m_liveRender = false, m_liveDirty = true, m_liveFailed = false;
   bool m_livePaused = false;
+  bool m_modelWireframe = true;
   std::unique_ptr<LiveRenderController> m_liveController;
   std::unique_ptr<otglb::LiveGpu> m_liveGpu;
   std::shared_ptr<const otglb::LiveFrame> m_liveFrame;
+  std::shared_ptr<const otglb::RenderScene> m_editGeometry;
+  TFx *m_editRoot = nullptr;
   QLabel *m_liveStatus;
   QMetaObject::Connection m_liveContextConnection;
   void invalidateLive(bool cancelPreparation = true);
@@ -41,6 +45,12 @@ public:
   ~HybridSceneViewer() override;
   bool isLiveRenderEnabled() const { return m_liveRender; }
   void setLiveRenderEnabled(bool enabled);
+  bool is3DWireframeEnabled() const { return m_modelWireframe; }
+  void set3DWireframeEnabled(bool enabled) {
+    m_modelWireframe = enabled;
+    update();
+  }
+  void frame3DGroupWithCamera();
 
 signals:
   void liveRenderToggled(bool enabled);
