@@ -3,6 +3,7 @@
 #include "../../stdfx/threepointlightfx.cpp"
 #include "amfixture.h"
 #include "amorientation.h"
+#include "tools/viewer3drotation.h"
 #include "toonz/txshsimplelevel.h"
 #include "toonz/levelproperties.h"
 #include "toonz/txshleveltypes.h"
@@ -87,6 +88,26 @@ public:
 };
 void matrixEqual(const otam::Matrix &a, const otam::Matrix &b) {
   for (int i = 0; i < 16; ++i) nearlyEqual(a[i], b[i]);
+}
+void viewerRoll() {
+  for (double phi : {-90., -35., 0., 70., 90.})
+    for (double theta : {0., 20., 90.}) {
+      const T4DPointD point(3, 5, 7, 1);
+      const auto original = viewer3DRotation(phi, theta, 0) * point;
+      for (double roll : {-180., -90., 0., 37., 90., 180.}) {
+        const auto projected = viewer3DRotation(phi, theta, roll) * point;
+        const auto recovered = viewer3DUnroll({projected.x, projected.y}, roll);
+        nearlyEqual(recovered.x, original.x);
+        nearlyEqual(recovered.y, original.y);
+        nearlyEqual(projected.z, original.z);
+        nearlyEqual(projected.w, 1);
+      }
+    }
+  const auto rolled = viewer3DRotation(0, 0, 90) * T4DPointD(1, 0, 0, 1);
+  nearlyEqual(rolled.x, 0);
+  nearlyEqual(rolled.y, 1);
+  nearlyEqual(viewer3DRoll(1081), 1);
+  nearlyEqual(viewer3DRoll(-1081), -1);
 }
 void orientationConstraints(const QString &directory) {
   ToonzScene scene;
@@ -301,6 +322,7 @@ int main(int argc, char **argv) {
   try {
     QTemporaryDir temp;
     check(temp.isValid(), "temporary directory");
+    viewerRoll();
     orientationConstraints(temp.path());
     const auto path = temp.filePath("model.mdl");
     {
