@@ -54,7 +54,10 @@ jobs:
             throw 'Portable resources are missing.'
           }
           $exe = Join-Path $smokeDir 'Opentoonz.exe'
-          $process = Start-Process -FilePath $exe -WorkingDirectory $smokeDir -PassThru
+          $stdoutLog = Join-Path $env:RUNNER_TEMP 'ot3d-startup-stdout.txt'
+          $stderrLog = Join-Path $env:RUNNER_TEMP 'ot3d-startup-stderr.txt'
+          $startupTime = Get-Date
+          $process = Start-Process -FilePath $exe -WorkingDirectory $smokeDir -PassThru -RedirectStandardOutput $stdoutLog -RedirectStandardError $stderrLog
           try {
             $deadline = (Get-Date).AddSeconds(90)
             do {
@@ -64,12 +67,23 @@ jobs:
               if ($process.MainWindowHandle -ne 0) { break }
             } while ((Get-Date) -lt $deadline)
             if ($process.MainWindowHandle -eq 0) { throw 'OT3D did not open a window.' }
+            Write-Host "Initial OT3D window: $($process.MainWindowTitle), PID $($process.Id)"
             Start-Sleep -Seconds 5
             $process.Refresh()
             if ($process.HasExited -or $process.MainWindowTitle -match '(?i)crash|fatal error') {
               throw 'OT3D failed its startup smoke test.'
             }
             Write-Host "Launched portable OT3D: $($process.MainWindowTitle)"
+          } catch {
+            $startupError = $_
+            $process.Refresh()
+            Write-Host "Startup failure: PID $($process.Id), exited=$($process.HasExited), title=$($process.MainWindowTitle)"
+            if ($process.HasExited) { Write-Host "Exit code: $($process.ExitCode)" }
+            Get-Content -LiteralPath $stdoutLog, $stderrLog -ErrorAction SilentlyContinue
+            Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=$startupTime} -ErrorAction SilentlyContinue |
+              Where-Object { $_.Message -match '(?i)opentoonz' } |
+              Select-Object -First 3 -ExpandProperty Message | Write-Host
+            throw $startupError
           } finally {
             if (-not $process.HasExited) {
               if (-not $process.CloseMainWindow() -or -not $process.WaitForExit(10000)) {
@@ -232,6 +246,7 @@ jobs:
                   notes = existing_zip.read(prefix + 'README-OT3D.md').decode('utf-8')
               verification_url = f"https://github.com/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
               notes = notes.replace(info['packaging_run'], verification_url)
+              notes += "\nStartup acceptance note: one repeated hosted-CI startup check failed after window creation, while earlier startup checks passed. The cause was not established; manual Windows desktop startup confirmation remains pending.\n"
               notes += f"\nPackage creation: {info['packaging_run']}. Final draft verification: {verification_url}.\n"
               (out / 'RELEASE_NOTES.md').write_text(notes, encoding='utf-8')
               print('Reused and verified existing draft ZIP:', checksum)
