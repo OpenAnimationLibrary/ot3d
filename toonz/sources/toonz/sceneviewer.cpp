@@ -18,6 +18,7 @@
 
 // TnzTools includes
 #include "tools/cursors.h"
+#include "tools/viewer3drotation.h"
 #include "tools/cursormanager.h"
 #include "tools/toolhandle.h"
 #include "tools/toolcommandids.h"
@@ -1058,7 +1059,7 @@ TPointD SceneViewer::winToWorld(const QPointF &pos) const {
         TApp::instance()->getCurrentFrame()->getFrame());
 
     TPointD p(pp.x - m_pan3D.x, pp.y - m_pan3D.y);
-    p               = p * (1 / m_zoomScale3D);
+    p               = viewer3DUnroll(p * (1 / m_zoomScale3D), m_roll3D);
     double theta    = m_theta3D * M_PI_180;
     double phi      = m_phi3D * M_PI_180;
     double cs_phi   = cos(phi);
@@ -2338,8 +2339,8 @@ void SceneViewer::drawScene() {
 void SceneViewer::mult3DMatrix() {
   glTranslated(m_pan3D.x, m_pan3D.y, 0);
   glScaled(m_zoomScale3D, m_zoomScale3D, 1);
-  glRotated(m_theta3D, 1, 0, 0);
-  glRotated(m_phi3D, 0, 1, 0);
+  const auto rotation = viewer3DRotation(m_phi3D, m_theta3D, m_roll3D);
+  glMultMatrixd(rotation.a);
 }
 
 //-----------------------------------------------------------------------------
@@ -2407,8 +2408,7 @@ TAffine4 SceneViewer::get3dViewMatrix() const {
     TAffine4 affine;
     affine *= TAffine4::translation(m_pan3D.x, m_pan3D.y, z);
     affine *= TAffine4::scale(m_zoomScale3D, m_zoomScale3D, m_zoomScale3D);
-    affine *= TAffine4::rotationX(M_PI_180 * m_theta3D);
-    affine *= TAffine4::rotationY(M_PI_180 * m_phi3D);
+    affine *= viewer3DRotation(m_phi3D, m_theta3D, m_roll3D);
     return affine;
   }
 
@@ -2479,7 +2479,8 @@ void SceneViewer::setViewZoomPan(int viewMode, const TAffine &aff) {
 //-----------------------------------------------------------------------------
 
 void SceneViewer::setCamera3DViewState(const TPointD &pan, double zoom,
-                                       double phi, double theta) {
+                                       double phi, double theta, double roll) {
+  m_roll3D      = viewer3DRoll(roll);
   m_pan3D       = pan;
   m_zoomScale3D = zoom;
   m_phi3D       = (float)tcrop(phi, -90.0, 90.0);
@@ -2868,6 +2869,11 @@ void SceneViewer::zoomOut() {
 
 void SceneViewer::rotate(const TPointD &center, double angle) {
   if (angle == 0) return;
+  if (is3DView()) {
+    m_roll3D = viewer3DRoll(m_roll3D + angle);
+    invalidateAll();
+    return;
+  }
   if (m_isFlippedX != m_isFlippedY) angle = -angle;
   m_rotationAngle[m_viewMode] += angle;
   TPointD realCenter = m_viewAff[m_viewMode] * center;
@@ -3017,6 +3023,7 @@ void SceneViewer::resetSceneViewer() {
   m_pan3D = TPointD(0, 0);
 
   m_theta3D    = 20;
+  m_roll3D     = 0;
   m_phi3D      = 30;
   m_isFlippedX = false;
   m_isFlippedY = false;
@@ -3046,6 +3053,11 @@ void SceneViewer::resetZoom() {
 //-----------------------------------------------------------------------------
 
 void SceneViewer::resetRotation() {
+  if (is3DView()) {
+    m_roll3D = 0;
+    invalidateAll();
+    return;
+  }
   double reverseRotatation = m_rotationAngle[m_viewMode] * -1;
   if (m_isFlippedX) reverseRotatation *= -1;
   if (m_isFlippedY) reverseRotatation *= -1;
@@ -3110,6 +3122,7 @@ void SceneViewer::setActualPixelSize() {
   m_pan3D       = TPointD(0, 0);
   m_zoomScale3D = 1.0;
   m_theta3D     = 20;
+  m_roll3D      = 0;
   m_phi3D       = 30;
   emit onZoomChanged();
 
@@ -3472,6 +3485,7 @@ void SceneViewer::resetInputMethod() {
 void SceneViewer::set3DLeftSideView() {
   m_phi3D   = -90;
   m_theta3D = 0;
+  m_roll3D  = 0;
   invalidateAll();
 }
 
@@ -3480,6 +3494,7 @@ void SceneViewer::set3DLeftSideView() {
 void SceneViewer::set3DRightSideView() {
   m_phi3D   = 90;
   m_theta3D = 0;
+  m_roll3D  = 0;
   invalidateAll();
 }
 
@@ -3488,6 +3503,7 @@ void SceneViewer::set3DRightSideView() {
 void SceneViewer::set3DTopView() {
   m_phi3D   = 0;
   m_theta3D = 90;
+  m_roll3D  = 0;
   invalidateAll();
 }
 

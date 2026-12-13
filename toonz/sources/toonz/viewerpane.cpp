@@ -915,7 +915,8 @@ void BaseViewerPanel::applyPendingViewState() {
   if (m_pendingViewState.hasCamera3D) {
     m_sceneViewer->setCamera3DViewState(
         m_pendingViewState.pan3D, m_pendingViewState.zoomScale3D,
-        m_pendingViewState.phi3D, m_pendingViewState.theta3D);
+        m_pendingViewState.phi3D, m_pendingViewState.theta3D,
+        m_pendingViewState.roll3D);
   }
 
   if (m_pendingViewState.referenceMode >= 0)
@@ -950,6 +951,7 @@ void BaseViewerPanel::save(QSettings &settings) const {
   settings.setValue("zoom", m_sceneViewer->getZoomScale3D());
   settings.setValue("phi", m_sceneViewer->getPhi3D());
   settings.setValue("theta", m_sceneViewer->getTheta3D());
+  settings.setValue("roll", m_sceneViewer->getRoll3D());
   settings.endGroup();
 }
 
@@ -992,6 +994,7 @@ void BaseViewerPanel::load(QSettings &settings) {
     pending.zoomScale3D = settings.value("zoom", 1.0).toDouble();
     pending.phi3D       = settings.value("phi", 30.0).toDouble();
     pending.theta3D     = settings.value("theta", 20.0).toDouble();
+    pending.roll3D      = settings.value("roll", 0.0).toDouble();
     settings.endGroup();
     pending.hasCamera3D = true;
     pending.valid       = true;
