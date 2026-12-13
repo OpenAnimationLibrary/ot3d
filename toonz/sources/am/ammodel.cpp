@@ -919,6 +919,33 @@ Mesh previewMesh(const Model &model, const std::vector<std::string> &warnings,
   const auto ids = index(m);
   Mesh out;
   out.warnings = warnings;
+  // Keep every supported patch on dense models. Reduce preview tessellation
+  // before allocating triangles instead of failing partway through the model.
+  // Source control points, splines and patch records remain untouched.
+  std::size_t baseTriangles = 0;
+  for (const auto &patch : m.patches) {
+    std::vector<std::size_t> heads;
+    for (const auto id : patch.points) {
+      const auto head = m.points[ids.at(id)].head;
+      if (heads.empty() || heads.back() != head) heads.push_back(head);
+    }
+    if (heads.size() > 1 && heads.front() == heads.back()) heads.pop_back();
+    baseTriangles += heads.size() == 3   ? 1
+                     : heads.size() == 4 ? 2
+                     : heads.size() == 5 ? 5
+                                         : 0;
+  }
+  const auto requested = subdivisions;
+  while (subdivisions > 1 &&
+         baseTriangles > limits.triangles / (subdivisions * subdivisions))
+    --subdivisions;
+  if (baseTriangles > limits.triangles)
+    fail("model has too many patches for the minimum preview triangle budget");
+  if (subdivisions != requested)
+    warn(out.warnings,
+         "Dense model: preview subdivisions reduced to " +
+             std::to_string(subdivisions) +
+             " to keep all supported patches within the triangle budget.");
   out.patchGroups.resize(m.patches.size());
   warn(out.warnings,
        "Experimental A:M control-surface preview; Hash patch/bias evaluation "

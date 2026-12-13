@@ -2,6 +2,10 @@
 
 ## User workflow
 
+Text `.cho` scene layouts can be loaded with **File > Import > Import A:M
+Choreography…**, creating a column for each model instance. See
+[choreography import](AM_CHOREOGRAPHY.md) for scope and dense-model handling.
+
 Load an Animation:Master `.mdl` through **File > Load Level** or drop it into
 an Xsheet. It becomes an **A:M model level**, also listed in Scene Cast. It is
 not a GLB conversion, Plastic mesh, drawing level, or user-created Model FX.
