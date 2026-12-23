@@ -447,7 +447,8 @@ bool StackedMenuBar::readMenuRecursive(QXmlStreamReader &reader, QMenu *menu) {
       if (readMenuRecursive(reader, subMenu)) {
         // Existing rooms can have a private copy of the Import menu.
         if (title == QStringLiteral("Import")) {
-          auto *project = CommandManager::instance()->getAction(MI_ImportAMProject);
+          auto *project =
+              CommandManager::instance()->getAction(MI_ImportAMProject);
           if (project && !subMenu->actions().contains(project))
             subMenu->addAction(project);
         }

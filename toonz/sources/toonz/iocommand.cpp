@@ -1154,8 +1154,8 @@ TXshLevel *loadLevel(
     TFrameId xTo = TFrameId(), std::wstring levelName = L"", int step = -1,
     int inc = -1, int frameCount = -1, bool doesFileActuallyExist = true,
     const std::optional<std::array<double, 3>> &modelPosition = std::nullopt,
-    const otam::ChoreographyInstance *choreographyInstance = nullptr,
-    const ProjectPlacement *projectPlacement = nullptr) {
+    const otam::ChoreographyInstance *choreographyInstance    = nullptr,
+    const ProjectPlacement *projectPlacement                  = nullptr) {
   TFilePath actualPath = scene->decodeFilePath(rd.m_path);
 
   LoadLevelUndo *undo                  = 0;
