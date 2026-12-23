@@ -1590,8 +1590,9 @@ std::string TLevelColumnFx::getAlias(double frame,
   }
 
   const auto binding = m_levelColumn->getVectorAction();
-  if (binding.matches(cell) && frame >= binding.startRow &&
-      !binding.action->channels.empty())
+  if (binding.matches(cell) &&
+      (!binding.others.empty() ||
+       (frame >= binding.startRow && !binding.action->channels.empty())))
     rdata += ",vectorAction:" + std::to_string(binding.revision) + ':' +
              std::to_string(vectorActionTime(m_levelColumn->getXsheet(),
                                              binding.startRow, frame));

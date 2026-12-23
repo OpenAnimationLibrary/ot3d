@@ -1,5 +1,6 @@
 #include "toonz/vectoraction.h"
 #include "vectoractionslots.h"
+#include "vectoractionmix.h"
 
 #include "texception.h"
 #include "tstroke.h"
@@ -306,30 +307,33 @@ TVectorImageP deformDrawing(TVectorImageP result,
 
 }  // namespace
 
-TVectorImageP VectorAction::pose(const TVectorImageP &image,
-                                 double seconds) const {
-  if (!image || seconds < 0 || channels.empty()) return image;
+TVectorImageP VectorAction::poseStack(const TVectorImageP &image,
+                                      const std::vector<TimedAction> &actions) {
+  if (!image) return image;
   Offsets offsets;
-  for (const auto &[point, keys] : channels) {
-    const auto offset = sample(point, seconds);
-    if (offset != TPointD()) offsets.emplace(point, offset);
-  }
-  if (offsets.empty()) return image;
   TVectorImageP copy;
   {
+    // Resolve and clone under one lock so an edit cannot move a target
+    // between reading its UUID and applying the accumulated offset.
     QMutexLocker lock(image->getMutex());
-    const auto indices = resolve(*this, image);
-    Offsets mapped;
-    for (const auto &[point, offset] : offsets) {
-      if (size_t(point.first) >= indices.size()) continue;
-      const int stroke = indices[point.first];
-      if (stroke >= 0) mapped[{stroke, point.second}] = offset;
+    for (const auto &[action, seconds] : actions) {
+      if (!action || seconds < 0 || action->channels.empty()) continue;
+      vector_action_detail::addChannels(
+          action->channels, resolve(*action, image), seconds,
+          [actionPtr = action](Point point, double t) {
+            return actionPtr->sample(point, t);
+          },
+          offsets);
     }
-    if (mapped.empty()) return image;
-    offsets.swap(mapped);
+    if (offsets.empty()) return image;
     copy = image->clone();
   }
   return deformDrawing(copy, offsets);
+}
+
+TVectorImageP VectorAction::pose(const TVectorImageP &image,
+                                 double seconds) const {
+  return poseStack(image, {{this, seconds}});
 }
 
 TVectorImageP offsetVectorDrawing(const TVectorImageP &image,

@@ -42,6 +42,9 @@ struct VectorAction {
   DVAPI bool matches(const TVectorImageP &image) const;
   DVAPI QByteArray write() const;
   DVAPI static VectorAction read(const QByteArray &bytes);
+  using TimedAction = std::pair<const VectorAction *, double>;
+  DVAPI static TVectorImageP poseStack(const TVectorImageP &image,
+                                       const std::vector<TimedAction> &actions);
   DVAPI TPointD sample(Point point, double seconds) const;
   DVAPI TVectorImageP pose(const TVectorImageP &image, double seconds) const;
   DVAPI void setKeys(double seconds, const Offsets &offsets);
