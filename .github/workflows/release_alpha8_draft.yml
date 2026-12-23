@@ -60,7 +60,7 @@ jobs:
           $stdoutLog = Join-Path $env:RUNNER_TEMP 'ot3d-startup-stdout.txt'
           $stderrLog = Join-Path $env:RUNNER_TEMP 'ot3d-startup-stderr.txt'
           $startupTime = Get-Date
-          $process = Start-Process -FilePath $exe -WorkingDirectory $smokeDir -PassThru -RedirectStandardOutput $stdoutLog -RedirectStandardError $stderrLog
+          $process = Start-Process -FilePath $exe -WorkingDirectory $smokeDir -PassThru
           try {
             $deadline = (Get-Date).AddSeconds(90)
             do {
@@ -82,7 +82,11 @@ jobs:
             $process.Refresh()
             Write-Host "Startup failure: PID $($process.Id), exited=$($process.HasExited), title=$($process.MainWindowTitle)"
             if ($process.HasExited) { Write-Host "Exit code: $($process.ExitCode)" }
-            Get-Content -LiteralPath $stdoutLog, $stderrLog -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 6
+            Get-ChildItem -Path $smokeDir -Recurse -File -Include '*.log','*crash*.txt' |
+              Where-Object { $_.LastWriteTime -ge $startupTime } |
+              ForEach-Object { Write-Host $_.Name; Get-Content $_.FullName -Tail 35 }
+            Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion | Format-Table
             Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=$startupTime} -ErrorAction SilentlyContinue |
               Where-Object { $_.Message -match '(?i)opentoonz' } |
               Select-Object -First 3 -ExpandProperty Message | Write-Host
