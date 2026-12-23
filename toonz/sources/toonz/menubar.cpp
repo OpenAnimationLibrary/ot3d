@@ -444,9 +444,15 @@ bool StackedMenuBar::readMenuRecursive(QXmlStreamReader &reader, QMenu *menu) {
       QString title  = reader.attributes().value("title").toString();
       QMenu *subMenu = new QMenu(tr(title.toStdString().c_str()));
 
-      if (readMenuRecursive(reader, subMenu))
+      if (readMenuRecursive(reader, subMenu)) {
+        // Existing rooms can have a private copy of the Import menu.
+        if (title == QStringLiteral("Import")) {
+          auto *project = CommandManager::instance()->getAction(MI_ImportAMProject);
+          if (project && !subMenu->actions().contains(project))
+            subMenu->addAction(project);
+        }
         menu->addMenu(subMenu);
-      else {
+      } else {
         reader.raiseError(tr("Failed to load menu %1").arg(title));
         delete subMenu;
         return false;
@@ -1277,6 +1283,7 @@ QMenuBar *StackedMenuBar::createFullMenuBar() {
   {
     addMenuItem(importMenu, MI_ImportMagpieFile);
     addMenuItem(importMenu, MI_ImportOCA);
+    addMenuItem(importMenu, MI_ImportAMProject);
     addMenuItem(importMenu, MI_ImportAMChoreography);
   }
   QMenu *exportMenu = fileMenu->addMenu(tr("Export"));

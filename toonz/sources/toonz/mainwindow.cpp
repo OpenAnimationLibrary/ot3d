@@ -2271,6 +2271,8 @@ void MainWindow::defineActions() {
       MI_ExportOCA,
       QT_TRANSLATE_NOOP("MainWindow", "Export Open Cel Animation (OCA)"), "",
       "export_oca");
+  createMenuFileAction(MI_ImportAMProject,
+                       QT_TR_NOOP("Animation:Master Project..."), "");
   createMenuFileAction(MI_ImportAMChoreography,
                        QT_TR_NOOP("Import A:M Choreography..."), "");
   createMenuFileAction(
