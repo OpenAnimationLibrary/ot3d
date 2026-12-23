@@ -14,6 +14,9 @@
 #include "toonz/vectoraction.h"
 #include "toonzqt/dvdialog.h"
 
+#include <QAction>
+#include <QCryptographicHash>
+#include <QTimer>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -75,8 +78,7 @@ QString chooseSavePath(QWidget *parent, const QString &title,
   return info.absoluteFilePath();
 }
 
-void writeFile(const QString &path, const VectorAction &action) {
-  const auto bytes = action.write();
+void writeFile(const QString &path, const QByteArray &bytes) {
   QSaveFile file(path);
   if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() ||
       !file.commit())
@@ -85,7 +87,7 @@ void writeFile(const QString &path, const VectorAction &action) {
                          .toStdWString());
 }
 
-VectorAction readFile(const QString &path) {
+QByteArray readActionBytes(const QString &path) {
   QFile file(path);
   if (!isActionPath(path) || !QFileInfo(path).isFile() ||
       !file.open(QIODevice::ReadOnly))
@@ -94,7 +96,11 @@ VectorAction readFile(const QString &path) {
   const auto bytes = file.read(VectorAction::MaxBytes + 1);
   if (file.error() != QFileDevice::NoError)
     throw TException(file.errorString().toStdWString());
-  return VectorAction::read(bytes);
+  return bytes;
+}
+
+VectorAction readFile(const QString &path) {
+  return VectorAction::read(readActionBytes(path));
 }
 
 std::shared_ptr<const VectorAction> readFile(const QString &path,
@@ -124,6 +130,38 @@ bool confirmReplace(const Target &target, QWidget *parent,
                                QObject::tr("Replace this column's attached "
                                            "vector Action?")) ==
              QMessageBox::Yes;
+}
+
+QByteArray fingerprint(const QByteArray &bytes) {
+  return QCryptographicHash::hash(bytes, QCryptographicHash::Sha256);
+}
+
+void enableAutoSave(TXshLevelColumn *column, const QString &path,
+                    const QByteArray &baseline) {
+  const auto file = QFileInfo(path).absoluteFilePath();
+  column->setVectorActionWriter([file, expected = fingerprint(baseline)](
+                                    const VectorAction &action) mutable {
+    try {
+      const auto bytes = action.write();
+      if (QFileInfo(file).isSymLink() ||
+          fingerprint(readActionBytes(file)) != expected)
+        throw TException(
+            QObject::tr("The Action file changed outside this column.")
+                .toStdWString());
+      writeFile(file, bytes);
+      expected = fingerprint(bytes);
+      return true;
+    } catch (const TException &error) {
+      const auto message =
+          QObject::tr(
+              "Auto Save Action paused for %1.\n%2\n"
+              "Your edits remain in the scene. Use Save Action to save a copy.")
+              .arg(file, QString::fromStdWString(error.getMessage()));
+      // Show warnings after the current undo transaction has completed.
+      QTimer::singleShot(0, [message] { DVGui::warning(message); });
+      return false;
+    }
+  });
 }
 
 template <typename Command>
@@ -183,6 +221,7 @@ void reloadVectorActionFromFile(TXshLevelColumn *column, QWidget *parent) {
         app->getCurrentFrame()->isPlaying() || owner->isLocked() ||
         owner->getVectorAction().revision != current.revision)
       return;
+    owner->setVectorActionWriter({});
     changeVectorActionBinding(owner.getPointer(), binding,
                               app->getCurrentScene(), app->getCurrentXsheet(),
                               title);
@@ -211,6 +250,7 @@ void addVectorActionMenu(QMenu &menu, TXsheet *xsheet, int row, int index) {
   const auto attach = [target](const QString &path,
                                std::shared_ptr<const VectorAction> action,
                                const QString &label) {
+    target.column->setVectorActionWriter({});
     target.change({target.cell.m_level, target.cell.m_frameId, TFilePath(path),
                    target.row, std::move(action)},
                   label);
@@ -235,8 +275,10 @@ void addVectorActionMenu(QMenu &menu, TXsheet *xsheet, int row, int index) {
           auto action = std::make_shared<const VectorAction>(
               VectorAction::forDrawing(image));
           target.cell.getSimpleLevel()->touchFrame(target.cell.m_frameId);
-          writeFile(path, *action);
-          attach(path, std::move(action), title);
+          const auto bytes = action->write();
+          writeFile(path, bytes);
+          attach(path, action, title);
+          enableAutoSave(target.column.getPointer(), path, bytes);
         });
       });
 
@@ -261,6 +303,34 @@ void addVectorActionMenu(QMenu &menu, TXsheet *xsheet, int row, int index) {
   const auto current = column->getVectorAction();
   if (!current.matches(cell)) return;
   actions->addSeparator();
+  auto *automatic =
+      actions->addAction(QObject::tr("Auto Save Action (This Session)"));
+  automatic->setCheckable(true);
+  automatic->setEnabled(!current.path.isEmpty());
+  automatic->setChecked(column->autoSavesVectorAction());
+  QObject::connect(
+      automatic, &QAction::triggered, actions,
+      [target, revision = current.revision](bool enabled) {
+        runCommand(target, [&] {
+          const auto binding = target.column->getVectorAction();
+          if (binding.revision != revision) return;
+          if (!enabled) {
+            target.column->setVectorActionWriter({});
+            return;
+          }
+          const auto path  = target.path(binding.path);
+          const auto bytes = readActionBytes(path);
+          const auto saved = VectorAction::read(bytes);
+          if (saved.strokeIds != binding.action->strokeIds ||
+              saved.topology != binding.action->topology ||
+              saved.channels != binding.action->channels)
+            throw TException(
+                QObject::tr("The file differs. Save or reload the Action "
+                            "before enabling automatic saves.")
+                    .toStdWString());
+          enableAutoSave(target.column.getPointer(), path, bytes);
+        });
+      });
   const auto saveLabel = vectorActionFileDiffers(*xsheet->getScene(), current)
                              ? QObject::tr("Save Action… (File Differs)")
                              : QObject::tr("Save Action…");
@@ -273,11 +343,14 @@ void addVectorActionMenu(QMenu &menu, TXsheet *xsheet, int row, int index) {
       if (path.isEmpty() || !target.isCurrent() ||
           binding.revision != target.column->getVectorAction().revision)
         return;
-      writeFile(path, *binding.action);
+      const auto bytes = binding.action->write();
+      writeFile(path, bytes);
       const TFilePath saved(path);
-      if (saved == binding.path) return;
-      binding.path = saved;
-      target.change(binding, QObject::tr("Set Vector Action File"));
+      if (saved != binding.path) {
+        binding.path = saved;
+        target.change(binding, QObject::tr("Set Vector Action File"));
+      }
+      enableAutoSave(target.column.getPointer(), path, bytes);
     });
   });
   actions

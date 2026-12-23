@@ -8,6 +8,8 @@
 #include "timage.h"
 
 #include <cstdint>
+#include <functional>
+#include <utility>
 
 #include <memory>
 
@@ -84,6 +86,8 @@ class DVAPI TXshLevelColumn final : public TXshCellColumn {
   bool m_iconVisible;
   std::shared_ptr<const AMActionBinding> m_amAction;
   std::shared_ptr<const AMBoneBinding> m_amBones;
+  // UI-thread only. Write permission never travels with the scene or a clone.
+  std::function<bool(const VectorAction &)> m_actionWriter;
   std::shared_ptr<const VectorActionBinding> m_vectorAction;
   std::shared_ptr<const VectorActionPreview> m_vectorActionPreview;
 
@@ -110,6 +114,11 @@ public:
   AMBoneBinding getAMBones() const;
   void setAMBones(const AMBoneBinding &binding);
 
+  bool autoSavesVectorAction() const { return bool(m_actionWriter); }
+  void setVectorActionWriter(std::function<bool(const VectorAction &)> writer) {
+    m_actionWriter = std::move(writer);
+  }
+  void applyVectorActionEdit(const VectorActionBinding &binding);
   VectorActionBinding getVectorAction() const;
   void setVectorAction(const VectorActionBinding &binding);
   TImageP vectorActionPose(const TXshCell &cell, const TImageP &image,
