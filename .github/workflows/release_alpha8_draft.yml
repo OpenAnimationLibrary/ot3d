@@ -1,0 +1,413 @@
+name: Prepare draft OT3D 0.1.0-alpha.8
+
+on:
+  push:
+    branches: [release/0.1.0-alpha.8]
+    paths: [.github/workflows/release_alpha8_draft.yml]
+
+permissions:
+  actions: read
+  contents: write
+  pull-requests: read
+
+concurrency:
+  group: ot3d-v0.1.0-alpha.8
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    permissions:
+      actions: read
+      contents: read
+    runs-on: windows-2025
+    timeout-minutes: 105
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SOURCE_SHA: 4a2ccac1caf9685c561d5753ee06132b85afc6f2
+      WINDOWS_RUN: 51341999795
+    steps:
+      - name: Launch portable OT3D from the exact Windows build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $endpoint = "repos/$env:GH_REPO/actions/runs/$env:WINDOWS_RUN"
+          $deadline = (Get-Date).AddMinutes(90)
+          do {
+            $run = gh api $endpoint | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0 -or $run.head_sha -ne $env:SOURCE_SHA) {
+              throw 'Could not verify the Windows build source.'
+            }
+            if ($run.status -eq 'completed') { break }
+            if ((Get-Date) -ge $deadline) { throw 'Windows build timed out.' }
+            Start-Sleep -Seconds 30
+          } while ($true)
+          if ($run.conclusion -ne 'success') { throw "Windows build ended with $($run.conclusion)." }
+          $artifacts = gh api "$endpoint/artifacts" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw 'Could not list Windows artifacts.' }
+          $matchingArtifacts = @($artifacts.artifacts | Where-Object {
+            -not $_.expired -and $_.name -eq "Opentoonz-Windows-$env:SOURCE_SHA"
+          })
+          if ($matchingArtifacts.Count -ne 1) { throw 'Could not identify the exact Windows artifact.' }
+          $artifact = $matchingArtifacts[0]
+          $smokeDir = Join-Path $env:RUNNER_TEMP 'ot3d-portable-smoke'
+          gh run download $env:WINDOWS_RUN --name $artifact.name --dir $smokeDir
+          if ($LASTEXITCODE -ne 0) { throw 'Could not extract the Windows artifact.' }
+          if (-not (Test-Path (Join-Path $smokeDir 'portablestuff') -PathType Container)) {
+            throw 'Portable resources are missing.'
+          }
+          $exe = Join-Path $smokeDir 'Opentoonz.exe'
+          $stdoutLog = Join-Path $env:RUNNER_TEMP 'ot3d-startup-stdout.txt'
+          $stderrLog = Join-Path $env:RUNNER_TEMP 'ot3d-startup-stderr.txt'
+          $startupTime = Get-Date
+          $process = Start-Process -FilePath $exe -WorkingDirectory $smokeDir -PassThru -RedirectStandardOutput $stdoutLog -RedirectStandardError $stderrLog
+          try {
+            $deadline = (Get-Date).AddSeconds(90)
+            do {
+              Start-Sleep -Seconds 2
+              $process.Refresh()
+              if ($process.HasExited) { throw "OT3D exited during startup with $($process.ExitCode)." }
+              if ($process.MainWindowHandle -ne 0) { break }
+            } while ((Get-Date) -lt $deadline)
+            if ($process.MainWindowHandle -eq 0) { throw 'OT3D did not open a window.' }
+            Write-Host "Initial OT3D window: $($process.MainWindowTitle), PID $($process.Id)"
+            Start-Sleep -Seconds 5
+            $process.Refresh()
+            if ($process.HasExited -or $process.MainWindowTitle -match '(?i)crash|fatal error') {
+              throw 'OT3D failed its startup smoke test.'
+            }
+            Write-Host "Launched portable OT3D: $($process.MainWindowTitle)"
+          } catch {
+            $startupError = $_
+            $process.Refresh()
+            Write-Host "Startup failure: PID $($process.Id), exited=$($process.HasExited), title=$($process.MainWindowTitle)"
+            if ($process.HasExited) { Write-Host "Exit code: $($process.ExitCode)" }
+            Get-Content -LiteralPath $stdoutLog, $stderrLog -ErrorAction SilentlyContinue
+            Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=$startupTime} -ErrorAction SilentlyContinue |
+              Where-Object { $_.Message -match '(?i)opentoonz' } |
+              Select-Object -First 3 -ExpandProperty Message | Write-Host
+            throw $startupError
+          } finally {
+            if (-not $process.HasExited) {
+              if (-not $process.CloseMainWindow() -or -not $process.WaitForExit(10000)) {
+                Stop-Process -Id $process.Id -Force
+                $process.WaitForExit()
+              }
+            }
+          }
+          # The portable launcher can leave a second OpenToonz process.
+          # Only retire processes launched from this smoke test's directory.
+          Get-CimInstance Win32_Process -Filter "Name = 'OpenToonz.exe'" |
+            Where-Object { $_.ExecutablePath -eq $exe } |
+            ForEach-Object {
+              $child = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue
+              if ($null -ne $child) {
+                if (-not $child.CloseMainWindow() -or -not $child.WaitForExit(10000)) {
+                  Stop-Process -Id $child.Id -Force -ErrorAction SilentlyContinue
+                  $null = $child.WaitForExit(10000)
+                }
+              }
+            }
+          for ($attempt = 0; $attempt -lt 10; $attempt++) {
+            try {
+              Remove-Item -LiteralPath $smokeDir -Recurse -Force
+              break
+            } catch {
+              if ($attempt -eq 9) { throw }
+              Start-Sleep -Seconds 2
+            }
+          }
+
+  release:
+    needs: smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SOURCE_SHA: 4a2ccac1caf9685c561d5753ee06132b85afc6f2
+
+      WINDOWS_RUN: 51341999795
+      RELEASE_TAG: ot3d-v0.1.0-alpha.8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: 4a2ccac1caf9685c561d5753ee06132b85afc6f2
+          persist-credentials: false
+
+      - name: Test Vector Action mapping and mixing
+        shell: bash
+        run: |
+          set -euo pipefail
+          for test in vectoractionslots vectoractionmix; do
+            g++ -std=c++17 -Wall -Wextra -Werror "toonz/sources/toonzlib/tests/${test}_test.cpp" -o "$RUNNER_TEMP/$test"
+            "$RUNNER_TEMP/$test"
+          done
+      - name: Verify and package the Windows build
+        shell: python
+        run: |
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import shutil
+          import subprocess
+          import zipfile
+
+          repo = os.environ['GH_REPO']
+          sha = os.environ['SOURCE_SHA']
+          tree = json.loads(subprocess.check_output(['gh', 'api', f'repos/{repo}/git/commits/{sha}']))['tree']['sha']
+          run_id = os.environ['WINDOWS_RUN']
+          tag = os.environ['RELEASE_TAG']
+          version = '0.1.0-alpha.8'
+          package_name = f'OT3D-{version}-windows-x64-portable'
+          if repo != 'OpenAnimationLibrary/ot3d':
+              raise RuntimeError('This release workflow is for OpenAnimationLibrary/ot3d')
+
+          def api(path):
+              return json.loads(subprocess.check_output(['gh', 'api', f'repos/{repo}/{path}']))
+
+          def sha256(path):
+              with path.open('rb') as file:
+                  return hashlib.file_digest(file, 'sha256').hexdigest()
+
+          if subprocess.check_output(['git', 'rev-parse', 'HEAD', 'HEAD^{tree}'],
+                                     text=True).splitlines() != [sha, tree]:
+              raise RuntimeError('Checked out source does not match the release source')
+          import time
+
+          for number in (62, 63, 65, 66, 67, 68):
+              pull = api(f'pulls/{number}')
+              if not pull['merged'] or pull['base']['ref'] != 'main':
+                  raise RuntimeError(f'PR #{number} has not landed on main')
+              ancestor = api(f"compare/{pull['merge_commit_sha']}...{sha}")
+              if ancestor['status'] not in ('ahead', 'identical'):
+                  raise RuntimeError(f'PR #{number} is absent from the release commit')
+
+          deadline = time.monotonic() + 90 * 60
+          while True:
+              run = api(f'actions/runs/{run_id}')
+              if (run['head_repository']['full_name'], run['head_sha'], run['head_branch'],
+                  run['path'], run['event']) != (
+                  repo, sha, 'main', '.github/workflows/workflow_windows.yml', 'push'):
+                  raise RuntimeError('Windows build does not match the release source')
+              if run['status'] == 'completed':
+                  if run['conclusion'] != 'success':
+                      raise RuntimeError(f"Windows build {run_id} ended with {run['conclusion']}")
+                  break
+              if time.monotonic() >= deadline:
+                  raise RuntimeError(f'Windows build {run_id} did not complete in time')
+              time.sleep(30)
+
+          jobs = api(f'actions/runs/{run_id}/jobs')['jobs']
+          [windows_job] = [job for job in jobs if job['name'] == 'Windows']
+          required_steps = {
+              'Build and test OpenEXR image I/O and level source',
+              'Build and test OpenEXR AOV FX',
+              'Build and test GLB Model FX rendering',
+              'Build and test native A:M levels and spatial FX',
+              'Build Opentoonz', 'Test packaged GLB Model FX rendering'}
+          passed_steps = {step['name'] for step in windows_job['steps']
+                          if step['conclusion'] == 'success'}
+          if not required_steps <= passed_steps:
+              raise RuntimeError('Required native verification steps did not pass')
+          log = subprocess.check_output(
+              ['gh', 'api', '--allow-escape-sequences', f"repos/{repo}/actions/jobs/{windows_job['id']}/logs"]
+          ).decode('utf-8', errors='replace')
+          import re
+          compiler_match = re.search(r'The CXX compiler identification is MSVC ([0-9.]+)', log)
+          if not compiler_match:
+              raise RuntimeError('Could not recover exact MSVC version from Windows build log')
+          compiler = 'MSVC ' + compiler_match[1]
+
+          artifacts = api(f'actions/runs/{run_id}/artifacts')['artifacts']
+          [artifact] = [item for item in artifacts if not item['expired'] and
+                        item['name'] == f'Opentoonz-Windows-{sha}']
+
+          archive = Path('windows-build.zip')
+          with archive.open('wb') as file:
+              subprocess.run(['gh', 'api', '--allow-escape-sequences', f"repos/{repo}/actions/artifacts/{artifact['id']}/zip"],
+                             stdout=file, check=True)
+          digest = 'sha256:' + sha256(archive)
+          if digest != artifact['digest']:
+              raise RuntimeError('Windows artifact digest mismatch')
+
+          root = Path('staging') / package_name
+          root.mkdir(parents=True)
+          with zipfile.ZipFile(archive) as source:
+              for member in source.infolist():
+                  if not (root / member.filename).resolve().is_relative_to(root.resolve()):
+                      raise RuntimeError(f'Unsafe ZIP path {member.filename}')
+              source.extractall(root)
+          files = {path.name.lower(): path for path in root.iterdir() if path.is_file()}
+          for filename, commands in {
+              'opentoonz.exe': (b'MI_ImportAMChoreography', b'MI_3DWireframe', b'MI_Frame3DGroupCamera'),
+              'toonzqt.dll': (b'Orient Like',),
+              'tnzstdfx.dll': (b'sharedDepth', b'Invalid 3D Merge model input'),
+          }.items():
+              binary = files[filename].read_bytes()
+              if not binary.startswith(b'MZ') or not all(command in binary for command in commands):
+                  raise RuntimeError(f'Missing expected feature text in {filename}')
+          if not (root / 'portablestuff').is_dir():
+              raise RuntimeError('Portable resource folder is missing')
+
+          out = Path('release-assets')
+          out.mkdir()
+          notes = out / 'RELEASE_NOTES.md'
+          notes.write_text(f"""
+          ## Vector Actions and Viewer tools
+
+          - Create or load several Actions on one drawing. Their control point offsets add at full strength. Use Action > Active Action to select the file to edit, move its start frame or remove it (#68).
+          - New Actions use stroke IDs saved in the PLI level. Save both the level and scene. Unresolved strokes keep their keys. Control points within each stroke still use indices (#65, #66).
+          - Creating or saving an Action enables external .vact writes for the session, including undo and redo. Loaded files require opt-in. Closing a scene without saving does not revert external writes (#67).
+          - Use the Selection Tool for A:M point groups and transformations (#62). Ctrl-drag with the Viewer Turn Tool to adjust Z roll (#63).
+
+          ## Also included since alpha.6
+          
+          - Add negative Point Light values for subtractive lighting (#54), improve Toon Line bottom weighting and wide-stroke continuity (#55), and use dark blue A:M/GLB level colors (#56).
+          - Add Multiple Models FX (#57) and updated feature guidance and portable package cleanup (#58).
+          - Add Aim At and Orient Like constraints, including rigid drawing attachment, influence, offsets, Undo/Redo and saved target identities (#59).
+          - Import static Animation:Master choreography model layouts with shared native model resources and adaptive dense-model preview subdivision (#60).
+          - Expand 3D Merge with Shared Depth, regular-Viewer wireframe editing and an undoable Frame 3D Group with Camera command (#61).
+          
+          ## Compatibility and limitations
+          
+          Experimental Windows x64 portable alpha. Choreography import covers starting model placements; choreography cameras, lights, constraints, actions and animation are deferred. Judge drawing attachment perspective in Preview. Surface wrapping and shared drawing/model occlusion are outside the constraint feature. Shared Depth needs compatible cameras and the ordinary Viewer/software renderer; GPU Live Render is unsupported in that mode. Old saved Merge nodes retain their previous composition. Older versions may reject multi-Action scenes and version 2 .vact files. Use copies of projects, PLI levels and Action files. Weights and crossfades are not included.
+          
+          ## Installation and rollback
+          
+          Extract the complete ZIP to a new writable folder. Run Opentoonz.exe with portablestuff beside it. Keep alpha.6 and pre-upgrade scene/asset copies separately for rollback. OT3D-specific scene data is not guaranteed to round-trip through older OT3D or official OpenToonz. Remove the extracted folder to uninstall after preserving any work and settings inside it.
+          
+          ## Verification and remaining manual checks
+          
+          The exact integrated source passed Windows native A:M/camera, GLB, OpenEXR/spatial FX regressions, the full application build and packaged rendering checks. A separate Windows job verified portable window creation and a five-second startup check. Packaging verified the source artifact digest, feature markers and release archive SHA-256. BUILD_INFO.json records exact source, upstream, toolchain and run provenance.
+          
+          Desktop testing is pending for Action switching, external file changes, undo/redo, PLI and scene save/reopen, group transforms, camera framing and Viewer roll. This draft is for testing.
+          
+          [Source commit](https://github.com/{repo}/commit/{sha}) · [Windows build]({run['html_url']}) · [Packaging and startup verification](https://github.com/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}) · [Changes since alpha.6](https://github.com/{repo}/compare/ot3d-v0.1.0-alpha.6...{sha})
+                    """, encoding='utf-8')
+          shutil.copy('LICENSE.txt', root)
+          shutil.copytree('stuff/doc/LICENSE', root / 'LICENSES')
+          shutil.copy('thirdparty/cgltf/LICENSE', root / 'LICENSES' / 'LICENSE_cgltf.txt')
+          shutil.copytree('thirdparty/libmypaint/license', root / 'LICENSES' / 'libmypaint-dependencies')
+          shutil.copytree('doc/ot3d', root / 'OT3D-docs')
+          shutil.copy('doc/orientation_constraints.md', root / 'OT3D-docs' / 'ORIENTATION_CONSTRAINTS.md')
+          if any(root.glob('*_test.exe')):
+              raise RuntimeError('Regression executables must not ship in the portable package')
+          shutil.copy(notes, root / 'README-OT3D.md')
+          info = dict(version=version, tag=tag, source_sha=sha, source_tree=tree,
+                      build_sha=sha, platform='windows-x64-portable',
+                      toolchain='windows-2025, Visual Studio 18 2026, MSVC x64',
+                      compiler=compiler, runner_name=windows_job['runner_name'],
+                      qt_version='5.15.2_wintab', opencv_version='4.13.0', boost_version='1.87.0',
+                      artifact_created_at=artifact['created_at'],
+                      upstream_baseline='9001fd493e4ec27bf3efc368252eccb7da703928',
+                      migration_record='OT3D-docs/THREE_D_MIGRATION.md',
+                      support_matrix='OT3D-docs/COMPATIBILITY.md',
+                      manual_acceptance_pending=['Vector Action editing and persistence', 'point groups and roll', 'choreography placement', 'constraint editing', 'wireframe interaction', 'camera framing', 'Undo/Redo', 'scene save/reopen'],
+                      build_configuration='RelWithDebInfo',
+                      build_flags=['WITH_WINTAB', 'BUILD_EXR_TESTS', 'BUILD_EXR_AOV_FX_TESTS',
+                                   'BUILD_GLB_FX_TESTS', 'BUILD_AM_LEVEL_TESTS'],
+                      support_matrix_revision=subprocess.check_output(
+                          ['git', 'rev-parse', 'HEAD:doc/ot3d/COMPATIBILITY.md'],
+                          text=True).strip(),
+                      workflow_run=run['html_url'], source_artifact_id=artifact['id'],
+                      source_artifact_digest=digest,
+                      packaging_run=f"https://github.com/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}")
+          (root / 'BUILD_INFO.json').write_text(json.dumps(info, indent=2) + '\n', encoding='utf-8')
+          package = Path(shutil.make_archive(str(out / package_name), 'zip', root.parent, root.name))
+          (out / 'SHA256SUMS').write_text(f'{sha256(package)}  {package.name}\n', encoding='utf-8')
+
+      - name: Keep a verified package for maintainer testing
+        uses: actions/upload-artifact@v4
+        with:
+          name: OT3D-0.1.0-alpha.8-windows-x64-portable
+          path: release-assets/
+          compression-level: 0
+          if-no-files-found: error
+      - name: Prepare and verify the unpublished draft
+        shell: python
+        run: |
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+          import urllib.parse
+          import urllib.request
+
+          repo = os.environ['GH_REPO']
+
+          tag = os.environ['RELEASE_TAG']
+          sha = os.environ['SOURCE_SHA']
+
+          def api(path):
+              return json.loads(subprocess.check_output(['gh', 'api', path]))
+          title = 'OT3D 0.1.0-alpha.8'
+          matches = [r for r in api(f'repos/{repo}/releases?per_page=100')
+                     if r['tag_name'] == tag or r['name'] == title]
+          if matches:
+              [draft] = matches
+              if not draft['draft'] or draft['target_commitish'] != sha or draft['tag_name'] != tag:
+                  raise RuntimeError('Release version already in use')
+          else:
+              payload = dict(tag_name=tag, target_commitish=sha, name=title, draft=True,
+                             prerelease=True, body=Path('release-assets/RELEASE_NOTES.md').read_text())
+              draft = json.loads(subprocess.check_output(
+                  ['gh','api','--method','POST',f'repos/{repo}/releases','--input','-'],
+                  input=json.dumps(payload).encode()))
+          endpoint = f"repos/{repo}/releases/{draft['id']}"
+          def guard():
+              release = api(endpoint)
+              if not release['draft'] or release['tag_name'] != tag or release['target_commitish'] != sha:
+                  raise RuntimeError('The designated draft changed or was published; refusing to modify it')
+              return release
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  raise RuntimeError('Unexpected redirect during authenticated asset upload')
+          release = guard()
+          upload = release['upload_url'].split('{')[0]
+          if urllib.parse.urlsplit(upload).netloc != 'uploads.github.com':
+              raise RuntimeError('Unexpected release upload host')
+          paths = [Path('release-assets/OT3D-0.1.0-alpha.8-windows-x64-portable.zip'),
+                   Path('release-assets/SHA256SUMS')]
+          verified = Path('verified-draft')
+          verified.mkdir(exist_ok=True)
+          for path in paths:
+              release = guard()
+              existing = [a for a in release['assets'] if a['name'] == path.name]
+              if len(existing) > 1:
+                  raise RuntimeError('Duplicate draft assets')
+              if existing:
+                  asset = existing[0]
+              else:
+                  request = urllib.request.Request(upload + '?name=' + urllib.parse.quote(path.name),
+                      data=path.read_bytes(), method='POST',
+                      headers={'Authorization': 'Bearer ' + os.environ['GH_TOKEN'],
+                               'Content-Type': 'application/octet-stream',
+                               'Accept': 'application/vnd.github+json'})
+                  with urllib.request.build_opener(NoRedirect).open(request, timeout=300) as response:
+                      if response.status != 201:
+                          raise RuntimeError('Draft asset upload did not return 201')
+                      asset = json.load(response)
+              downloaded = verified / path.name
+              with downloaded.open('wb') as output:
+                  subprocess.run(['gh', 'api', '--allow-escape-sequences', f"repos/{repo}/releases/assets/{asset['id']}",
+                                  '-H', 'Accept: application/octet-stream'], stdout=output, check=True)
+              if hashlib.sha256(downloaded.read_bytes()).digest() != hashlib.sha256(path.read_bytes()).digest():
+                  raise RuntimeError('Draft asset download differs from the verified package')
+          checksum, filename = (verified / 'SHA256SUMS').read_text().strip().split()
+          if hashlib.sha256((verified / filename).read_bytes()).hexdigest() != checksum:
+              raise RuntimeError('Downloaded draft checksum failed')
+          guard()
+          payload = {'body': Path('release-assets/RELEASE_NOTES.md').read_text(),
+                     'name': 'OT3D 0.1.0-alpha.8', 'target_commitish': sha, 'tag_name': tag,
+                     'draft': True, 'prerelease': True}
+          Path('draft-update.json').write_text(json.dumps(payload))
+          subprocess.run(['gh', 'api', '--method', 'PATCH', endpoint,
+                          '--input', 'draft-update.json'], check=True, stdout=subprocess.DEVNULL)
+          release = guard()
+          print('Verified unpublished draft:', release['html_url'])
+          print('Source:', sha)
+          print('SHA256:', checksum)
+
