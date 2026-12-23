@@ -125,11 +125,28 @@ std::shared_ptr<const VectorAction> readFile(const QString &path,
 
 bool confirmReplace(const Target &target, QWidget *parent,
                     const QString &title) {
-  return !target.column->getVectorAction().action ||
-         QMessageBox::question(parent, title,
-                               QObject::tr("Replace this column's attached "
-                                           "vector Action?")) ==
+  const auto binding = target.column->getVectorAction();
+  return !binding.action || binding.matches(target.cell) ||
+         QMessageBox::question(
+             parent, title,
+             QObject::tr(
+                 "Replace all Actions on the other drawing in this column?")) ==
              QMessageBox::Yes;
+}
+
+void checkActionPath(const Target &target, const QString &path,
+                     bool saving = false) {
+  const auto binding = target.column->getVectorAction();
+  if (!binding.matches(target.cell)) return;
+  auto check = [&](const TFilePath &other) {
+    if (!other.isEmpty() && QFileInfo(target.path(other)) == QFileInfo(path))
+      throw TException(
+          QObject::tr("This Action is already attached. Select it in "
+                      "Active Action or choose a different file.")
+              .toStdWString());
+  };
+  if (!saving) check(binding.path);
+  for (const auto &layer : binding.others) check(layer.path);
 }
 
 QByteArray fingerprint(const QByteArray &bytes) {
@@ -250,10 +267,15 @@ void addVectorActionMenu(QMenu &menu, TXsheet *xsheet, int row, int index) {
   const auto attach = [target](const QString &path,
                                std::shared_ptr<const VectorAction> action,
                                const QString &label) {
-    target.column->setVectorActionWriter({});
-    target.change({target.cell.m_level, target.cell.m_frameId, TFilePath(path),
-                   target.row, std::move(action)},
-                  label);
+    auto previous = target.column->getVectorAction();
+    VectorActionBinding next{target.cell.m_level, target.cell.m_frameId,
+                             TFilePath(path), target.row, std::move(action)};
+    if (previous.matches(target.cell)) {
+      next.others = std::move(previous.others);
+      next.others.push_back(
+          {previous.path, previous.startRow, previous.action});
+    }
+    target.change(next, label);
     TApp::instance()->getCurrentFrame()->setFrame(target.row);
   };
 
@@ -267,6 +289,7 @@ void addVectorActionMenu(QMenu &menu, TXsheet *xsheet, int row, int index) {
             return;
           const auto path = chooseSavePath(parent, title, suggested);
           if (path.isEmpty() || !target.isCurrent()) return;
+          checkActionPath(target, path);
           const TVectorImageP image(target.cell.getImage(true));
           if (!image || !image->getStrokeCount())
             throw TException(
@@ -294,6 +317,7 @@ void addVectorActionMenu(QMenu &menu, TXsheet *xsheet, int row, int index) {
                   .absolutePath(),
               QObject::tr("Vector Actions (*.vact)"));
           if (path.isEmpty() || !target.isCurrent()) return;
+          checkActionPath(target, path);
           auto action =
               readFile(path, TVectorImageP(target.cell.getImage(false)));
           attach(path, std::move(action), title);
@@ -303,6 +327,33 @@ void addVectorActionMenu(QMenu &menu, TXsheet *xsheet, int row, int index) {
   const auto current = column->getVectorAction();
   if (!current.matches(cell)) return;
   actions->addSeparator();
+  auto *active = actions->addMenu(QObject::tr("Active Action"));
+  auto entry   = [&](const TFilePath &path, int start) {
+    return active->addAction(QObject::tr("%1 (frame %2)")
+                                   .arg(QFileInfo(target.path(path)).fileName())
+                                   .arg(start + 1));
+  };
+  auto *selected = entry(current.path, current.startRow);
+  selected->setCheckable(true);
+  selected->setChecked(true);
+  selected->setEnabled(false);
+  for (size_t i = 0; i < current.others.size(); ++i) {
+    const auto &layer = current.others[i];
+    auto *item        = entry(layer.path, layer.startRow);
+    QObject::connect(
+        item, &QAction::triggered, active,
+        [target, i, revision = current.revision] {
+          if (!target.isCurrent()) return;
+          auto binding = target.column->getVectorAction();
+          if (binding.revision != revision || i >= binding.others.size())
+            return;
+          auto &other = binding.others[i];
+          std::swap(binding.path, other.path);
+          std::swap(binding.startRow, other.startRow);
+          std::swap(binding.action, other.action);
+          target.change(binding, QObject::tr("Select Active Vector Action"));
+        });
+  }
   auto *automatic =
       actions->addAction(QObject::tr("Auto Save Action (This Session)"));
   automatic->setCheckable(true);
@@ -343,6 +394,7 @@ void addVectorActionMenu(QMenu &menu, TXsheet *xsheet, int row, int index) {
       if (path.isEmpty() || !target.isCurrent() ||
           binding.revision != target.column->getVectorAction().revision)
         return;
+      checkActionPath(target, path, true);
       const auto bytes = binding.action->write();
       writeFile(path, bytes);
       const TFilePath saved(path);
@@ -373,11 +425,23 @@ void addVectorActionMenu(QMenu &menu, TXsheet *xsheet, int row, int index) {
             target.change(binding, QObject::tr("Move Vector Action Start"));
           })
       ->setEnabled(current.startRow != row);
-  actions->addAction(QObject::tr("Remove Action"), actions, [target] {
-    if (target.isCurrent() &&
-        target.column->getVectorAction().matches(target.cell))
-      target.change({}, QObject::tr("Remove Vector Action"));
-  });
+  actions->addAction(QObject::tr("Remove Active Action"), actions,
+                     [target, revision = current.revision] {
+                       if (!target.isCurrent()) return;
+                       auto binding = target.column->getVectorAction();
+                       if (binding.revision != revision) return;
+                       if (binding.others.empty()) {
+                         binding = VectorActionBinding();
+                       } else {
+                         auto &other      = binding.others.back();
+                         binding.path     = other.path;
+                         binding.startRow = other.startRow;
+                         binding.action   = other.action;
+                         binding.others.pop_back();
+                       }
+                       target.change(
+                           binding, QObject::tr("Remove Active Vector Action"));
+                     });
   actions
       ->addAction(
           QObject::tr("Show Control Point in Function Editor…"), actions,

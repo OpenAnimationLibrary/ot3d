@@ -338,6 +338,7 @@ class VectorActionKeyTrack final : public FunctionKeyTrack {
   TXshLevelColumnP m_column;
   TXshCell m_cell;
   VectorAction::Point m_point;
+  TFilePath m_actionPath;
   std::vector<int> m_topology;
 
   VectorActionBinding binding() const {
@@ -347,7 +348,8 @@ class VectorActionKeyTrack final : public FunctionKeyTrack {
         xsheet->getColumn(index) != m_column.getPointer())
       return {};
     auto current = m_column->getVectorAction();
-    return current.matches(m_cell) && current.action->topology == m_topology
+    return current.matches(m_cell) && current.path == m_actionPath &&
+                   current.action->topology == m_topology
                ? current
                : VectorActionBinding{};
   }
@@ -359,6 +361,7 @@ public:
       : m_column(column)
       , m_cell(binding.level, binding.fid)
       , m_point(point)
+      , m_actionPath(binding.path)
       , m_topology(binding.action->topology) {}
 
   Snapshot read() const override {
@@ -496,7 +499,8 @@ void showVectorActionInFunctionEditor(TXshLevelColumn *column,
       ':' + sourceId(binding.level.getPointer(), binding.fid.getNumber()) +
       ':' + binding.fid.getLetter();
   editor->showKeyTrack(
-      "vectorAction:" + id, QObject::tr("Actions"), label,
+      "vectorAction:" + id + ":" + binding.path.getQString(),
+      QObject::tr("Actions"), label,
       {QObject::tr("X Offset"), QObject::tr("Y Offset")},
       std::make_shared<VectorActionKeyTrack>(column, binding, point));
 }

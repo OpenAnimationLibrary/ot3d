@@ -65,7 +65,8 @@ bool VectorActionEditor::refresh(bool sourceChanged) {
 
   clearGesture();
   if (owner != m_column.getPointer() || binding.level != m_binding.level ||
-      binding.fid != m_binding.fid || !m_binding.action ||
+      binding.fid != m_binding.fid || binding.path != m_binding.path ||
+      !m_binding.action ||
       binding.action->topology != m_binding.action->topology) {
     m_selected.clear();
     m_hoveredStroke = -1;
@@ -84,8 +85,7 @@ bool VectorActionEditor::refresh(bool sourceChanged) {
     m_actionSlots.swap(resolved);
   }
   if (!m_actionSlots.empty()) {
-    m_pose = binding.action->pose(
-        source, vectorActionTime(xsheet, binding.startRow, row));
+    m_pose = TVectorImageP(owner->vectorActionPose(cell, source, row));
   } else {
     m_pose = TVectorImageP();
     m_selected.clear();
