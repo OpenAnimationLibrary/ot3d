@@ -74,7 +74,8 @@ bool VectorActionEditor::refresh(bool sourceChanged) {
   m_column  = owner;
   m_binding = binding;
   m_row     = row;
-  const TVectorImageP source(cell.getImage(false));
+  const TImageP image = cell.getImage(false);
+  const TVectorImageP source(image);
   const auto indices = binding.action->strokeIndices(source);
   std::map<int, int> resolved;
   for (size_t i = 0; i < indices.size(); ++i)
@@ -85,7 +86,7 @@ bool VectorActionEditor::refresh(bool sourceChanged) {
     m_actionSlots.swap(resolved);
   }
   if (!m_actionSlots.empty()) {
-    m_pose = TVectorImageP(owner->vectorActionPose(cell, source, row));
+    m_pose = TVectorImageP(owner->vectorActionPose(cell, image, row));
   } else {
     m_pose = TVectorImageP();
     m_selected.clear();
