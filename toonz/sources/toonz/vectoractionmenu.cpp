@@ -98,12 +98,15 @@ VectorAction readFile(const QString &path) {
 
 std::shared_ptr<const VectorAction> readFile(const QString &path,
                                              const TVectorImageP &image) {
-  auto action = std::make_shared<const VectorAction>(readFile(path));
+  auto action = std::make_shared<VectorAction>(readFile(path));
   if (!action->matches(image))
     throw TException(QObject::tr("The vector Action requires the same stroke "
                                  "order and control point layout as its source "
                                  "drawing.")
                          .toStdWString());
+  // Establish a local reference for legacy files and exact-layout retargets.
+  if (image->getStrokeCount() == action->topology.size())
+    action->sourceDigest = VectorAction::forDrawing(image).sourceDigest;
   return action;
 }
 
