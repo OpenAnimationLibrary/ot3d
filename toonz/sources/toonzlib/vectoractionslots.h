@@ -9,8 +9,8 @@ namespace vector_action_detail {
 // the original can be distinguished again. Never discard the channel itself.
 template <class Id, class IdAt, class CountAt>
 std::vector<int> resolveSlots(const std::vector<Id> &ids,
-                              const std::vector<int> &topology,
-                              unsigned count, IdAt idAt, CountAt countAt) {
+                              const std::vector<int> &topology, unsigned count,
+                              IdAt idAt, CountAt countAt) {
   if (ids.size() != topology.size()) return {};
   std::vector<int> indices(ids.size(), -1);
   std::map<Id, int> positions;
@@ -26,7 +26,7 @@ std::vector<int> resolveSlots(const std::vector<Id> &ids,
     if (it == positions.end() || it->second < 0) continue;
     if (countAt(it->second) != topology[i]) continue;
     indices[i] = it->second;
-    found = true;
+    found      = true;
   }
   if (!found) return {};
   return indices;

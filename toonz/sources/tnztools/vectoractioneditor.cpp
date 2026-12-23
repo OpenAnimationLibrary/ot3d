@@ -118,7 +118,7 @@ std::optional<VectorActionEditor::Point> VectorActionEditor::hit(
   double best = sq(7 * m_tool.getPixelSize());
   std::optional<Point> nearest;
   for (const auto &entry : m_actionSlots) {
-    const int s = entry.first;
+    const int s        = entry.first;
     const auto &stroke = *m_pose->getStroke(s);
     for (int i = 0; i < editablePointCount(stroke); ++i) {
       const double distance = norm2(stroke.getControlPoint(i) - pos);
@@ -301,7 +301,7 @@ void VectorActionEditor::release(const TPointD &pos, bool uniform) {
     m_selectionRegion->update(pos);
     if (!m_addToSelection) m_selected.clear();
     for (const auto &entry : m_actionSlots) {
-      const int s = entry.first;
+      const int s        = entry.first;
       const auto &stroke = *m_pose->getStroke(s);
       for (int i = 0; i < editablePointCount(stroke); i += 2)
         if (m_selectionRegion->contains(stroke.getControlPoint(i)))

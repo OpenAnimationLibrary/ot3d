@@ -9,9 +9,10 @@ int main() {
   const std::vector<int> topology{3, 3};
   auto check = [&](std::vector<int> drawing, std::vector<int> counts,
                    std::vector<int> expected) {
-    auto actual = resolveSlots(ids, topology, unsigned(drawing.size()),
-                               [&](unsigned i) { return drawing.at(i); },
-                               [&](int i) { return counts.at(i); });
+    auto actual = resolveSlots(
+        ids, topology, unsigned(drawing.size()),
+        [&](unsigned i) { return drawing.at(i); },
+        [&](int i) { return counts.at(i); });
     assert(actual == expected);
   };
   check({10, 20}, {3, 3}, {0, 1});

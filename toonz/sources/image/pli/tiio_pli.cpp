@@ -626,7 +626,11 @@ solo nel costruttore)
     if (tempVecImg->getStroke(s)->actionId().isNull()) continue;
     std::string ids(ActionIdsPrefix);
     for (int j = 0; j < numStrokes; ++j)
-      ids += tempVecImg->getStroke(j)->actionId().toRfc4122().toHex().toStdString();
+      ids += tempVecImg->getStroke(j)
+                 ->actionId()
+                 .toRfc4122()
+                 .toHex()
+                 .toStdString();
     tags.push_back(new TextTag(ids));
     break;
   }

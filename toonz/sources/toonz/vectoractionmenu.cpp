@@ -101,15 +101,18 @@ std::shared_ptr<const VectorAction> readFile(const QString &path,
                                              const TVectorImageP &image) {
   auto action = std::make_shared<VectorAction>(readFile(path));
   if (!action->matches(image))
-    throw TException(action->strokeIds.empty()
-                         ? QObject::tr("The vector Action requires the same stroke "
-                                 "order and control point layout as its source "
-                                 "drawing.").toStdWString()
-                         : QObject::tr("No compatible stroke IDs were found. "
-                                       "Load the original drawing saved with this Action.")
-                               .toStdWString());
+    throw TException(
+        action->strokeIds.empty()
+            ? QObject::tr("The vector Action requires the same stroke "
+                          "order and control point layout as its source "
+                          "drawing.")
+                  .toStdWString()
+            : QObject::tr("No compatible stroke IDs were found. "
+                          "Load the original drawing saved with this Action.")
+                  .toStdWString());
   // Establish a local reference for legacy files and exact-layout retargets.
-  if (action->strokeIds.empty() && image->getStrokeCount() == action->topology.size())
+  if (action->strokeIds.empty() &&
+      image->getStrokeCount() == action->topology.size())
     action->sourceDigest = VectorAction::forDrawing(image, false).sourceDigest;
   return action;
 }
