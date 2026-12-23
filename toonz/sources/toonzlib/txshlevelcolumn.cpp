@@ -176,6 +176,21 @@ void TXshLevelColumn::setVectorAction(const VectorActionBinding &binding) {
   std::atomic_store(&m_vectorAction, std::move(replacement));
 }
 
+// Called once per committed edit, including undo and redo. Preview samples,
+// scene reads and render-time evaluations never invoke a file writer.
+void TXshLevelColumn::applyVectorActionEdit(const VectorActionBinding &binding) {
+  const auto previous = getVectorAction();
+  setVectorAction(binding);
+  if (!m_actionWriter) return;
+  if (!binding.action || previous.level != binding.level ||
+      previous.fid != binding.fid || previous.path != binding.path) {
+    m_actionWriter = {};
+    return;
+  }
+  if (previous.action != binding.action && !m_actionWriter(*binding.action))
+    m_actionWriter = {};
+}
+
 TImageP TXshLevelColumn::vectorActionPose(const TXshCell &cell,
                                           const TImageP &image,
                                           double frame) const {
@@ -217,7 +232,7 @@ class VectorActionUndo final : public TUndo {
     if (m_sceneHandle->getScene() != m_scene || !sheet || index < 0 ||
         sheet->getColumn(index) != m_column.getPointer())
       return;
-    m_column->setVectorAction(binding);
+    m_column->applyVectorActionEdit(binding);
     m_sceneHandle->notifySceneChanged();
     m_xsheetHandle->notifyXsheetChanged();
   }
