@@ -75,7 +75,8 @@ QByteArray prefixDigest(const TVectorImageP &image, size_t count) {
     }
     if (stream.status() != QDataStream::Ok) return {};
     if (extended) {
-      const auto key = QCryptographicHash::hash(buffer, QCryptographicHash::Sha256);
+      const auto key =
+          QCryptographicHash::hash(buffer, QCryptographicHash::Sha256);
       if (i < count)
         originals.insert(key);
       else if (originals.contains(key))
