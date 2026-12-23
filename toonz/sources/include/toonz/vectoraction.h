@@ -29,6 +29,9 @@ struct VectorAction {
   std::vector<int> topology;
   std::map<Point, Keys> channels;
 
+  // Optional evidence for append-only playback of an unchanged prefix.
+  QByteArray sourceDigest;
+
   DVAPI static VectorAction forDrawing(const TVectorImageP &image);
   DVAPI bool matches(const TVectorImageP &image) const;
   DVAPI QByteArray write() const;

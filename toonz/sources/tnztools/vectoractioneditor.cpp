@@ -107,7 +107,7 @@ std::optional<VectorActionEditor::Point> VectorActionEditor::hit(
   if (!m_pose) return {};
   double best = sq(7 * m_tool.getPixelSize());
   std::optional<Point> nearest;
-  for (UINT s = 0; s < m_pose->getStrokeCount(); ++s) {
+  for (UINT s = 0; s < m_binding.action->topology.size(); ++s) {
     const auto &stroke = *m_pose->getStroke(s);
     for (int i = 0; i < editablePointCount(stroke); ++i) {
       const double distance = norm2(stroke.getControlPoint(i) - pos);
@@ -129,6 +129,7 @@ void VectorActionEditor::mouseMove(const TPointD &pos) {
     double parameter, distance;
     UINT stroke;
     if (m_pose->getNearestStroke(pos, parameter, stroke, distance) &&
+        stroke < m_binding.action->topology.size() &&
         distance < sq(8 * m_tool.getPixelSize()))
       m_hoveredStroke = int(stroke);
   }
@@ -283,7 +284,7 @@ void VectorActionEditor::release(const TPointD &pos, bool uniform) {
   if (m_selectionRegion) {
     m_selectionRegion->update(pos);
     if (!m_addToSelection) m_selected.clear();
-    for (UINT s = 0; s < m_pose->getStrokeCount(); ++s) {
+    for (UINT s = 0; s < m_binding.action->topology.size(); ++s) {
       const auto &stroke = *m_pose->getStroke(s);
       for (int i = 0; i < editablePointCount(stroke); i += 2)
         if (m_selectionRegion->contains(stroke.getControlPoint(i)))

@@ -7,10 +7,14 @@
 #include "toonz/sceneproperties.h"
 #include "toonz/txsheet.h"
 
+#include <QCryptographicHash>
+#include <QDataStream>
+#include <QIODevice>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMutexLocker>
+#include <QSet>
 
 #include <cmath>
 #include <memory>
@@ -53,11 +57,44 @@ bool validPoint(const VectorAction &action, VectorAction::Point point) {
   return index < (count < 0 ? -count - 1 : count);
 }
 
+// Called under the image mutex. Use fixed byte order and exact coordinates.
+// A changed prefix must never be accepted just because point counts agree.
+QByteArray prefixDigest(const TVectorImageP &image, size_t count) {
+  QCryptographicHash hash(QCryptographicHash::Sha256);
+  QSet<QByteArray> originals;
+  const bool extended = image->getStrokeCount() > count;
+  for (UINT i = 0; i < image->getStrokeCount(); ++i) {
+    QByteArray buffer;
+    QDataStream stream(&buffer, QIODevice::WriteOnly);
+    stream.setVersion(QDataStream::Qt_5_0);
+    const auto &stroke = *image->getStroke(i);
+    stream << qint32(pointCount(stroke));
+    for (int j = 0; j < stroke.getControlPointCount(); ++j) {
+      const auto p = stroke.getControlPoint(j);
+      stream << double(p.x) << double(p.y) << double(p.thick);
+    }
+    if (stream.status() != QDataStream::Ok) return {};
+    if (extended) {
+      const auto key =
+          QCryptographicHash::hash(buffer, QCryptographicHash::Sha256);
+      if (i < count)
+        originals.insert(key);
+      else if (originals.contains(key))
+        return {};  // An identical insertion could have displaced an original.
+    }
+    if (i < count) hash.addData(buffer);
+  }
+  return hash.result();
+}
+
 bool matchesTopology(const VectorAction &action, const TVectorImageP &image) {
-  if (image->getStrokeCount() != action.topology.size()) return false;
-  for (UINT i = 0; i < image->getStrokeCount(); ++i)
+  const auto count = action.topology.size();
+  if (image->getStrokeCount() < count) return false;
+  for (size_t i = 0; i < count; ++i)
     if (pointCount(*image->getStroke(i)) != action.topology[i]) return false;
-  return true;
+  if (image->getStrokeCount() == count) return true;
+  return count && !action.sourceDigest.isEmpty() &&
+         prefixDigest(image, count) == action.sourceDigest;
 }
 
 }  // namespace
@@ -67,6 +104,7 @@ VectorAction VectorAction::forDrawing(const TVectorImageP &image) {
   QMutexLocker lock(image->getMutex());
   for (UINT i = 0; i < image->getStrokeCount(); ++i)
     action.topology.push_back(pointCount(*image->getStroke(i)));
+  action.sourceDigest = prefixDigest(image, action.topology.size());
   return action;
 }
 
@@ -85,11 +123,13 @@ QByteArray VectorAction::write() const {
       entries.append(QJsonArray{time, offset.x, offset.y});
     tracks.append(QJsonArray{point.first, point.second, entries});
   }
-  const auto bytes = QJsonDocument(QJsonObject{{"format", "OT3D Vector Action"},
-                                               {"version", 1},
-                                               {"strokes", strokes},
-                                               {"tracks", tracks}})
-                         .toJson(QJsonDocument::Compact);
+  QJsonObject object{{"format", "OT3D Vector Action"},
+                     {"version", 1},
+                     {"strokes", strokes},
+                     {"tracks", tracks}};
+  if (!sourceDigest.isEmpty())
+    object.insert("sourceDigest", QString::fromLatin1(sourceDigest.toHex()));
+  const auto bytes = QJsonDocument(object).toJson(QJsonDocument::Compact);
   if (bytes.size() > MaxBytes)
     throw TException("Vector Action exceeds the file size limit.");
   return bytes;
@@ -106,6 +146,12 @@ VectorAction VectorAction::read(const QByteArray &bytes) {
     invalidAction();
 
   VectorAction action;
+  if (object.contains("sourceDigest")) {
+    const auto hex = object.value("sourceDigest").toString().toLatin1();
+    if (hex.size() != 64) invalidAction();
+    action.sourceDigest = QByteArray::fromHex(hex);
+    if (action.sourceDigest.toHex() != hex) invalidAction();
+  }
   for (const auto value : strokes.toArray()) {
     const int count = value.toInt();
     if (!count || count < -MaxBytes || count > MaxBytes) invalidAction();
