@@ -6,6 +6,7 @@
 #include "toonz/tframehandle.h"
 #include "toonz/toonzscene.h"
 #include "toonz/txshcell.h"
+#include "toonz/txshsimplelevel.h"
 #include "toonz/txshlevelcolumn.h"
 #include "toonz/txshleveltypes.h"
 #include "toonz/txsheet.h"
@@ -100,13 +101,19 @@ std::shared_ptr<const VectorAction> readFile(const QString &path,
                                              const TVectorImageP &image) {
   auto action = std::make_shared<VectorAction>(readFile(path));
   if (!action->matches(image))
-    throw TException(QObject::tr("The vector Action requires the same stroke "
-                                 "order and control point layout as its source "
-                                 "drawing.")
-                         .toStdWString());
+    throw TException(
+        action->strokeIds.empty()
+            ? QObject::tr("The vector Action requires the same stroke "
+                          "order and control point layout as its source "
+                          "drawing.")
+                  .toStdWString()
+            : QObject::tr("No compatible stroke IDs were found. "
+                          "Load the original drawing saved with this Action.")
+                  .toStdWString());
   // Establish a local reference for legacy files and exact-layout retargets.
-  if (image->getStrokeCount() == action->topology.size())
-    action->sourceDigest = VectorAction::forDrawing(image).sourceDigest;
+  if (action->strokeIds.empty() &&
+      image->getStrokeCount() == action->topology.size())
+    action->sourceDigest = VectorAction::forDrawing(image, false).sourceDigest;
   return action;
 }
 
@@ -138,7 +145,8 @@ bool vectorActionFileDiffers(const ToonzScene &scene,
   try {
     const auto saved =
         readFile(scene.decodeFilePath(binding.path).getQString());
-    return saved.topology != binding.action->topology ||
+    return saved.strokeIds != binding.action->strokeIds ||
+           saved.topology != binding.action->topology ||
            saved.channels != binding.action->channels;
   } catch (const TException &) {
     return true;
@@ -219,13 +227,14 @@ void addVectorActionMenu(QMenu &menu, TXsheet *xsheet, int row, int index) {
             return;
           const auto path = chooseSavePath(parent, title, suggested);
           if (path.isEmpty() || !target.isCurrent()) return;
-          const TVectorImageP image(target.cell.getImage(false));
+          const TVectorImageP image(target.cell.getImage(true));
           if (!image || !image->getStrokeCount())
             throw TException(
                 QObject::tr("Choose a vector drawing with strokes.")
                     .toStdWString());
           auto action = std::make_shared<const VectorAction>(
               VectorAction::forDrawing(image));
+          target.cell.getSimpleLevel()->touchFrame(target.cell.m_frameId);
           writeFile(path, *action);
           attach(path, std::move(action), title);
         });

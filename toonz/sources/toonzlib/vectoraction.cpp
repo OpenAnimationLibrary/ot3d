@@ -1,4 +1,5 @@
 #include "toonz/vectoraction.h"
+#include "vectoractionslots.h"
 
 #include "texception.h"
 #include "tstroke.h"
@@ -97,21 +98,53 @@ bool matchesTopology(const VectorAction &action, const TVectorImageP &image) {
          prefixDigest(image, count) == action.sourceDigest;
 }
 
+// Caller holds the drawing mutex. Never substitute an index for a lost UUID.
+std::vector<int> resolve(const VectorAction &action,
+                         const TVectorImageP &image) {
+  std::vector<int> indices(action.topology.size(), -1);
+  if (action.strokeIds.empty()) {
+    if (!matchesTopology(action, image)) return {};
+    for (size_t i = 0; i < indices.size(); ++i) indices[i] = int(i);
+    return indices;
+  }
+  return vector_action_detail::resolveSlots(
+      action.strokeIds, action.topology, image->getStrokeCount(),
+      [&](unsigned i) { return image->getStroke(i)->actionId(); },
+      [&](int i) { return pointCount(*image->getStroke(i)); });
+}
+
 }  // namespace
 
-VectorAction VectorAction::forDrawing(const TVectorImageP &image) {
+VectorAction VectorAction::forDrawing(const TVectorImageP &image,
+                                      bool assignIds) {
   VectorAction action;
   QMutexLocker lock(image->getMutex());
-  for (UINT i = 0; i < image->getStrokeCount(); ++i)
-    action.topology.push_back(pointCount(*image->getStroke(i)));
+  QSet<QUuid> seen;
+  for (UINT i = 0; i < image->getStrokeCount(); ++i) {
+    auto *stroke = image->getStroke(i);
+    action.topology.push_back(pointCount(*stroke));
+    if (!assignIds) continue;
+    const auto id =
+        stroke->actionId().isNull() ? QUuid::createUuid() : stroke->actionId();
+    if (seen.contains(id))
+      throw TException("Duplicate vector stroke identity.");
+    seen.insert(id);
+    action.strokeIds.push_back(id);
+  }
+  for (size_t i = 0; i < action.strokeIds.size(); ++i)
+    image->getStroke(i)->setActionId(action.strokeIds[i]);
   action.sourceDigest = prefixDigest(image, action.topology.size());
   return action;
 }
 
-bool VectorAction::matches(const TVectorImageP &image) const {
-  if (!image) return false;
+std::vector<int> VectorAction::strokeIndices(const TVectorImageP &image) const {
+  if (!image) return {};
   QMutexLocker lock(image->getMutex());
-  return matchesTopology(*this, image);
+  return resolve(*this, image);
+}
+
+bool VectorAction::matches(const TVectorImageP &image) const {
+  return !strokeIndices(image).empty();
 }
 
 QByteArray VectorAction::write() const {
@@ -127,6 +160,13 @@ QByteArray VectorAction::write() const {
                      {"version", 1},
                      {"strokes", strokes},
                      {"tracks", tracks}};
+  if (!strokeIds.empty()) {
+    if (strokeIds.size() != topology.size()) invalidAction();
+    QJsonArray ids;
+    for (const auto &id : strokeIds) ids.append(id.toString());
+    object.insert("version", 2);
+    object.insert("strokeIds", ids);
+  }
   if (!sourceDigest.isEmpty())
     object.insert("sourceDigest", QString::fromLatin1(sourceDigest.toHex()));
   const auto bytes = QJsonDocument(object).toJson(QJsonDocument::Compact);
@@ -140,9 +180,9 @@ VectorAction VectorAction::read(const QByteArray &bytes) {
   const auto object  = QJsonDocument::fromJson(bytes).object();
   const auto strokes = object.value("strokes");
   const auto tracks  = object.value("tracks");
+  const auto version = object.value("version").toInt();
   if (object.value("format") != QJsonValue("OT3D Vector Action") ||
-      object.value("version").toDouble() != 1 || !strokes.isArray() ||
-      !tracks.isArray())
+      (version != 1 && version != 2) || !strokes.isArray() || !tracks.isArray())
     invalidAction();
 
   VectorAction action;
@@ -156,6 +196,20 @@ VectorAction VectorAction::read(const QByteArray &bytes) {
     const int count = value.toInt();
     if (!count || count < -MaxBytes || count > MaxBytes) invalidAction();
     action.topology.push_back(count);
+  }
+  if (version == 2) {
+    const auto ids = object.value("strokeIds").toArray();
+    if (ids.isEmpty() || ids.size() != strokes.toArray().size())
+      invalidAction();
+    QSet<QUuid> seen;
+    for (const auto value : ids) {
+      const QUuid id(value.toString());
+      if (id.isNull() || seen.contains(id)) invalidAction();
+      seen.insert(id);
+      action.strokeIds.push_back(id);
+    }
+  } else if (object.contains("strokeIds")) {
+    invalidAction();
   }
   for (const auto value : tracks.toArray()) {
     const auto track = value.toArray();
@@ -264,7 +318,15 @@ TVectorImageP VectorAction::pose(const TVectorImageP &image,
   TVectorImageP copy;
   {
     QMutexLocker lock(image->getMutex());
-    if (!matchesTopology(*this, image)) return image;
+    const auto indices = resolve(*this, image);
+    Offsets mapped;
+    for (const auto &[point, offset] : offsets) {
+      if (size_t(point.first) >= indices.size()) continue;
+      const int stroke = indices[point.first];
+      if (stroke >= 0) mapped[{stroke, point.second}] = offset;
+    }
+    if (mapped.empty()) return image;
+    offsets.swap(mapped);
     copy = image->clone();
   }
   return deformDrawing(copy, offsets);

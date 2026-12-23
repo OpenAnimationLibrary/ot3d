@@ -10,6 +10,7 @@
 #include "tthreadmessage.h"
 
 #include <QMutex>
+#include <QUuid>
 
 #undef DVAPI
 #undef DVVAR
@@ -365,6 +366,9 @@ Take from \b curves the control points used to create the stroke
 */
   static TStroke *create(const std::vector<TThickQuadratic *> &curves);
 
+  // Optional drawing-local identity for Vector Actions, independent of getId().
+  QUuid actionId() const;
+  void setActionId(const QUuid &id);
   int getId() const;
   void setId(int id);
 
