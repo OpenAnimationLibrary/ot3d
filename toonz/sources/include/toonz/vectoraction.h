@@ -4,6 +4,7 @@
 #include "tvectorimage.h"
 
 #include <QByteArray>
+#include <QUuid>
 
 #include <map>
 #include <utility>
@@ -19,7 +20,7 @@
 class TXsheet;
 
 struct VectorAction {
-  using Point = std::pair<int, int>;  // Stroke index, raw control point index.
+  using Point = std::pair<int, int>;  // Action stroke slot, raw control point index.
   using Keys  = std::map<double, TPointD>;
   using Offsets = std::map<Point, TPointD>;
 
@@ -32,7 +33,11 @@ struct VectorAction {
   // Optional evidence for append-only playback of an unchanged prefix.
   QByteArray sourceDigest;
 
-  DVAPI static VectorAction forDrawing(const TVectorImageP &image);
+  // Version 2 channels use immutable slots. Missing targets retain their keys.
+  std::vector<QUuid> strokeIds;
+  DVAPI static VectorAction forDrawing(const TVectorImageP &image,
+                                      bool assignIds = true);
+  DVAPI std::vector<int> strokeIndices(const TVectorImageP &image) const;
   DVAPI bool matches(const TVectorImageP &image) const;
   DVAPI QByteArray write() const;
   DVAPI static VectorAction read(const QByteArray &bytes);
