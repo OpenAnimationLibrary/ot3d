@@ -76,7 +76,8 @@ QByteArray prefixDigest(const TVectorImageP &image, size_t count) {
     }
     if (stream.status() != QDataStream::Ok) return {};
     if (extended) {
-      const auto key = QCryptographicHash::hash(buffer, QCryptographicHash::Sha256);
+      const auto key =
+          QCryptographicHash::hash(buffer, QCryptographicHash::Sha256);
       if (i < count)
         originals.insert(key);
       else if (originals.contains(key))
@@ -98,7 +99,8 @@ bool matchesTopology(const VectorAction &action, const TVectorImageP &image) {
 }
 
 // Caller holds the drawing mutex. Never substitute an index for a lost UUID.
-std::vector<int> resolve(const VectorAction &action, const TVectorImageP &image) {
+std::vector<int> resolve(const VectorAction &action,
+                         const TVectorImageP &image) {
   std::vector<int> indices(action.topology.size(), -1);
   if (action.strokeIds.empty()) {
     if (!matchesTopology(action, image)) return {};
@@ -113,7 +115,8 @@ std::vector<int> resolve(const VectorAction &action, const TVectorImageP &image)
 
 }  // namespace
 
-VectorAction VectorAction::forDrawing(const TVectorImageP &image, bool assignIds) {
+VectorAction VectorAction::forDrawing(const TVectorImageP &image,
+                                      bool assignIds) {
   VectorAction action;
   QMutexLocker lock(image->getMutex());
   QSet<QUuid> seen;
@@ -121,9 +124,10 @@ VectorAction VectorAction::forDrawing(const TVectorImageP &image, bool assignIds
     auto *stroke = image->getStroke(i);
     action.topology.push_back(pointCount(*stroke));
     if (!assignIds) continue;
-    const auto id = stroke->actionId().isNull() ? QUuid::createUuid()
-                                                : stroke->actionId();
-    if (seen.contains(id)) throw TException("Duplicate vector stroke identity.");
+    const auto id =
+        stroke->actionId().isNull() ? QUuid::createUuid() : stroke->actionId();
+    if (seen.contains(id))
+      throw TException("Duplicate vector stroke identity.");
     seen.insert(id);
     action.strokeIds.push_back(id);
   }
@@ -178,8 +182,7 @@ VectorAction VectorAction::read(const QByteArray &bytes) {
   const auto tracks  = object.value("tracks");
   const auto version = object.value("version").toInt();
   if (object.value("format") != QJsonValue("OT3D Vector Action") ||
-      (version != 1 && version != 2) || !strokes.isArray() ||
-      !tracks.isArray())
+      (version != 1 && version != 2) || !strokes.isArray() || !tracks.isArray())
     invalidAction();
 
   VectorAction action;
@@ -196,7 +199,8 @@ VectorAction VectorAction::read(const QByteArray &bytes) {
   }
   if (version == 2) {
     const auto ids = object.value("strokeIds").toArray();
-    if (ids.isEmpty() || ids.size() != strokes.toArray().size()) invalidAction();
+    if (ids.isEmpty() || ids.size() != strokes.toArray().size())
+      invalidAction();
     QSet<QUuid> seen;
     for (const auto value : ids) {
       const QUuid id(value.toString());

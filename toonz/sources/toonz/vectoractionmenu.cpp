@@ -107,15 +107,18 @@ std::shared_ptr<const VectorAction> readFile(const QString &path,
                                              const TVectorImageP &image) {
   auto action = std::make_shared<VectorAction>(readFile(path));
   if (!action->matches(image))
-    throw TException(action->strokeIds.empty()
-                         ? QObject::tr("The vector Action requires the same stroke "
-                                 "order and control point layout as its source "
-                                 "drawing.").toStdWString()
-                         : QObject::tr("No compatible stroke IDs were found. "
-                                       "Load the original drawing saved with this Action.")
-                               .toStdWString());
+    throw TException(
+        action->strokeIds.empty()
+            ? QObject::tr("The vector Action requires the same stroke "
+                          "order and control point layout as its source "
+                          "drawing.")
+                  .toStdWString()
+            : QObject::tr("No compatible stroke IDs were found. "
+                          "Load the original drawing saved with this Action.")
+                  .toStdWString());
   // Establish a local reference for legacy files and exact-layout retargets.
-  if (action->strokeIds.empty() && image->getStrokeCount() == action->topology.size())
+  if (action->strokeIds.empty() &&
+      image->getStrokeCount() == action->topology.size())
     action->sourceDigest = VectorAction::forDrawing(image, false).sourceDigest;
   return action;
 }
@@ -136,27 +139,29 @@ QByteArray fingerprint(const QByteArray &bytes) {
 void enableAutoSave(TXshLevelColumn *column, const QString &path,
                     const QByteArray &baseline) {
   const auto file = QFileInfo(path).absoluteFilePath();
-  column->setVectorActionWriter(
-      [file, expected = fingerprint(baseline)](const VectorAction &action) mutable {
-        try {
-          const auto bytes = action.write();
-          if (QFileInfo(file).isSymLink() ||
-              fingerprint(readActionBytes(file)) != expected)
-            throw TException(QObject::tr("The Action file changed outside this column.")
-                                 .toStdWString());
-          writeFile(file, bytes);
-          expected = fingerprint(bytes);
-          return true;
-        } catch (const TException &error) {
-          const auto message = QObject::tr(
+  column->setVectorActionWriter([file, expected = fingerprint(baseline)](
+                                    const VectorAction &action) mutable {
+    try {
+      const auto bytes = action.write();
+      if (QFileInfo(file).isSymLink() ||
+          fingerprint(readActionBytes(file)) != expected)
+        throw TException(
+            QObject::tr("The Action file changed outside this column.")
+                .toStdWString());
+      writeFile(file, bytes);
+      expected = fingerprint(bytes);
+      return true;
+    } catch (const TException &error) {
+      const auto message =
+          QObject::tr(
               "Auto Save Action paused for %1.\n%2\n"
               "Your edits remain in the scene. Use Save Action to save a copy.")
               .arg(file, QString::fromStdWString(error.getMessage()));
-          // Show warnings after the current undo transaction has completed.
-          QTimer::singleShot(0, [message] { DVGui::warning(message); });
-          return false;
-        }
-      });
+      // Show warnings after the current undo transaction has completed.
+      QTimer::singleShot(0, [message] { DVGui::warning(message); });
+      return false;
+    }
+  });
 }
 
 template <typename Command>
@@ -298,31 +303,34 @@ void addVectorActionMenu(QMenu &menu, TXsheet *xsheet, int row, int index) {
   const auto current = column->getVectorAction();
   if (!current.matches(cell)) return;
   actions->addSeparator();
-  auto *automatic = actions->addAction(QObject::tr("Auto Save Action (This Session)"));
+  auto *automatic =
+      actions->addAction(QObject::tr("Auto Save Action (This Session)"));
   automatic->setCheckable(true);
   automatic->setEnabled(!current.path.isEmpty());
   automatic->setChecked(column->autoSavesVectorAction());
-  QObject::connect(automatic, &QAction::triggered, actions,
-                   [target, revision = current.revision](bool enabled) {
-    runCommand(target, [&] {
-      const auto binding = target.column->getVectorAction();
-      if (binding.revision != revision) return;
-      if (!enabled) {
-        target.column->setVectorActionWriter({});
-        return;
-      }
-      const auto path = target.path(binding.path);
-      const auto bytes = readActionBytes(path);
-      const auto saved = VectorAction::read(bytes);
-      if (saved.strokeIds != binding.action->strokeIds ||
-          saved.topology != binding.action->topology ||
-          saved.channels != binding.action->channels)
-        throw TException(QObject::tr("The file differs. Save or reload the Action "
-                                     "before enabling automatic saves.")
-                             .toStdWString());
-      enableAutoSave(target.column.getPointer(), path, bytes);
-    });
-  });
+  QObject::connect(
+      automatic, &QAction::triggered, actions,
+      [target, revision = current.revision](bool enabled) {
+        runCommand(target, [&] {
+          const auto binding = target.column->getVectorAction();
+          if (binding.revision != revision) return;
+          if (!enabled) {
+            target.column->setVectorActionWriter({});
+            return;
+          }
+          const auto path  = target.path(binding.path);
+          const auto bytes = readActionBytes(path);
+          const auto saved = VectorAction::read(bytes);
+          if (saved.strokeIds != binding.action->strokeIds ||
+              saved.topology != binding.action->topology ||
+              saved.channels != binding.action->channels)
+            throw TException(
+                QObject::tr("The file differs. Save or reload the Action "
+                            "before enabling automatic saves.")
+                    .toStdWString());
+          enableAutoSave(target.column.getPointer(), path, bytes);
+        });
+      });
   const auto saveLabel = vectorActionFileDiffers(*xsheet->getScene(), current)
                              ? QObject::tr("Save Action… (File Differs)")
                              : QObject::tr("Save Action…");

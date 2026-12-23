@@ -178,7 +178,8 @@ void TXshLevelColumn::setVectorAction(const VectorActionBinding &binding) {
 
 // Called once per committed edit, including undo and redo. Preview samples,
 // scene reads and render-time evaluations never invoke a file writer.
-void TXshLevelColumn::applyVectorActionEdit(const VectorActionBinding &binding) {
+void TXshLevelColumn::applyVectorActionEdit(
+    const VectorActionBinding &binding) {
   const auto previous = getVectorAction();
   setVectorAction(binding);
   if (!m_actionWriter) return;
