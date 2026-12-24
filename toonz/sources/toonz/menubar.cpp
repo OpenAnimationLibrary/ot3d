@@ -392,10 +392,11 @@ QMenuBar *StackedMenuBar::loadMenuBar(const TFilePath &fp) {
               auto *commands = CommandManager::instance();
               auto *reload   = commands->getAction(MI_ReloadScene);
               auto actions   = menu->actions();
-              int index      = actions.indexOf(commands->getAction(MI_LoadScene));
+              auto *load     = commands->getAction(MI_LoadScene);
+              int index      = actions.indexOf(load);
               if (reload && !actions.contains(reload))
-                menu->insertAction(index < 0 ? nullptr : actions.value(index + 1),
-                                   reload);
+                menu->insertAction(
+                    index < 0 ? nullptr : actions.value(index + 1), reload);
             }
             if (title == QStringLiteral("Help")) ensureHelpActions(menu);
             if (title == QStringLiteral("Windows")) {
