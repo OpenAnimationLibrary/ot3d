@@ -60,6 +60,7 @@ See the [roadmap](doc/ot3d/ROADMAP.md) for ordered milestones and explicit non-g
 
 ## Project documents
 
+- [OT3D and Animation:Master SDK guide for artists, developers and AI assistants](doc/ot3d/AM_SDK_GUIDE.md)
 - [Mission and principles](doc/ot3d/MISSION.md)
 - [Development roadmap](doc/ot3d/ROADMAP.md)
 - [External asset compatibility contract](doc/ot3d/COMPATIBILITY.md)
