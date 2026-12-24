@@ -1615,7 +1615,8 @@ inline TPaletteP dirtyWhite(const TPaletteP &plt) {
 // IoCmd::saveSceneIfNeeded(message)
 //---------------------------------------------------------------------------
 
-bool IoCmd::saveSceneIfNeeded(QString msg) {
+// Reload needs the same prompts without clearing the current scene.
+static bool confirmSceneChanges(QString msg) {
   TApp *app = TApp::instance();
 
   if (app->getCurrentScene()->getDirtyFlag()) {
@@ -1674,12 +1675,21 @@ bool IoCmd::saveSceneIfNeeded(QString msg) {
         return false;
       } else if (ret == 1) {
         // save non scene files
-        IoCmd::saveNonSceneFiles();
+        if (!IoCmd::saveNonSceneFiles()) return false;
       } else if (ret == 2) {
         // do nothing and continue
       }
     }
+  }
+  return true;
+}
 
+bool IoCmd::saveSceneIfNeeded(QString msg) {
+  if (!confirmSceneChanges(msg)) return false;
+
+  TApp *app         = TApp::instance();
+  ToonzScene *scene = app->getCurrentScene()->getScene();
+  if (scene) {
     RenderingSuspender suspender;
 
     TFilePath scenePath(scene->getScenePath());
@@ -4226,6 +4236,38 @@ public:
     RecentFiles::instance()->clearRecentFilesList(RecentFiles::Level);
   }
 } clearRecentLevelFileListCommandHandler;
+
+//-----------------------------------------------------------------------------
+
+class ReloadSceneCommandHandler final : public MenuItemHandler {
+public:
+  ReloadSceneCommandHandler() : MenuItemHandler(MI_ReloadScene) {}
+  void execute() override {
+    auto *handle = TApp::instance()->getCurrentScene();
+    auto *scene  = handle->getScene();
+    if (!scene) return;
+
+    if (scene->isUntitled()) {
+      int choice = DVGui::MsgBox(
+          QObject::tr("This scene has never been saved. Save it before "
+                      "reloading?"),
+          QObject::tr("Save"), QObject::tr("Cancel"), 0);
+      if (choice != 1 || !IoCmd::saveScene()) return;
+    }
+    if (!confirmSceneChanges(QObject::tr("Reload"))) return;
+
+    // Save As may have assigned a new path.
+    scene = handle->getScene();
+    if (!scene || scene->isUntitled()) return;
+    const TFilePath path = scene->decodeFilePath(scene->getScenePath());
+    if (path.isEmpty() || !TSystem::doesExistFileOrLevel(path)) {
+      DVGui::warning(QObject::tr("The scene %1 doesn't exist.")
+                         .arg(toQString(path)));
+      return;
+    }
+    IoCmd::loadScene(path, false, false);
+  }
+} reloadSceneCommandHandler;
 
 //-----------------------------------------------------------------------------
 
