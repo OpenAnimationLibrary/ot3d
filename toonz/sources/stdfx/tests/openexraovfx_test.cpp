@@ -234,7 +234,7 @@ void testRoutingAndComposite(OpenExrAovFx &fx) {
 
   mode->setValue(5);
   parameter<TStringParam>(fx, "channel")->setValue(L"normal.Y");
-  raster = renderFloat(fx);
+  raster          = renderFloat(fx);
   const auto mask = pixel(raster, 1, 2);
   expect(mask.m, 0.25f, "Channel matte lost fractional coverage");
   expect(mask.r, mask.m, "Channel matte must be premultiplied");

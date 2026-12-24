@@ -814,11 +814,11 @@ public:
             if (mode == Layer) {
               for (int c = 0; c < 4; ++c) rgba[c] = layer.rgba[c].at(index);
             } else if (mode == ChannelMatte) {
-              // A white premultiplied matte. Data values never undergo exposure.
+              // A white premultiplied matte. Data values never undergo
+              // exposure.
               const float value = single.at(index);
-              const float mask = std::isfinite(value)
-                                     ? std::clamp(value, 0.0f, 1.0f)
-                                     : 0.0f;
+              const float mask =
+                  std::isfinite(value) ? std::clamp(value, 0.0f, 1.0f) : 0.0f;
               rgba.fill(mask);
             } else if (mode == SingleChannel) {
               rgba[0] = rgba[1] = rgba[2] = single.at(index);
