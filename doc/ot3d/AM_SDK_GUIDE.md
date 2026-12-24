@@ -114,6 +114,32 @@ Start with [HModel](https://github.com/OpenAnimationLibrary/amsdk/blob/326aa7605
 
 A point at the origin can be intentional. If a generated asset collapses there, inspect unresolved IDs, attachment chains and omitted tangent defaults before moving or deleting any CP. Include a hook and a five-point patch in a second fixture. A polygon count alone cannot prove correct spline topology.
 
+### Peaked and Smooth control points
+
+Choose interpolation for each control point (CP) **on its spline**. A Peaked CP lets the incoming and outgoing segments meet at a corner. A Smooth CP carries the tangent direction through the point. Two splines sharing a position can need different settings. For example, keep a window arch smooth along its curve and peak the corners of its cross section.
+
+In an A:M plugin, inspect `HCP::IsPeaked()` and `IsSmooth()` before changing bias. Use `SetPeaked()` or `SetSmooth()` on the intended occurrence. The [SDK SVG importer](https://github.com/OpenAnimationLibrary/amsdk/blob/ee3dd9fb82bf80de8cdd75e00273e2eeab925e33/Plugin/HXT/SVG/Import.cpp) demonstrates both setters. Recheck the state and bias after saving and reopening.
+
+**A:M 19.5 text models.** Comparing `spline_ring_peaked.mdl` and `spline_ring_smoothed.mdl` with identical coordinates and IDs gives these first-field values inside `<SPLINE>`.
+
+| CP record in the four-point loop | Peaked | Smooth |
+| --- | ---: | ---: |
+| First three points | 262144 | 262145 |
+| Final point, closes the loop | 262148 | 262149 |
+
+For this record layout, bit 0 (`0x01`) selects Smooth when set. Bit 2 (`0x04`) marks loop closure independently. Preserve every other bit when editing an existing record.
+
+```cpp
+// flags is the unsigned first field of the CP record.
+flags = smooth ? (flags | 0x01u) : (flags & ~0x01u);
+```
+
+These decimal values describe the sample files. Other flags can be present. Verify unfamiliar formats with a paired save before applying the mask. Leave IDs, attachments, coordinates, bias fields and patch references intact.
+
+**Briar House example.** Smooth four-point wall outlines bowed past the corner posts even though the CPs were correctly positioned. For a wall that should be rectangular, peak all four corners, including the closing CP. Keep the loop continuous. Apply the same rule to shutter edges and chimney sections. Keep Smooth along the roof sweep, dormer curves and arches. Inspect both the silhouette and the roof-to-gable joint in shaded view.
+
+**Calibration test.** Draw three identical square loops side by side with default bias. Peak all four corners on the left, smooth only the top two in the middle and smooth all four on the right. Compare the corners in A:M wireframe, save, reopen and check the flags. Then compare the same loops in OT3D to test whether the importer and viewer reproduce the distinction.
+
 ### Build a bone or group tool
 
 For a **MakeaBone-style** command, inspect [HBone](https://github.com/OpenAnimationLibrary/amsdk/blob/326aa76058c7f1e37317a9d7e98bff53a8317111/docs/classHBone.md) and [HAction](https://github.com/OpenAnimationLibrary/amsdk/blob/326aa76058c7f1e37317a9d7e98bff53a8317111/docs/classHAction.md). Start with a parent and a child in a saved model. Record rest pivot, endpoint, parent space, roll and ownership. Define whether XYZ means an endpoint, a delta or Euler angles. Reject a zero-length direction. Test an off-axis parent and a 90-degree rotation before adding multi-bone creation.
