@@ -75,6 +75,24 @@ void writeDeepFixture(const std::filesystem::path &path) {
 int main() {
   std::filesystem::path directory;
   try {
+    auto foreground = fixture();
+    auto back = fixture();
+    for (auto &c : back.channels)
+      if (c.name == "Z" || c.name == "ZBack")
+        c.samples = std::vector<float>{4, 3};
+    auto held = compositePointSamples(back, foreground, true);
+    check(held[0][3] == 0.1875f && held[0][0] == 0.5f && held[1][3] == 0,
+          "Holdout must attenuate color and opacity");
+    auto merged = compositePointSamples(back, foreground, false);
+    check(merged[0][3] == 0.9375f && merged[0][0] == 2.5f,
+          "Point composite ordering failed");
+    auto tied = compositePointSamples(back, back, true);
+    check(tied[0][3] == 0.625f, "First input must win equal depth");
+    DeepLimits small;
+    small.samplesPerPixel = 3;
+    rejects([&] { compositePointSamples(back, foreground, false, small); });
+    back.displayWindow.minX++;
+    rejects([&] { compositePointSamples(back, foreground, false); });
     auto image        = fixture();
     const auto layout = validateDeepImage(image);
     check(layout.width == 2 && layout.height == 1 &&
