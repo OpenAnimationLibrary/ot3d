@@ -4261,8 +4261,8 @@ public:
     if (!scene || scene->isUntitled()) return;
     const TFilePath path = scene->decodeFilePath(scene->getScenePath());
     if (path.isEmpty() || !TSystem::doesExistFileOrLevel(path)) {
-      DVGui::warning(QObject::tr("The scene %1 doesn't exist.")
-                         .arg(toQString(path)));
+      DVGui::warning(
+          QObject::tr("The scene %1 doesn't exist.").arg(toQString(path)));
       return;
     }
     IoCmd::loadScene(path, false, false);
