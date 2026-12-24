@@ -76,7 +76,7 @@ int main() {
   std::filesystem::path directory;
   try {
     auto foreground = fixture();
-    auto back = fixture();
+    auto back       = fixture();
     for (auto &c : back.channels)
       if (c.name == "Z" || c.name == "ZBack")
         c.samples = std::vector<float>{4, 3};
