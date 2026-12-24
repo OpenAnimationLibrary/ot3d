@@ -18,15 +18,19 @@
 namespace {
 QString exrBounds(otexr::Window w) {
   return QStringLiteral("(%1, %2) – (%3, %4)")
-      .arg(w.minX).arg(w.minY).arg(w.maxX).arg(w.maxY);
+      .arg(w.minX)
+      .arg(w.minY)
+      .arg(w.maxX)
+      .arg(w.maxY);
 }
 
 void addExrInspector(QMenu *menu) {
   auto *action = menu->addAction(QObject::tr("EXR Inspector..."));
   QObject::connect(action, &QAction::triggered, menu, [] {
     auto *parent = QApplication::activeWindow();
-    const auto file = QFileDialog::getOpenFileName(
-        parent, QObject::tr("Inspect OpenEXR"), QString(), "OpenEXR (*.exr *.EXR)");
+    const auto file =
+        QFileDialog::getOpenFileName(parent, QObject::tr("Inspect OpenEXR"),
+                                     QString(), "OpenEXR (*.exr *.EXR)");
     if (file.isEmpty()) return;
     using Parts = std::vector<otexr::PartDescription>;
     std::shared_ptr<Parts> parts;
@@ -45,11 +49,11 @@ void addExrInspector(QMenu *menu) {
     auto *panel = new QDialog(parent);
     panel->setAttribute(Qt::WA_DeleteOnClose);
     panel->setWindowTitle(QObject::tr("EXR Inspector — %1").arg(file));
-    auto *layout = new QVBoxLayout(panel);
+    auto *layout   = new QVBoxLayout(panel);
     auto *selector = new QComboBox(panel);
-    auto *windows = new QLabel(panel);
-    auto *tree = new QTreeWidget(panel);
-    auto *copy = new QPushButton(QObject::tr("Copy channel name"), panel);
+    auto *windows  = new QLabel(panel);
+    auto *tree     = new QTreeWidget(panel);
+    auto *copy     = new QPushButton(QObject::tr("Copy channel name"), panel);
     layout->addWidget(selector);
     layout->addWidget(windows);
     layout->addWidget(tree);
@@ -60,27 +64,37 @@ void addExrInspector(QMenu *menu) {
     tree->setColumnWidth(0, 240);
     for (const auto &part : *parts)
       selector->addItem(QStringLiteral("%1   %2   [%3]")
-          .arg(selector->count()).arg(QString::fromStdString(part.name))
-          .arg(QString::fromStdString(part.storage)));
+                            .arg(selector->count())
+                            .arg(QString::fromStdString(part.name))
+                            .arg(QString::fromStdString(part.storage)));
     auto refresh = [=](int index) {
       tree->clear();
       copy->setEnabled(false);
       if (index < 0) return;
       const auto &part = parts->at(index);
-      windows->setText(QObject::tr("Data %1     Display %2")
-                           .arg(exrBounds(part.dataWindow), exrBounds(part.displayWindow)) +
-                       (part.deep ? QObject::tr("\nDeep samples retained in file. Metadata only.") : QString()));
+      windows->setText(
+          QObject::tr("Data %1     Display %2")
+              .arg(exrBounds(part.dataWindow), exrBounds(part.displayWindow)) +
+          (part.deep
+               ? QObject::tr("\nDeep samples retained in file. Metadata only.")
+               : QString()));
       for (const auto &c : part.channels) {
-        const auto type = c.type == otexr::SampleType::Half ? "HALF" :
-                          c.type == otexr::SampleType::UInt ? "UINT" : "FLOAT";
-        new QTreeWidgetItem(tree, QStringList{QString::fromStdString(c.name),
-            QString::fromLatin1(type), QStringLiteral("%1 × %2").arg(c.xSampling).arg(c.ySampling)});
+        const auto type = c.type == otexr::SampleType::Half   ? "HALF"
+                          : c.type == otexr::SampleType::UInt ? "UINT"
+                                                              : "FLOAT";
+        new QTreeWidgetItem(
+            tree,
+            QStringList{
+                QString::fromStdString(c.name), QString::fromLatin1(type),
+                QStringLiteral("%1 × %2").arg(c.xSampling).arg(c.ySampling)});
       }
     };
-    QObject::connect(selector, QOverload<int>::of(&QComboBox::currentIndexChanged),
-                     panel, refresh);
-    QObject::connect(tree, &QTreeWidget::itemSelectionChanged, panel,
-                     [=] { copy->setEnabled(!tree->selectedItems().isEmpty()); });
+    QObject::connect(selector,
+                     QOverload<int>::of(&QComboBox::currentIndexChanged), panel,
+                     refresh);
+    QObject::connect(tree, &QTreeWidget::itemSelectionChanged, panel, [=] {
+      copy->setEnabled(!tree->selectedItems().isEmpty());
+    });
     QObject::connect(copy, &QPushButton::clicked, panel, [=] {
       if (auto *item = tree->currentItem())
         QApplication::clipboard()->setText(item->text(0));
