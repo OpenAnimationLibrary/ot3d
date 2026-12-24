@@ -29,6 +29,8 @@ For example, to round selected corners permanently in A:M, use a bias command. T
 
 The [online SDK reference](https://openanimationlibrary.github.io/amsdk/) preserves **v12** Doxygen material. Use it for concepts and search terms. For the **19.5 x64** command plugin workflow, use the matching extracted headers, libraries, project settings and host. Never infer current compiler requirements from the historical introduction.
 
+At [`ee3dd9f`](https://github.com/OpenAnimationLibrary/amsdk/tree/ee3dd9fb82bf80de8cdd75e00273e2eeab925e33), `amsdk` main cannot build the command plugins. Its samples include `SDK/*.h` object-model headers, but `Include/SDK/` is absent. The complete 19.5 set is in `sdk195.zip` on the builder branch linked below.
+
 | Resource | What to retrieve |
 | --- | --- |
 | [SDK repository](https://github.com/OpenAnimationLibrary/amsdk) and [branches](https://github.com/OpenAnimationLibrary/amsdk/branches) | Check which branch actually contains the project. The default docs branch and example branches can differ |
@@ -145,7 +147,7 @@ Check the [release](https://github.com/OpenAnimationLibrary/ot3d/releases) or de
 
 Standalone [Action handling](../../toonz/sources/am/amaction.cpp) accepts a compact text muscle-position subset. Tracks represent model-space offsets relative to the edited base. IDs and spline references must match. Preserve fractional timing at 135,000 ticks per second. Do not infer general bone, bias or stride support from the .act extension.
 
-**Bone test.** With Preview off on a rigged model, choose **Animate Tool → A:M Bones**. Set a rest key, move forward and rotate one bone. Check the pivot, child motion and unaffected CPs. Save and reopen. The documented rigid path uses NONSKINNEDCPS. Weighted deformation, IK and A:M relationships require independent verification. Scene bone keys, standalone muscle Actions and project-imported bone tracks take different paths.
+**Bone test.** With Preview off on a rigged model, choose **Animate Tool → A:M Bones**. Set a rest key, move forward and rotate one bone. Check the pivot, child motion and unaffected CPs. Save and reopen. The documented rigid path uses NONSKINNEDCPS. If any bone lists control points under WEIGHTEDCPS, the [parser](../../toonz/sources/am/ammodel.cpp) skips the whole native rig with a warning and shows the base geometry. IK and A:M relationships are not evaluated. Scene bone keys, standalone muscle Actions and project-imported bone tracks take different paths.
 
 ### Import a layout or project
 
@@ -155,6 +157,19 @@ Standalone [Action handling](../../toonz/sources/am/amaction.cpp) accepts a comp
 | Embedded `.prj` | Stop playback, return to the top scene Xsheet and use the A:M Project import command. The importer reads embedded models and Actions and tries to bind supported bone tracks at the scene rate and insertion row | Use one embedded rig with a distinctive pose on each of 12 frames. Scrub all 12, compare against A:M and check warnings. Repeat with a mismatched DefaultModel. External-only references cannot supply embedded models |
 
 [Choreography import](AM_CHOREOGRAPHY.md) is a static layout operation. Check cameras, lights, hierarchy and animation separately. The [project parser](../../toonz/sources/am/amproject.cpp) uses an Action window hint then DefaultModel for binding. An extracted Action can exist even when binding failed. [ImportAMProject](../../toonz/sources/toonz/iocommand.cpp) creates generated paths under +extras/AM-Projects. Preserve the rule against resolving project-supplied paths.
+
+**Timecode limit in `.prj` bone keys.** The project parser accepts only whole 1/30-second key times. One key with a fractional tick, such as `1.1125`, rejects that model's entire bone Action with "invalid key value". The model still loads, but stays static. At 24 fps only every fourth frame falls on a whole 1/30 second, so the 12-frame test above should expose this. The standalone `.act` reader accepts the same timecode. This was reproduced with synthetic files. Confirm it with a project saved by A:M.
+
+### Check scale between native and GLB models
+
+The two level types use different default scales. A 1 m object is about 21 times larger as a native model than as a GLB authored in meters.
+
+| Level | Source unit | Stage units per source unit | 1 m object |
+| --- | --- | --- | --- |
+| Native `.mdl` | Centimeter | 20.997 (`Stage::inch / 2.54` in [amlevelrender.cpp](../../toonz/sources/toonzlib/amlevelrender.cpp)) | 2,100 |
+| GLB | Meter | 100 (defaults in [glbviewer.cpp](../../toonz/sources/glb/glbviewer.cpp)) | 100 |
+
+Compensate with column scale when mixing the two. Unit calibration is still experimental, so record the factor used in each scene.
 
 ### Light and render a diagnostic shot
 
@@ -191,8 +206,8 @@ Check that tests were discovered. Use CTest's `-R "amproject|amaction"` for a fo
 | Plugin absent | Try the known diagnostic on the same object. Check HXT directory, architecture, exports and runtime dependencies |
 | Command visible but inert | Log the index, context, object presence and busy state. Check resource IDs and dialog ownership |
 | Model disappears after frame one | Extend exposure 1 before changing animation data |
-| Pose missing | Identify the import path, inspect warnings and verify model identity, rest pose, start row and FPS |
-| Model mirrored or tiny | Compare a labeled asymmetric reference with measured axes and pivot before compensating with camera distance |
+| Pose missing | For `.prj`, look for "invalid key value" and fractional key times. For `.mdl`, look for "Native bone rig skipped". Identify the import path, inspect warnings and verify model identity, rest pose, start row and FPS |
+| Model mirrored or tiny | For a GLB beside a native model, first check the [21 times scale difference](#check-scale-between-native-and-glb-models). Compare a labeled asymmetric reference with measured axes and pivot before compensating with camera distance |
 | One edit changes two objects | Check whether both columns share a level. Use independent source levels for distinct base shapes |
 | Material differs | Compare group membership, normals, unlit output, direct light and environment in that order |
 
@@ -212,3 +227,11 @@ Supersedes or relates to:
 ```
 
 **2026-12-24 · Initial guide.** Source and documentation review, with AI assistance. The historical Group diagnostic result is linked above. No new A:M or OT3D runtime validation was performed for this entry.
+
+**2026-12-24 · Parser limits, scale and SDK contents.** Source review and portable tests by Claude (AI assistant) at Rodney's request, against OT3D c713135.
+
+- Compiled and run on Linux: 9 of 9 `otam` and 9 of 9 `otglb` standalone tests passed.
+- Synthetic files: `.prj` rejected fractional bone key times, `.act` accepted them, and a WEIGHTEDCPS assignment skipped the native rig.
+- Source reviewed only: the native and GLB scale factors.
+- Not tested: files saved by A:M, the OT3D application, or any plugin inside A:M.
+- Next check: import a 24 fps `.prj` saved by A:M with a bone key on every frame.
