@@ -35,7 +35,7 @@ QString exrBounds(otexr::Window w) {
 }
 
 void addExrInspector(QMenu *menu) {
-  auto inspect = [](const QString& file) {
+  auto inspect = [](const QString &file) {
     auto *parent = QApplication::activeWindow();
     if (file.isEmpty()) return;
     using Parts = std::vector<otexr::PartDescription>;
@@ -62,15 +62,15 @@ void addExrInspector(QMenu *menu) {
     auto *copy     = new QPushButton(QObject::tr("Copy channel name"), panel);
     layout->addWidget(selector);
     layout->addWidget(windows);
-    auto* filter = new QLineEdit(panel);
+    auto *filter = new QLineEdit(panel);
     filter->setPlaceholderText(QObject::tr("Filter channels by name"));
     layout->addWidget(filter);
     layout->addWidget(tree);
     QObject::connect(
-        filter, &QLineEdit::textChanged, tree, [tree](const QString& query) {
+        filter, &QLineEdit::textChanged, tree, [tree](const QString &query) {
           tree->clearSelection();
           for (int i = 0; i < tree->topLevelItemCount(); ++i) {
-            auto* item = tree->topLevelItem(i);
+            auto *item = tree->topLevelItem(i);
             item->setHidden(
                 !item->text(0).contains(query, Qt::CaseInsensitive));
           }
@@ -122,22 +122,22 @@ void addExrInspector(QMenu *menu) {
     panel->resize(580, 410);
     panel->show();
   };
-  auto* browse = menu->addAction(QObject::tr("EXR Inspector..."));
+  auto *browse = menu->addAction(QObject::tr("EXR Inspector..."));
   QObject::connect(browse, &QAction::triggered, menu, [inspect] {
     inspect(QFileDialog::getOpenFileName(QApplication::activeWindow(),
                                          QObject::tr("Inspect OpenEXR"),
                                          QString(), "OpenEXR (*.exr *.EXR)"));
   });
-  auto* current = menu->addAction(QObject::tr("Inspect Current EXR Cell"));
+  auto *current = menu->addAction(QObject::tr("Inspect Current EXR Cell"));
   QObject::connect(current, &QAction::triggered, menu, [inspect] {
-    auto* app   = TApp::instance();
-    auto* sheet = app->getCurrentXsheet()->getXsheet();
-    auto* scene = app->getCurrentScene()->getScene();
+    auto *app   = TApp::instance();
+    auto *sheet = app->getCurrentXsheet()->getXsheet();
+    auto *scene = app->getCurrentScene()->getScene();
     int col     = app->getCurrentColumn()->getColumnIndex();
     if (scene && sheet && col >= 0 &&
         !app->getCurrentFrame()->isEditingLevel()) {
       auto cell = sheet->getCell(app->getCurrentFrame()->getFrame(), col);
-      if (auto* level = cell.getSimpleLevel()) {
+      if (auto *level = cell.getSimpleLevel()) {
         auto path = scene->decodeFilePath(level->getPath());
         if (path.getType() == "exr") {
           if (!path.getFrame().isNoFrame())
