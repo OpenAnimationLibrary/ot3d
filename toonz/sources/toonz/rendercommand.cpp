@@ -39,6 +39,7 @@
 #include "tenv.h"
 #include "trenderer.h"
 #include "trasterfx.h"
+#include "exrpassrender.h"
 
 // TnzCore includes
 #include "tsystem.h"
@@ -882,6 +883,17 @@ void RenderCommand::doRender(bool isPreview) {
             When MultipleRender and Schematic Flows or Fx Schematic Terminal
     Nodes are selected
     --*/
+    scene = TApp::instance()->getCurrentScene()->getScene();
+    if (!isPreview && m_fp.getType() == "exr" &&
+        scene->getProperties()->getOutputProperties()->getExrPasses()) {
+      try {
+        exrrender::run(scene, m_fp, m_r, m_stepd, m_numFrames);
+        DvDirModel::instance()->refreshFolder(m_fp.getParentDir());
+      } catch (const std::exception &e) {
+        DVGui::warning(QString::fromUtf8(e.what()));
+      }
+      return;
+    }
     if (m_multimediaRender)
       multimediaRender();
 
