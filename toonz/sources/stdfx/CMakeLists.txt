@@ -180,6 +180,7 @@ set(SOURCES
     pointlightfx.cpp
     threepointlightfx.cpp
     merge3dfx.cpp
+    renderpass3dfx.cpp
     multiplemodelsfx.cpp
     tilefx.cpp
     tonecurvefx.cpp
