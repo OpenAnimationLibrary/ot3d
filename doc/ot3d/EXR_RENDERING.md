@@ -8,6 +8,6 @@
 
 ## Scope and verification
 
-Use progressive frames with uniform shrink and unchanged timing. Disable clapperboard, stereo and Multiple Rendering. Batch rendering and tcomposer do not process these options. The packer writes one flat ZIP scanline EXR per frame, up to 31 extra passes within its 512 MiB plane budget. Allow space for temporary EXRs for one frame. Existing destinations stop the job before rendering. Cancellation takes effect between passes and retains published frames.
+Use progressive frames with uniform shrink and unchanged timing. Disable Flat Render, clapperboard, stereo and Multiple Rendering. Batch rendering and tcomposer do not process these options. The packer writes one flat ZIP scanline EXR per frame, up to 31 extra passes within its 512 MiB plane budget. Allow space for temporary EXRs for one frame. Existing destinations stop the job before rendering. Cancellation takes effect between passes and retains published frames.
 
 For a smoke test use frames 1 through 5 with step 2. Hold one drawing, leave another blank on frame 3, and move the camera. Select two nonadjacent column headers. Check frame numbers 1, 3 and 5, a transparent blank, identical layer names, and alignment against Beauty. Compare a direct 3D tap to its automatic equivalent with non-unit output gamma. Verify rejected duplicates, hidden columns, cancellation and save/reload. Clear all options and compare ordinary output with a baseline.
