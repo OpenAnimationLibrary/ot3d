@@ -266,6 +266,7 @@ void TSceneProperties::saveData(TOStream &os) const {
     if (i == 1)  // preview
       os.child("syncColorSettings") << (out.isColorSettingsSynced() ? 1 : 0);
 
+    if (out.getExrPasses()) os.child("exrPasses") << out.getExrPasses();
     os.child("multimedia") << out.getMultimediaRendering();
     os.child("threadsIndex") << out.getThreadIndex();
     os.child("maxTileSizeIndex") << out.getMaxTileSizeIndex();
@@ -605,6 +606,10 @@ void TSceneProperties::loadData(TIStream &is, bool isLoadingProject) {
               int syncColorSettings;
               is >> syncColorSettings;
               out.syncColorSettings(syncColorSettings != 0);
+            } else if (tagName == "exrPasses") {
+              int mask = 0;
+              is >> mask;
+              out.setExrPasses(mask);
             } else if (tagName == "multimedia") {
               int j;
               is >> j;

@@ -56,6 +56,7 @@ class OutputSettingsPopup : public DVGui::Dialog {
   DVGui::IntLineEdit *m_startFld, *m_endFld;
   DVGui::IntLineEdit *m_stepFld, *m_shrinkFld;
   QComboBox *m_multimediaOm;
+  QPushButton *m_exrPasses = nullptr;
   QComboBox *m_resampleBalanceOm;
   QComboBox *m_channelWidthOm;
   DVGui::CheckBox *m_linearColorSpaceChk;
