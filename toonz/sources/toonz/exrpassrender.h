@@ -44,8 +44,14 @@ inline TRasterP capture(ToonzScene *scene, double frame, const Pass &pass,
     settings.m_linearColorSpace = false;
   }
   TFxPair pair;
-  pair.m_frameA = buildSceneFx(scene, frame, scene->getXsheet(), pass.root,
-                               BSFX_DEFAULT_TR, false, -1, settings.m_shrinkX);
+  // Standard Beauty includes the scene background. Auxiliary roots
+  // intentionally preserve transparent pixels outside their content.
+  if (pass.root)
+    pair.m_frameA =
+        buildSceneFx(scene, frame, scene->getXsheet(), pass.root,
+                     BSFX_DEFAULT_TR, false, -1, settings.m_shrinkX);
+  else
+    pair.m_frameA = buildSceneFx(scene, frame, settings.m_shrinkX, false);
   if (!pair.m_frameA) {
     TRasterFP blank(w, h);
     blank->clear();
@@ -106,6 +112,9 @@ inline void run(ToonzScene *scene, const TFilePath &level, double first,
     throw std::runtime_error(
         "Use progressive, unstretched EXR with uniform shrink. Disable "
         "Multiple Rendering, stereo and clapperboard.");
+  if (rs.m_flatRender)
+    throw std::runtime_error(
+        "Disable Flat Render to evaluate EXR pass effects.");
   Plan plan;
   int mask = output->getExrPasses();
   if (mask & TOutputProperties::NamedFx) plan.named(scene->getXsheet());
