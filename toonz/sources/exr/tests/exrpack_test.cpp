@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 #include "exrpack.h"
+#include "numberedpass.h"
 #include <OpenEXR/ImfOutputFile.h>
 #include <OpenEXR/ImfInputFile.h>
 #include <OpenEXR/ImfHeader.h>
@@ -11,6 +12,15 @@
 #include <chrono>
 namespace E = OPENEXR_IMF_NAMESPACE;
 int main() {
+  otexr::NumberedPass numbered("dir2/beauty.0099.EXR");
+  if (numbered.first != 99 || numbered.at(100) != "dir2/beauty.0100.EXR" ||
+      otexr::NumberedPass("a9.exr").at(10) != "a10.exr")
+    throw std::runtime_error("Sequence numbering");
+  try {
+    otexr::NumberedPass invalid("dir2/beauty.exr");
+    throw std::runtime_error("Unnumbered sequence accepted");
+  } catch (const std::invalid_argument &) {
+  }
   namespace fs = std::filesystem;
   auto dir     = fs::temp_directory_path() /
              ("ot3d-pack-" +
