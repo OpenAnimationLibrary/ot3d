@@ -9,6 +9,9 @@
 #include "tparamcontainer.h"
 #include "tnotanimatableparam.h"
 #include "toutputproperties.h"
+#include "columnselection.h"
+#include "toonzqt/tselectionhandle.h"
+#include "tapp.h"
 #include <QString>
 #include <QSet>
 #include <vector>
@@ -67,6 +70,27 @@ struct Plan {
     if (passes.size() == before)
       throw std::runtime_error(
           "No visible native A:M or GLB model columns for 3D EXR passes.");
+  }
+
+  void columns(TXsheet *sheet) {
+    auto selection = dynamic_cast<TColumnSelection *>(
+        TApp::instance()->getCurrentSelection()->getSelection());
+    if (!selection || selection->isEmpty())
+      throw std::runtime_error(
+          "Select Xsheet column headers before rendering EXR layers.");
+    for (int index : selection->getIndices()) {
+      auto column = index >= 0 && index < sheet->getColumnCount()
+                        ? sheet->getColumn(index)
+                        : nullptr;
+      if (!column || !column->isPreviewVisible() || column->isEmpty() ||
+          (column->getColumnType() != TXshColumn::eLevelType &&
+           column->getColumnType() != TXshColumn::eZeraryFxType))
+        throw std::runtime_error(
+            "Select only visible, populated level or generator columns.");
+      // A stable column index keeps the layer name identical across holds,
+      // drawing substitutions and localized column captions.
+      add(QStringLiteral("Col%1").arg(index + 1), column->getFx());
+    }
   }
 
   void named(TXsheet *sheet) {
