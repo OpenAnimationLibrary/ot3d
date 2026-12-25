@@ -3199,17 +3199,17 @@ int IoCmd::loadResources(LoadResourceArguments &args, bool updateRecentFile,
           if (choice == 3) {
             QDialog dialog(TApp::instance()->getMainWindow());
             dialog.setWindowTitle(QObject::tr("Import EXR layers"));
-            auto* layout = new QVBoxLayout(&dialog);
-            auto* list   = new QListWidget(&dialog);
+            auto *layout = new QVBoxLayout(&dialog);
+            auto *list   = new QListWidget(&dialog);
             layout->addWidget(list);
-            for (const auto& binding : bindings) {
+            for (const auto &binding : bindings) {
               QString label = QString::fromStdWString(binding.label);
               if (binding.raw) label += QObject::tr(" (raw data)");
-              auto* item = new QListWidgetItem(label, list);
+              auto *item = new QListWidgetItem(label, list);
               item->setCheckState(binding.primary ? Qt::Checked
                                                   : Qt::Unchecked);
             }
-            auto* buttons = new QDialogButtonBox(
+            auto *buttons = new QDialogButtonBox(
                 QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
             layout->addWidget(buttons);
             QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog,
@@ -3229,7 +3229,7 @@ int IoCmd::loadResources(LoadResourceArguments &args, bool updateRecentFile,
             }
           }
           int exrLoadedCount = 0;
-          for (const ExrLevel::Binding& binding : selected) {
+          for (const ExrLevel::Binding &binding : selected) {
             // Every sibling receives the same one-shot subsequence filter;
             // TXshExrLevel::load() consumes and resets it after each load.
             if (hasLoadingRange)
