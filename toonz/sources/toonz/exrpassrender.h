@@ -118,8 +118,11 @@ inline void run(ToonzScene *scene, const TFilePath &level, double first,
   Plan plan;
   int mask = output->getExrPasses();
   if (mask & TOutputProperties::NamedFx) plan.named(scene->getXsheet());
-  if (mask & ~TOutputProperties::NamedFx)
-    throw std::runtime_error("This build only supports named EXR passes.");
+  if (mask & (TOutputProperties::Depth3D | TOutputProperties::Coverage3D))
+    plan.models(scene->getXsheet(), mask);
+  if (mask & TOutputProperties::SelectedColumns)
+    throw std::runtime_error(
+        "Selected column passes are not available in this build.");
   if (plan.passes.size() < 2 || plan.passes.size() > 32)
     throw std::runtime_error("Choose 1 to 31 additional EXR passes.");
   const auto format = output->formatTemplateFId();

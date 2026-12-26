@@ -4,6 +4,11 @@
 #include "toonz/fxdag.h"
 #include "toonz/tcolumnfxset.h"
 #include "tfx.h"
+#include "toonz/amlevelrender.h"
+#include "toonz/txshcolumn.h"
+#include "tparamcontainer.h"
+#include "tnotanimatableparam.h"
+#include "toutputproperties.h"
 #include <QString>
 #include <QSet>
 #include <vector>
@@ -30,6 +35,38 @@ struct Plan {
           "(250 UTF-8 bytes maximum).");
     names.insert(name.toCaseFolded());
     passes.push_back({name, TFxP(root), raw});
+  }
+
+  // Build transient #83 nodes per model. Keep their column connections
+  // alive for this render only. They never enter the persisted FX DAG.
+  void models(TXsheet *sheet, int mask) {
+    const auto before = passes.size();
+    for (int i = 0; i < sheet->getColumnCount(); ++i) {
+      auto column = sheet->getColumn(i);
+      if (!column || !column->isPreviewVisible() ||
+          !isNativeModelColumn(column->getFx()))
+        continue;
+      for (int mode = 0; mode < 2; ++mode) {
+        if (!(mask & (mode ? TOutputProperties::Depth3D
+                           : TOutputProperties::Coverage3D)))
+          continue;
+        TFxP node(TFx::create("STD_renderPass3DFx"));
+        if (!node) throw std::runtime_error("3D Render Pass FX unavailable.");
+        auto param =
+            dynamic_cast<TIntEnumParam *>(node->getParams()->getParam("pass"));
+        if (!param) throw std::runtime_error("Missing 3D pass selector.");
+        param->setValue(mode);
+        QString name =
+            QStringLiteral("Col%1_").arg(i + 1) +
+            (mode ? QStringLiteral("Depth") : QStringLiteral("Coverage"));
+        node->setFxId(name.toStdWString());
+        node->getInputPort(0)->setFx(column->getFx());
+        add(name, node.getPointer(), true);
+      }
+    }
+    if (passes.size() == before)
+      throw std::runtime_error(
+          "No visible native A:M or GLB model columns for 3D EXR passes.");
   }
 
   void named(TXsheet *sheet) {
