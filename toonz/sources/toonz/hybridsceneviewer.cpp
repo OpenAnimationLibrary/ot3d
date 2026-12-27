@@ -307,7 +307,24 @@ void HybridSceneViewer::reportDiagnostic(const QString &message) {
 
 void HybridSceneViewer::drawScene() {
   SceneViewer::drawScene();
-  if (m_liveRender && !isScenePicking() && drawLive()) return;
+  auto *app        = TApp::instance();
+  const auto *tool = app->getCurrentTool()->getTool();
+  // A live FX snapshot can lag the stroke, or transform the mesh away
+  // from the native CP overlay. Sculpt on the posed column directly.
+  const bool sculpting = tool && tool->isEnabled() &&
+                         tool->getName() == T_AMSculpt && !isPreviewEnabled() &&
+                         !app->getCurrentFrame()->isPlaying();
+  if (m_liveRender && !sculpting && !isScenePicking() && drawLive()) return;
+  if (sculpting && m_liveRender) {
+    if (!m_livePaused) {
+      m_livePaused = true;
+      invalidateLive();
+    }
+    setLiveStatus(tr("Live Render paused — A:M Sculpt Tool"));
+    m_liveStatus->show();
+  } else if (sculpting) {
+    m_liveStatus->hide();
+  }
   // Preview already evaluates the final FX tree. Avoid double drawing and
   // leave level editing, picking and the camera-test path with the base class.
   if (isPreviewEnabled() && !m_liveRender) m_liveStatus->hide();
@@ -315,20 +332,21 @@ void HybridSceneViewer::drawScene() {
       isScenePicking())
     return;
 
-  auto *app       = TApp::instance();
   TXsheet *xsheet = app->getCurrentXsheet()->getXsheet();
   const int frame = app->getCurrentFrame()->getFrame();
   if (!xsheet) return;
   const bool view3D = is3DView();
 
   const auto &plastic = visualSettings().m_plasticVisualSettings;
-  const auto *tool    = app->getCurrentTool()->getTool();
-  // The control point editor authors model and Action coordinates before
-  // rigging. Display the same coordinates while that tool owns the column.
-  const int editingPoints =
-      tool && tool->isEnabled() && tool->getName() == T_ControlPointEditor
-          ? app->getCurrentColumn()->getColumnIndex()
-          : -1;
+  // Both A:M point tools author model and muscle Action coordinates before
+  // rigging. The Sculpt Tool instead edits the full post-rig pose.
+  const int editingPoints = tool && tool->isEnabled() &&
+                                    !app->getCurrentFrame()->isPlaying() &&
+                                    (tool->getName() == T_ControlPointEditor ||
+                                     (tool->getName() == T_Selection &&
+                                      tool->getTargetType() == TTool::AMModel))
+                                ? app->getCurrentColumn()->getColumnIndex()
+                                : -1;
 
   struct Item {
     std::shared_ptr<const otglb::ViewerGeometry> geometry;
@@ -349,7 +367,7 @@ void HybridSceneViewer::drawScene() {
   // their base poses. Geometry queries never evaluate raster inputs.
   std::set<int> groupedColumns;
   if (editingPoints >= 0 && !m_liveRender) m_liveStatus->hide();
-  if (editingPoints < 0) {
+  if (editingPoints < 0 && !sculpting) {
     auto *root = app->getCurrentFx()->getFx();
     std::set<TFx *> visited;
     bool hasGroup                      = false;
@@ -499,11 +517,15 @@ void HybridSceneViewer::drawScene() {
     const auto cell = xsheet->getCell(frame, i);
     if (isNativeModelLevel(cell.m_level->getType())) {
       try {
-        const bool applyPlastic = plastic.m_applyPlasticDeformation &&
-                                  plastic.m_showOriginalColumn != column &&
-                                  i != editingPoints;
+        const bool sculptColumn =
+            sculpting && i == app->getCurrentColumn()->getColumnIndex();
+        const bool applyPlastic =
+            sculptColumn ||
+            (plastic.m_applyPlasticDeformation &&
+             plastic.m_showOriginalColumn != column && i != editingPoints);
         const bool applyNativeBones =
-            i != editingPoints && plastic.m_showOriginalColumn != column;
+            sculptColumn ||
+            (i != editingPoints && plastic.m_showOriginalColumn != column);
         auto snapshot = prepareNativeModelGeometry(
             xsheet, i, frame, !view3D, applyPlastic, applyNativeBones);
         if (!snapshot) continue;

@@ -3,6 +3,7 @@
 #include "amfixture.h"
 #include "amaction.h"
 #include "ambones.h"
+#include "amsculpt.h"
 #include "ext/plasticskeletondeformation.h"
 #include "../../glb/tests/glbfixture.h"
 #include "toonz/txshglblevel.h"
@@ -110,6 +111,61 @@ void checkNativeBones(const QTemporaryDir &temp) {
             posedFx->getAlias(10, TRenderSettings()),
         "native bone motion reused the rest render cache identity");
 
+  // The child rotates CP 2 to (2, 2, 0). A post-pose X offset must stay
+  // on X. CP 3 shares that position, but owns its own spline tangent.
+  auto sculpt                 = std::make_shared<otam::SculptAction>();
+  sculpt->keys[0]             = {};
+  sculpt->keys[10].offsets[2] = {1.25, 0, 0};
+  sculpt->keys[10].bias[3]    = {0, 0.25};
+  const AMSculptBinding binding{TXshLevelP(level), level->revision(), sculpt};
+  column->setAMSculpt(binding);
+  const auto model = amSculptModelAt(sheet, 0, 10);
+  check(model && model->points[2].head == 1, "sculpt lost the welded pose");
+  nearlyEqual(model->points[1].position[0], 3.25);
+  nearlyEqual(model->points[1].position[1], 2);
+  nearlyEqual(model->points[1].bias[5], 1);
+  nearlyEqual(model->points[2].bias[5], 1.25);
+  const auto viewer  = prepareNativeModelGeometry(sheet, 0, 10, false);
+  const auto render  = prepareAMLevelGeometry(sheet, 0, 10, false);
+  const auto sibling = prepareNativeModelGeometry(sheet, 1, 10, false);
+  check(viewer && render && sibling &&
+            curve(*viewer).points != curve(*posed).points &&
+            curve(*viewer).points == curve(*render).points &&
+            viewer->triangles.front().vertices ==
+                render->triangles.front().vertices &&
+            curve(*sibling).points == curve(*rest).points,
+        "sculpt did not reach both render paths or leaked to another column");
+  TRasterFxP sculptFx(makeNativeModelRenderFx(sheet, 0, 10, false));
+  check(sculptFx->getAlias(10, TRenderSettings()) !=
+            posedFx->getAlias(10, TRenderSettings()),
+        "same-frame sculpt edit reused the bone-only render cache identity");
+  const TXshColumnP clone(column->clone());
+  check(clone->getLevelColumn()->getAMSculpt().action == sculpt,
+        "column clone lost its sculpt keys");
+  clone->getLevelColumn()->setAMSculpt({});
+  check(column->getAMSculpt().action == sculpt,
+        "detaching a cloned sculpt changed the original column");
+
+  // Without a rig, the per-level deformation cache still needs subframes.
+  column->setAMBones({});
+  const auto half = prepareNativeModelGeometry(sheet, 0, 5, false);
+  const auto next = prepareNativeModelGeometry(sheet, 0, 5.5, false);
+  check(half && next && curve(*half).points != curve(*next).points,
+        "unrigged sculpt ignored fractional frame changes");
+  const auto expected = otam::transform(amModelPlacement(sheet, 0, 5.5),
+                                        {1 + 1.25 * 0.55, -1, 0});
+  nearlyEqual(curve(*next).points[3][0], expected[0]);
+  column->setAMBones({TXshLevelP(level), animation});
+
+  auto stale        = binding;
+  stale.revision[0] = stale.revision[0] == 'a' ? 'b' : 'a';
+  column->setAMSculpt(stale);
+  const auto suspended = prepareNativeModelGeometry(sheet, 0, 10, false);
+  check(suspended && curve(*suspended).points == curve(*posed).points &&
+            column->getAMSculpt().action == sculpt,
+        "source mismatch applied or discarded sculpt keys");
+  column->setAMSculpt(binding);
+
   const auto savedPath = scene.getScenePath();
   scene.save(savedPath, nullptr, false);
   ToonzScene restored;
@@ -123,6 +179,17 @@ void checkNativeBones(const QTemporaryDir &temp) {
             reopenedRig.animation &&
             reopenedRig.animation->tracks.begin()->second.size() == 2,
         "scene did not round-trip per-column bone keys");
+  auto *reopenedColumn      = reopened->getColumn(0)->getLevelColumn();
+  const auto restoredSculpt = reopenedColumn->getAMSculpt();
+  const auto restoredMesh = prepareNativeModelGeometry(reopened, 0, 10, false);
+  check(restoredSculpt.level.getPointer() == reopenedLevel &&
+            restoredSculpt.revision == reopenedLevel->revision() &&
+            restoredSculpt.action &&
+            restoredSculpt.action->keys == sculpt->keys && restoredMesh &&
+            curve(*restoredMesh).points == curve(*viewer).points &&
+            !reopened->getColumn(1)->getLevelColumn()->getAMSculpt().action,
+        "scene did not round-trip the independent sculpt layer");
+  reopenedColumn->setAMSculpt({});
   const auto reopenedMesh = prepareNativeModelGeometry(reopened, 0, 10, false);
   check(reopenedMesh && curve(*reopenedMesh).points == curve(*posed).points &&
             !reopened->getColumn(1)->getLevelColumn()->getAMBones().animation,

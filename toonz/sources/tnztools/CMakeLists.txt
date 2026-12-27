@@ -83,6 +83,7 @@ set(SOURCES
     alignmentselection.cpp
     actionpointselection.cpp
     ambonestool.cpp
+    amsculpttool.cpp
     amcontrolpointeditortool.cpp
     controlpointeditortool.cpp
     vectoractioneditor.cpp

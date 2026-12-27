@@ -34,6 +34,10 @@ DVAPI otam::Matrix amPlasticPlacement(TXsheet *xsheet, int column,
 DVAPI double amActionTime(TXsheet *xsheet, int startRow, double frame);
 DVAPI std::shared_ptr<const otam::Model> amModelAt(TXsheet *xsheet, int column,
                                                    double frame);
+// The Sculpt Tool works on the same post-rig CPs as the native Viewer mesh.
+DVAPI std::shared_ptr<const otam::Model> amSculptModelAt(TXsheet *xsheet,
+                                                         int column,
+                                                         double frame);
 
 // Shared by the interactive Viewer and the final-render tree. A snapshot owns
 // all geometry and can safely outlive a source reload or scene changes.

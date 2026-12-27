@@ -41,6 +41,7 @@ The current development line includes:
 - native GLB and Animation:Master model levels, hybrid Viewer staging, spatial
   transforms, and supported GLB animation playback;
 - A:M group palettes, control point editing and Actions, native bone animation,
+  [keyed sculpting on posed models](doc/ot3d/AM_MODEL_LEVEL.md#sculpt-a-posed-model),
   3D Plastic posing, and Distortion Cage deformation;
 - model materials, Ink Line and Toon Line, Point Light and Three-Point Light,
   environment reflections, image based lighting, and surface smoothing;

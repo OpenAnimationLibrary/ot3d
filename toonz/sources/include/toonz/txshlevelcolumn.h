@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -36,6 +37,7 @@ struct VectorActionPreview;
 namespace otam {
 struct Action;
 struct BoneAnimation;
+struct SculptAction;
 }
 
 struct AMActionBinding {
@@ -48,6 +50,13 @@ struct AMActionBinding {
 struct AMBoneBinding {
   TXshLevelP level;
   std::shared_ptr<const otam::BoneAnimation> animation;
+};
+
+// Scene-local surface keys target the CP IDs of one source revision.
+struct AMSculptBinding {
+  TXshLevelP level;
+  std::string revision;
+  std::shared_ptr<const otam::SculptAction> action;
 };
 
 // All layers share the level and drawing of their column binding.
@@ -97,6 +106,7 @@ class DVAPI TXshLevelColumn final : public TXshCellColumn {
   bool m_iconVisible;
   std::shared_ptr<const AMActionBinding> m_amAction;
   std::shared_ptr<const AMBoneBinding> m_amBones;
+  std::shared_ptr<const AMSculptBinding> m_amSculpt;
   // UI-thread only. Write permission never travels with the scene or a clone.
   std::map<TFilePath, std::function<bool(const VectorAction &)>>
       m_actionWriters;
@@ -125,6 +135,8 @@ public:
   void setAMAction(const AMActionBinding &binding);
   AMBoneBinding getAMBones() const;
   void setAMBones(const AMBoneBinding &binding);
+  AMSculptBinding getAMSculpt() const;
+  void setAMSculpt(const AMSculptBinding &binding);
 
   bool autoSavesVectorAction() const {
     return m_actionWriters.count(getVectorAction().path) != 0;

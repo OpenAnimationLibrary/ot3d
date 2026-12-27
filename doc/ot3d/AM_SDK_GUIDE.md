@@ -173,6 +173,8 @@ Standalone [Action handling](../../toonz/sources/am/amaction.cpp) accepts a comp
 
 **Bone test.** With Preview off on a rigged model, choose **Animate Tool → A:M Bones**. Set a rest key, move forward and rotate one bone. Check the pivot, child motion and unaffected CPs. Save and reopen. The documented rigid path uses NONSKINNEDCPS. Weighted deformation, IK and A:M relationships require independent verification. Scene bone keys, standalone muscle Actions and project-imported bone tracks take different paths.
 
+**Sculpt test.** Follow [Sculpt a posed model](AM_MODEL_LEVEL.md#sculpt-a-posed-model) to key a correction on a rotating patch. The scene stores post-rig position offsets per welded head and bias magnitude changes per spline occurrence. The muscle Action and the rig keep their own keys.
+
 ### Import a layout or project
 
 | Input | Procedure and expected result | Boundary test |

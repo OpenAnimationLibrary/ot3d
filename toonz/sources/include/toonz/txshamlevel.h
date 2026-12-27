@@ -22,7 +22,10 @@
 namespace otam {
 struct Action;
 struct BoneAnimation;
+struct SculptAction;
+struct SculptPose;
 }
+struct AMSculptBinding;
 
 class DVAPI AMModelRepairNeeded final : public TException {
 public:
@@ -35,6 +38,7 @@ public:
 struct AMLevelCagePose {
   std::shared_ptr<const otam::Model> rest, actionPose;
   std::shared_ptr<const otam::BoneAnimation> animation;
+  std::shared_ptr<const otam::SculptPose> sculpt;
   std::vector<otam::PlasticBone> plasticBones;
   std::map<int, otam::Color> paletteColors;  // Group index, or -1.
   double boneFrame = 0;
@@ -96,7 +100,10 @@ private:
     std::weak_ptr<const otam::Model> pose;
     std::vector<otam::PlasticBone> plasticBones;
     std::shared_ptr<const otam::BoneAnimation> animation;
+    std::shared_ptr<const otam::SculptAction> sculptAction;
     double frame = 0;
+    std::shared_ptr<const otam::SculptPose> sculpt;
+    std::shared_ptr<const otam::Model> model;
     std::shared_ptr<const otam::Mesh> mesh;
   };
   mutable DeformationSample m_deformationSample;
@@ -144,7 +151,9 @@ public:
       int frame, const std::shared_ptr<const otam::Action> &action,
       double seconds, const std::vector<otam::PlasticBone> &bones = {},
       const std::shared_ptr<const otam::BoneAnimation> &animation = {},
-      double boneFrame = 0, AMLevelCagePose *cagePose = nullptr) const;
+      double boneFrame = 0, AMLevelCagePose *cagePose = nullptr,
+      const AMSculptBinding *binding                 = nullptr,
+      std::shared_ptr<const otam::Model> *posedModel = nullptr) const;
   TPalette *getPalette() const { return m_palette.getPointer(); }
   // Called on the UI thread after palette edits. Renderers use the snapshot.
   bool updatePaletteColors();

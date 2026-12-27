@@ -12,6 +12,8 @@ add_library(otam STATIC
     amnormals.cpp
     ammaterial.cpp ammaterial.h
     amaction.cpp amaction.h
+    amsculpt.cpp amsculpt.h
+    amsculptbrush.cpp amsculptbrush.h
     amchoreography.cpp amchoreography.h
     amproject.cpp amproject.h
     ambones.cpp ambones.h
@@ -42,6 +44,12 @@ if(BUILD_AM_TESTS)
     add_executable(amaction_test tests/amaction_test.cpp)
     target_link_libraries(amaction_test PRIVATE otam)
     add_test(NAME amaction COMMAND amaction_test)
+    add_executable(amsculpt_test tests/amsculpt_test.cpp)
+    target_link_libraries(amsculpt_test PRIVATE otam)
+    add_test(NAME amsculpt COMMAND amsculpt_test)
+    add_executable(amsculptbrush_test tests/amsculptbrush_test.cpp)
+    target_link_libraries(amsculptbrush_test PRIVATE otam)
+    add_test(NAME amsculptbrush COMMAND amsculptbrush_test)
     add_executable(amproject_test tests/amproject_test.cpp)
     target_link_libraries(amproject_test PRIVATE otam)
     add_test(NAME amproject COMMAND amproject_test)
