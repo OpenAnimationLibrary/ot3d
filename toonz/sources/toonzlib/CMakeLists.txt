@@ -414,7 +414,7 @@ elseif(BUILD_ENV_UNIXLIKE)
     target_link_libraries(toonzlib Qt5::Core Qt5::Gui Qt5::OpenGL Qt5::Script Qt5::Multimedia ${GLUT_LIB} ${GL_LIB} ${GLEW_LIB} ${EXTRA_LIBS} ${MYPAINT_LIB_LDFLAGS})
 endif()
 
-target_link_libraries(toonzlib OpenEXR::OpenEXR)
+target_link_libraries(toonzlib OpenEXR::OpenEXR otexrdocument)
 
 # Native A:M parsing and shared spatial evaluation, without SDK runtime.
 target_link_libraries(toonzlib otam otglb)

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include "exrlevelsource.h"
+#include "../exr/exrdocument.h"
 
 #include <OpenEXR/ImfChannelList.h>
 #include <OpenEXR/ImfFrameBuffer.h>
@@ -79,6 +80,11 @@ ExrLevelSource::Window window(const IMATH_NAMESPACE::Box2i &box) {
   return {box.min.x, box.min.y, box.max.x, box.max.y};
 }
 
+// Largest window read (16384 x 16384). The header alone sets the windows,
+// and the channel buffers are allocated before any pixel is read: without a
+// bound, a damaged file of a few hundred bytes could ask for many GB.
+const std::uint64_t MaxPixelCount = std::uint64_t(1) << 28;
+
 std::size_t checkedPixelCount(const ExrLevelSource::Window &box,
                               const char *description) {
   const std::int64_t width = static_cast<std::int64_t>(box.xMax) - box.xMin + 1;
@@ -88,7 +94,9 @@ std::size_t checkedPixelCount(const ExrLevelSource::Window &box,
       height > std::numeric_limits<int>::max() ||
       static_cast<std::uint64_t>(width) >
           static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max()) /
-              static_cast<std::uint64_t>(height))
+              static_cast<std::uint64_t>(height) ||
+      static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(height) >
+          MaxPixelCount)
     throw std::runtime_error(std::string("Invalid or excessively large EXR ") +
                              description);
   return static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
@@ -170,8 +178,7 @@ public:
     const ExrLevelSource::PartInfo &part = m_parts.at(partIndex);
     if (part.deep)
       throw std::runtime_error(
-          "Deep EXR parts require an explicit flattening policy and cannot "
-          "be loaded as an OpenToonz raster yet");
+          "Select the Deep EXR level to preview a deep part");
     if (!part.supported)
       throw std::runtime_error("Unsupported EXR part type: " + part.type);
 
@@ -282,8 +289,7 @@ LayerSelection selectLayer(const ExrLevelSource::PartInfo &part,
                            std::string layer) {
   if (part.deep)
     throw std::runtime_error(
-        "Deep EXR parts require an explicit flattening policy and cannot be "
-        "loaded as an OpenToonz raster yet");
+        "Select the Deep EXR level to preview a deep part");
   if (!part.supported)
     throw std::runtime_error("Unsupported EXR part type: " + part.type);
 
@@ -412,6 +418,38 @@ bool validateLayer(const PartInfo &part, const std::string &layer,
   }
 }
 
+bool validateDeepPart(const PartInfo &part, std::string *error) {
+  try {
+    if (part.type != Exr::DEEPSCANLINE)
+      throw std::runtime_error("Deep EXR previews require deep scanlines");
+    const auto limits = otexr::frameLimits();
+    if (part.channelInfo.size() > limits.channels ||
+        checkedPixelCount(part.displayWindow, "display window") >
+            limits.pixels ||
+        checkedPixelCount(part.dataWindow, "data window") > limits.pixels)
+      throw std::runtime_error(
+          "Deep EXR preview dimensions or channels exceed limits");
+    for (const auto &channel : part.channelInfo)
+      if (channel.xSampling != 1 || channel.ySampling != 1)
+        throw std::runtime_error("Subsampled deep channels are unsupported");
+    for (const char *name : {"R", "G", "B", "A", "Z", "ZBack"}) {
+      if (std::string(name) == "ZBack" &&
+          std::find(part.channels.begin(), part.channels.end(), name) ==
+              part.channels.end())
+        continue;
+      const auto &type = channelInfo(part, name).pixelType;
+      if (type != "half" && type != "float")
+        throw std::runtime_error(
+            "Deep EXR previews require HALF or FLOAT RGBA and Z");
+    }
+    if (error) error->clear();
+    return true;
+  } catch (const std::exception &exception) {
+    if (error) *error = exception.what();
+    return false;
+  }
+}
+
 TRasterImageP load(const TFilePath &path, const Selection &selection,
                    double colorSpaceGamma) {
   if (!(colorSpaceGamma > 0.0) || !std::isfinite(colorSpaceGamma))
@@ -419,7 +457,52 @@ TRasterImageP load(const TFilePath &path, const Selection &selection,
 
   Document document(path);
   const PartInfo part = resolve(document.parts(), selection);
-  LayerPlanes planes  = readLayer(document, part, selection.layer);
+  LayerPlanes planes;
+  std::vector<std::array<float, 4>> preview;
+  if (selection.deep) {
+    std::string error;
+    if (!selection.layer.empty())
+      throw std::runtime_error("Deep EXR previews require the base layer");
+    if (!validateDeepPart(part, &error)) throw std::runtime_error(error);
+#ifdef Q_OS_WIN
+    const auto source = std::filesystem::path(path.getQString().toStdWString());
+#else
+    const auto source =
+        std::filesystem::u8path(path.getQString().toUtf8().constData());
+#endif
+    const auto limits = otexr::frameLimits();
+    const auto deep   = otexr::readDeepScanlines(source, part.index, limits);
+    // A sequence frame can be replaced between header inspection and decode.
+    const auto same = [](otexr::Window a, Window b) {
+      return a.minX == b.xMin && a.maxX == b.xMax && a.minY == b.yMin &&
+             a.maxY == b.yMax;
+    };
+    if (!same(deep.dataWindow, part.dataWindow) ||
+        !same(deep.displayWindow, part.displayWindow))
+      throw std::runtime_error("Deep EXR windows changed during decode");
+    preview = otexr::flattenPointSamples(deep, limits);
+  } else {
+    planes = readLayer(document, part, selection.layer);
+  }
+  // Apply display gamma to straight color, then restore premultiplication.
+  // Keep the existing flat decoder's interpretation unchanged.
+  const auto color = [&](int component, std::size_t index) {
+    if (!selection.deep)
+      return toDisplay(planes.at(component, index), colorSpaceGamma);
+    const float value = preview[index][component];
+    const float alpha = preview[index][3];
+    if (colorSpaceGamma == 1.0 || value <= 0 || alpha <= 0) return value;
+    return float(alpha *
+                 std::pow(double(value) / alpha, 1.0 / colorSpaceGamma));
+  };
+
+  // The raster buffer is sized in an int; the display window is not bounded
+  // by the data of the file.
+  if (static_cast<std::int64_t>(part.displayWindow.width()) *
+          part.displayWindow.height() *
+          static_cast<std::int64_t>(sizeof(TPixelF)) >
+      std::numeric_limits<int>::max())
+    throw std::runtime_error("EXR display window is too large");
 
   TRasterFP raster(part.displayWindow.width(), part.displayWindow.height());
   raster->lock();
@@ -435,10 +518,10 @@ TRasterImageP load(const TFilePath &path, const Selection &selection,
       const std::size_t index =
           static_cast<std::size_t>(exrY - part.dataWindow.yMin) * dataWidth +
           static_cast<std::size_t>(exrX - part.dataWindow.xMin);
-      row[rasterX].r = toDisplay(planes.at(0, index), colorSpaceGamma);
-      row[rasterX].g = toDisplay(planes.at(1, index), colorSpaceGamma);
-      row[rasterX].b = toDisplay(planes.at(2, index), colorSpaceGamma);
-      row[rasterX].m = planes.at(3, index);
+      row[rasterX].r = color(0, index);
+      row[rasterX].g = color(1, index);
+      row[rasterX].b = color(2, index);
+      row[rasterX].m = selection.deep ? preview[index][3] : planes.at(3, index);
     }
   }
   raster->unlock();
@@ -454,7 +537,11 @@ bool getInfo(const TFilePath &path, TImageInfo &info,
     const std::vector<PartInfo> parts = inspect(path);
     const PartInfo part               = resolve(parts, selection);
     std::string validationError;
-    if (!validateLayer(part, selection.layer, &validationError))
+    if (selection.deep && !selection.layer.empty())
+      throw std::runtime_error("Deep EXR previews require the base layer");
+    if (selection.deep
+            ? !validateDeepPart(part, &validationError)
+            : !validateLayer(part, selection.layer, &validationError))
       throw std::runtime_error(validationError);
     fillInfo(part, info);
     if (error) error->clear();
