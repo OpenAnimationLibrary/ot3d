@@ -455,7 +455,7 @@ void testDeepLevel(const QTemporaryDir &directory) {
     level.setPath(source, true);
     level.getProperties()->setColorSpaceGamma(1.0);
     level.load();
-    require(level.sourceExpectedOnDisk() &&
+    require(level.getPath() == source && readBytes(path) == original &&
                 level.getSelection().part == bindings.front().part,
             "Deep EXR did not retain its source and named part");
     TOStream stream(scene);
