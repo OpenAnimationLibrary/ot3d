@@ -138,19 +138,23 @@ std::array<double, 16> TStageObject::applyOrientationConstraints(
       if (link.scope == Constraint::Children) links.push_back(&link);
   if (links.empty()) return world;
   const bool spatial = is3DTransformEnabled() || hasSpatialOrientation();
-  const auto center  = getCenter(frame) * Stage::inch;
-  const otam::Vec3 localPivot{
-      {center.x, center.y,
-       is3DTransformEnabled()
-           ? m_amCenterZ->getValue(paramsTime(frame)) * Stage::inch
-           : 0}};
+  auto pivotAt       = [frame](const TStageObject *object) {
+    const auto c = object->getCenter(frame) * Stage::inch;
+    const double z =
+        object->is3DTransformEnabled()
+                  ? object->m_amCenterZ->getValue(object->paramsTime(frame)) *
+                  Stage::inch
+                  : 0;
+    return otam::Vec3{{c.x, c.y, z}};
+  };
+  const auto localPivot = pivotAt(this);
   for (const auto *link : links) {
     if (!active(*link) ||
         constraintTargetDependsOnThis(link->target, link->targetIdentity))
       continue;
     auto *target = resolveConstraintTarget(*link);
     if (!target) continue;
-    const auto targetWorld = target->getAMPlacement(frame);
+    const auto targetWorld = target->getAMPlacement(frame, CameraOrigin::Eye);
     const auto pivot       = otam::transform(place, localPivot);
     std::optional<otam::Matrix> desired;
     if (link->type == Constraint::OrientLike) {
@@ -161,14 +165,14 @@ std::array<double, 16> TStageObject::applyOrientationConstraints(
             0, 0,
             std::atan2((*desired)[4], (*desired)[0]) * 180 / std::acos(-1.0));
     } else {
-      const auto tc          = target->getCenter(frame) * Stage::inch;
-      const auto destination = otam::transform(
-          targetWorld,
-          {{tc.x, tc.y,
-            target->is3DTransformEnabled()
-                ? target->m_amCenterZ->getValue(target->paramsTime(frame)) *
-                      Stage::inch
-                : 0}});
+      const auto targetPivot =
+          target->getId().isCamera() ? otam::Vec3{} : pivotAt(target);
+      const auto destination = otam::transform(targetWorld, targetPivot);
+      if (m_id.isCamera()) {
+        place =
+            otam::aimCamera(place, destination, link->offset, link->influence);
+        continue;
+      }
       desired = otam::aimOrientation(pivot, destination, spatial);
     }
     if (desired)

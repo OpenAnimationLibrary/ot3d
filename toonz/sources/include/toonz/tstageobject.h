@@ -400,6 +400,9 @@ with the frame.
   }
   void enableAMTransform(bool enabled);
   std::array<double, 16> getAMPlacement(double frame);
+  // Parenting uses the stage origin. Rendering and Aim At use the camera eye.
+  enum class CameraOrigin { Stage, Eye };
+  std::array<double, 16> getAMPlacement(double frame, CameraOrigin origin);
   static bool isAMChannel(Channel channel) { return channel >= T_RotationX; }
 
   TAffine getPlacement(double t);

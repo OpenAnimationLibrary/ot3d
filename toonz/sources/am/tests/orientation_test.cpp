@@ -13,9 +13,37 @@ void near(double a, double b) {
 void equal(const Matrix &a, const Matrix &b) {
   for (int i = 0; i < 16; ++i) near(a[i], b[i]);
 }
+void cameraAim() {
+  const auto pose = translation(10, 20, 1000);
+  const Vec3 eye{{10, 20, 1000}}, forward{{10, 20, 0}}, side{{110, 20, 1000}};
+  equal(aimCamera(pose, forward, identity(), 1), pose);
+  equal(aimCamera(pose, eye, identity(), 1), pose);
+  equal(aimCamera(pose, side, identity(), 0), pose);
+  equal(aimCamera(pose, side, identity(), .5),
+        multiply(pose, rotation(0, -45, 0)));
+  equal(aimCamera(pose, forward, rotation(0, 0, 30), 1),
+        multiply(pose, rotation(0, 0, 30)));
+  // The optical axis must hit the target even under non-uniform parent
+  // scale and shear. Include both vertical poles and a target behind us.
+  auto parent    = scaling(-2, 3, 1);
+  parent[6]      = .4;
+  const auto rig = multiply(pose, multiply(parent, rotation(15, 40, 25)));
+  for (const auto &point : {side, Vec3{{10, 40, 1000}}, Vec3{{10, -20, 1000}},
+                            Vec3{{10, 20, 1200}}, Vec3{{-5, 85, 300}}}) {
+    const auto aimed = aimCamera(rig, point, identity(), 1);
+    for (int k = 0; k < 3; ++k) near(aimed[4 * k + 3], eye[k]);
+    const auto view = transform(inverse(aimed), point);
+    near(view[0], 0);
+    near(view[1], 0);
+    check(view[2] < 0, "camera pointed away from target");
+  }
+  const auto singular = scaling(1, 1, 0);
+  equal(aimCamera(singular, side, identity(), 1), singular);
+}
 }  // namespace
 int main() {
   try {
+    cameraAim();
     const auto goal = rotation(33, -74, 129);
     const auto source =
         multiply(translation(10, 20, 30),

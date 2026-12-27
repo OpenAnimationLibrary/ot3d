@@ -9,6 +9,9 @@ std::optional<Matrix> orientation(const Matrix &placement);
 // Aim local +X at destination, with world +Z as up (+Y at the pole).
 std::optional<Matrix> aimOrientation(const Vec3 &source,
                                      const Vec3 &destination, bool spatial);
+// Point the optical pose's local -Z at the target, keeping the eye fixed.
+Matrix aimCamera(const Matrix &pose, const Vec3 &destination,
+                 const Matrix &offset, double influence);
 // Rotate about the object's pivot. Preserve translation, scale and shear;
 // interpolate along the shortest quaternion arc.
 Matrix orientPlacement(const Matrix &placement, const Matrix &desired,

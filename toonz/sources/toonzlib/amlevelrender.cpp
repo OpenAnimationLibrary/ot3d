@@ -45,18 +45,7 @@ AMModelCamera amModelCamera(TXsheet *xsheet, double frame, bool preview) {
     throw std::runtime_error(
         "Spatial camera must remain in front of its film plane");
   AMModelCamera result;
-  // The historical optical offset belongs to the camera's parent space.
-  // A spatial parent must move the eye with the rig, not rotate the world
-  // around a fixed eye. The animated Z channel itself remains unchanged.
-  const auto parentId = camera->getParent();
-  const auto parent =
-      parentId == TStageObjectId::NoneId
-          ? otam::identity()
-          : xsheet->getStageObject(parentId)->getAMPlacement(frame);
-  const auto opticalOffset = otam::multiply(
-      parent,
-      otam::multiply(otam::translation(0, 0, 1000), otam::inverse(parent)));
-  result.pose  = otam::multiply(opticalOffset, camera->getAMPlacement(frame));
+  result.pose  = camera->getAMPlacement(frame, TStageObject::CameraOrigin::Eye);
   const auto a = camera->getPlacement(frame) * TScale(distance / 1000.0);
   result.imageToStage = {
       {a.a11, a.a12, 0, a.a13, a.a21, a.a22, 0, a.a23, 0, 0, 1, 0, 0, 0, 0, 1}};
