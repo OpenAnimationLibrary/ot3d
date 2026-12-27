@@ -1,7 +1,9 @@
 #include "toonz/txshamlevel.h"
 #include "amaction.h"
 #include "ambones.h"
+#include "amsculpt.h"
 #include "toonz/toonzscene.h"
+#include "toonz/txshlevelcolumn.h"
 #include "toonz/txshleveltypes.h"
 #include "tstream.h"
 #include <QCryptographicHash>
@@ -629,7 +631,8 @@ std::shared_ptr<const otam::Mesh> TXshAMLevel::renderMesh(
     int frame, const std::shared_ptr<const otam::Action> &action,
     double seconds, const std::vector<otam::PlasticBone> &bones,
     const std::shared_ptr<const otam::BoneAnimation> &animation,
-    double boneFrame, AMLevelCagePose *cagePose) const {
+    double boneFrame, AMLevelCagePose *cagePose, const AMSculptBinding *binding,
+    std::shared_ptr<const otam::Model> *posedModel) const {
   std::lock_guard<std::mutex> lock(m_mutex);
   if (m_renderPalette && m_renderPalette->getFrame() != frame) {
     m_renderPalette->setFrame(frame);
@@ -641,12 +644,18 @@ std::shared_ptr<const otam::Mesh> TXshAMLevel::renderMesh(
   if (sampleAction) sampleActionLocked(action, seconds);
   const auto pose = sampleAction && m_actionSample.model ? m_actionSample.model
                                                          : m_editableModel;
+  if (posedModel) *posedModel = pose;
+  const auto sculpt = binding && binding->level.getPointer() == this &&
+                              binding->revision == m_revision
+                          ? binding->action
+                          : nullptr;
   if (cagePose) {
     cagePose->rest         = m_editableModel;
     cagePose->actionPose   = pose;
     cagePose->animation    = animation;
     cagePose->plasticBones = bones;
     cagePose->boneFrame    = boneFrame;
+    cagePose->sculpt.reset();
     const auto storeColor  = [&](int group, int style) {
       const auto color = m_colorOverrides.find(style);
       if (color == m_colorOverrides.end()) return;
@@ -659,24 +668,48 @@ std::shared_ptr<const otam::Mesh> TXshAMLevel::renderMesh(
         storeColor(i, m_styleByGroup[i]);
     }
   }
-  if (animation || !bones.empty()) {
-    const double poseFrame = animation ? boneFrame : 0;
+  if (animation || !bones.empty() || sculpt) {
+    const double poseFrame = animation || sculpt ? boneFrame : 0;
     if (m_deformationSample.pose.lock() != pose ||
         m_deformationSample.plasticBones != bones ||
         m_deformationSample.animation != animation ||
+        m_deformationSample.sculptAction != sculpt ||
         m_deformationSample.frame != poseFrame) {
-      DeformationSample sample{pose, bones, animation, poseFrame, {}};
-      auto posed = *pose;
-      const bool nativeMoved =
-          animation && otam::applyBoneAnimation(posed, *animation, poseFrame);
-      const bool plasticMoved =
-          otam::applyPlasticBones(*m_editableModel, posed, bones);
-      if (nativeMoved || plasticMoved)
-        sample.mesh = std::make_shared<otam::Mesh>(
-            otam::previewMesh(posed, m_document->warnings));
+      DeformationSample sample;
+      sample.pose         = pose;
+      sample.plasticBones = bones;
+      sample.animation    = animation;
+      sample.sculptAction = sculpt;
+      sample.frame        = poseFrame;
+      auto posed          = std::make_shared<otam::Model>(*pose);
+      bool moved =
+          animation && otam::applyBoneAnimation(*posed, *animation, poseFrame);
+      moved |= otam::applyPlasticBones(*m_editableModel, *posed, bones);
+      auto warnings = m_document->warnings;
+      if (sculpt) {
+        try {
+          auto correction = std::make_shared<const otam::SculptPose>(
+              otam::sampleSculpt(*sculpt, poseFrame));
+          moved |= otam::applySculpt(*posed, *correction);
+          sample.sculpt = std::move(correction);
+        } catch (const std::runtime_error &error) {
+          // A bad scene target must not discard the underlying rig.
+          warnings.push_back(std::string("A:M sculpt skipped: ") +
+                             error.what());
+          moved = true;
+        }
+      }
+      if (moved) {
+        if (!sample.sculpt) otam::updateSplineHooks(*posed);
+        sample.mesh =
+            std::make_shared<otam::Mesh>(otam::previewMesh(*posed, warnings));
+        sample.model = std::move(posed);
+      }
       m_deformationSample = std::move(sample);
     }
+    if (cagePose) cagePose->sculpt = m_deformationSample.sculpt;
     if (m_deformationSample.mesh) {
+      if (posedModel) *posedModel = m_deformationSample.model;
       auto mesh =
           meshWithColorsLocked(m_deformationSample.mesh, m_colorOverrides);
       if (!sampleAction || m_actionSample.warning.empty()) return mesh;

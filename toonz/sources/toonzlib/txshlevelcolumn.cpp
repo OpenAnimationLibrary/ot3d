@@ -3,6 +3,7 @@
 #include "toonz/txshlevelcolumn.h"
 #include "amaction.h"
 #include "ambones.h"
+#include "amsculpt.h"
 #include "historytypes.h"
 #include "tundo.h"
 #include "toonz/tscenehandle.h"
@@ -142,6 +143,28 @@ void TXshLevelColumn::setAMBones(const AMBoneBinding &binding) {
     replacement = std::make_shared<const AMBoneBinding>(binding);
   }
   std::atomic_store(&m_amBones, std::move(replacement));
+}
+
+//-----------------------------------------------------------------------------
+
+AMSculptBinding TXshLevelColumn::getAMSculpt() const {
+  const auto binding = std::atomic_load(&m_amSculpt);
+  return binding ? *binding : AMSculptBinding{};
+}
+
+void TXshLevelColumn::setAMSculpt(const AMSculptBinding &binding) {
+  std::shared_ptr<const AMSculptBinding> replacement;
+  if (binding.action && !binding.action->keys.empty()) {
+    // Models can load after their column. Check the actual source revision
+    // when evaluating the pose so a missing or changed file preserves keys.
+    if (!binding.level || !binding.level->getAMLevel() ||
+        binding.revision.size() != 64 ||
+        binding.revision.find_first_not_of("0123456789abcdef") !=
+            std::string::npos)
+      throw TException("A:M sculpt: invalid column attachment");
+    replacement = std::make_shared<const AMSculptBinding>(binding);
+  }
+  std::atomic_store(&m_amSculpt, std::move(replacement));
 }
 
 //-----------------------------------------------------------------------------
@@ -314,6 +337,7 @@ TXshColumn *TXshLevelColumn::clone() const {
   column->setColorFilterId(getColorFilterId());
   column->setAMAction(getAMAction());
   column->setAMBones(getAMBones());
+  column->setAMSculpt(getAMSculpt());
   column->setVectorAction(getVectorAction());
 
   return column;
@@ -415,6 +439,28 @@ void TXshLevelColumn::loadData(TIStream &is) {
       } catch (const std::runtime_error &e) {
         throw TException(e.what());
       }
+    } else if (tagName == "amSculptAction") {
+      if (getAMSculpt().action)
+        throw TException("A:M sculpt: duplicate column attachment");
+      TPersist *persist = nullptr;
+      AMSculptBinding binding;
+      std::string encoded;
+      is >> persist >> binding.revision >> encoded;
+      binding.level = dynamic_cast<TXshLevel *>(persist);
+      if (encoded.size() > (otam::Limits().bytes + 2) / 3 * 4)
+        throw TException("A:M sculpt: action exceeds the file size limit");
+      const auto bytes =
+          QByteArray::fromBase64(QByteArray::fromStdString(encoded),
+                                 QByteArray::AbortOnBase64DecodingErrors);
+      if (bytes.isEmpty())
+        throw TException("A:M sculpt: invalid encoded action");
+      try {
+        binding.action = std::make_shared<const otam::SculptAction>(
+            otam::readSculptAction(bytes.toStdString()));
+      } catch (const std::runtime_error &e) {
+        throw TException(e.what());
+      }
+      setAMSculpt(binding);
     } else if (tagName == "amAction") {
       if (getAMAction().action)
         throw TException("A:M action: duplicate column attachment");
@@ -536,6 +582,14 @@ void TXshLevelColumn::saveData(TOStream &os) {
         QByteArray::fromStdString(otam::writeBoneAnimation(*bones.animation));
     os.child("amBoneAnimation")
         << bones.level.getPointer() << bytes.toBase64().toStdString();
+  }
+
+  const auto sculpt = getAMSculpt();
+  if (sculpt.action) {
+    const auto bytes =
+        QByteArray::fromStdString(otam::writeSculptAction(*sculpt.action));
+    os.child("amSculptAction") << sculpt.level.getPointer() << sculpt.revision
+                               << bytes.toBase64().toStdString();
   }
 
   const auto vectorBinding = getVectorAction();

@@ -102,8 +102,8 @@ An action belongs to the model exposure's column. A second column can use the
 same model with its own action and placement. Action keys are model-space
 position offsets from the level's edited base shape. A welded point has one
 position track. A newly animated point keyed after the start gets a neutral
-key at time zero. Bias editing is available on instances without an attached
-action. Moving individual exposure cells keeps the action's start on its
+key at time zero. The Control Point Editor exposes base bias handles on instances without an
+attached Action. The Sculpt Tool can key bias with a muscle Action attached. Moving individual exposure cells keeps the action's start on its
 existing scene frame. Exported keys carry the motion offsets and use the
 recipient model's base shape on load.
 
@@ -140,6 +140,58 @@ A:M relationships, constraints, IK, and bone `.act` files are outside the
 first pass. Control-point Action offsets feed the bone pose before Plastic
 deformation. The Control Point Editor displays the pre-rig geometry while
 editing, and Preview and final rendering evaluate the animated pose.
+
+## Sculpt a posed model
+
+Use **A:M Sculpt Tool** to make a shot-specific correction on a low-density
+model. Try [SculptPad.mdl](samples/SculptPad.mdl), a small OT3D test fixture
+with 25 welded positions, 16 patches and one rigid bone on the upper two rows.
+
+1. Extend the model through frame 25. With Preview off, use **A:M Bones Tool**
+   to key the rest pose at frame 1 and a small Z rotation at frame 13.
+2. Return to frame 1. Right-click the Viewer, choose **A:M Sculpt Tool**, then
+   right-click again and choose **Set Neutral Sculpt Key**.
+3. At frame 13, place the brush over a point on the rotated upper edge. Drag
+   with **Grab**. The amber points move with a soft falloff. Try **Bias** on
+   the same point while watching the cyan spline spans. Press **Esc** during
+   a drag to cancel. A finished stroke makes one undo step.
+4. At frame 25, set another neutral sculpt key. Scrub back and forth. The
+   correction grows and fades while the bone continues to hold its rotation.
+   Switch to Animate, compare Preview and a render, then save and reopen the
+   scene. A second column exposing the same model should stay unchanged.
+
+| Brush | Gesture | Surface behavior |
+| --- | --- | --- |
+| Grab | Drag in the current view plane. Orbit to change planes. | Moves shared positions once. Adjusts the moved ends of smooth spline spans to temper handle stretching. |
+| Smooth | Drag farther to relax more, or hold Shift at the start of a drag. | Moves points toward connected neighbors. Protects free ends and junctions with a peaked occurrence. |
+| Bias | Drag up to lengthen or down to shorten. | Scales incoming and outgoing magnitudes on each affected spline. Preserves alpha, gamma, handle signs and zero lengths. |
+| Restore | Drag farther to remove more of the correction. | Fades the local position and bias deltas toward the current rigged pose. |
+
+**Radius** uses screen pixels. **Strength** sets the peak effect. Put at least
+one control point inside the circle. A stroke keeps the points and weights from
+its start. Falloff accounts for depth relative to the nearest projected control
+point. **Through** ignores depth. Overlapping surfaces can both be affected,
+so check the highlighted points or orbit first. Hooks follow their host curves.
+No brush adds points, splits patches or edits the source file.
+
+Each column has one **Sculpt Action** for a single model. A stroke automatically
+keys the resulting correction on the current scene frame. Pink points indicate
+a keyed frame. The Viewer menu can key the current interpolated shape, key a
+neutral correction, jump between keys, remove a key, or detach the whole action.
+Keys interpolate linearly and hold outside the keyed interval. A single key
+therefore makes a constant correction. The scene stores the keys. **Save Action**
+still exports only the compact muscle-position subset of A:M `.act`. If the
+model file changes, restore its original bytes to resume sculpting or use the
+undoable **Detach Sculpt Action (Source Changed)** command.
+
+The level's base edits and muscle Action feed the existing cage and rig stages.
+Native bones and Plastic run before the sculpt correction. Position offsets use
+posed model axes, so rotating a bone later moves the base point but does not
+rotate the correction vector. Bias follows each spline occurrence. OT3D then
+refreshes hooks and evaluates patches. While sculpting, the Viewer pauses Live
+Render and shows the posed column without downstream FX. The Control Point
+Editor and A:M Selection Tool still edit the pre-rig shape. Use Preview or
+render to check the full FX chain, including Distortion Cage.
 
 ## Ownership and implementation
 

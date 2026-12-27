@@ -1,5 +1,6 @@
 #include "toonz/amlevelrender.h"
 #include "ambones.h"
+#include "amsculpt.h"
 #include "ext/plasticskeletondeformation.h"
 #include "toonz/sceneproperties.h"
 #include "toonz/toonzscene.h"
@@ -194,6 +195,38 @@ std::shared_ptr<const otam::Model> amModelAt(TXsheet *xsheet, int column,
                             amActionTime(xsheet, binding.startRow, frame));
 }
 
+// Share one immutable sample between patch drawing and sculpt hit testing.
+static std::shared_ptr<const otam::Mesh> sampleAMColumn(
+    TXsheet *xsheet, int column, double frame, const TXshCell &cell,
+    bool applyPlastic, bool applyNativeBones, AMLevelCagePose *cagePose,
+    std::shared_ptr<const otam::Model> *posedModel = nullptr) {
+  const auto binding = matchingAction(xsheet, column, cell.m_level);
+  const auto bones   = applyPlastic ? amPlasticBones(xsheet, column, frame)
+                                    : std::vector<otam::PlasticBone>();
+  auto *xcol         = xsheet->getColumn(column);
+  // The pre-rig editing view also bypasses post-rig corrections.
+  auto *levelColumn =
+      xcol && applyNativeBones ? xcol->getLevelColumn() : nullptr;
+  const auto rig = levelColumn ? levelColumn->getAMBones() : AMBoneBinding{};
+  const auto sculpt =
+      levelColumn ? levelColumn->getAMSculpt() : AMSculptBinding{};
+  return cell.m_level->getAMLevel()->renderMesh(
+      int(std::floor(frame)), binding.action,
+      amActionTime(xsheet, binding.startRow, frame), bones,
+      rig.level == cell.m_level ? rig.animation : nullptr, frame, cagePose,
+      &sculpt, posedModel);
+}
+
+std::shared_ptr<const otam::Model> amSculptModelAt(TXsheet *xsheet, int column,
+                                                   double frame) {
+  if (!xsheet || column < 0 || !validModelFrame(frame)) return {};
+  const auto cell = xsheet->getCell(int(std::floor(frame)), column);
+  if (cell.isEmpty() || !cell.m_level->getAMLevel()) return {};
+  std::shared_ptr<const otam::Model> model;
+  sampleAMColumn(xsheet, column, frame, cell, true, true, nullptr, &model);
+  return model;
+}
+
 static std::shared_ptr<const otam::Mesh> prepareModelGeometryImpl(
     TXsheet *xsheet, int column, double frame, bool projectToCamera,
     bool previewCamera, bool allowGlb, bool applyPlastic = true,
@@ -205,17 +238,8 @@ static std::shared_ptr<const otam::Mesh> prepareModelGeometryImpl(
   std::shared_ptr<const otam::Mesh> mesh;
   double units = amStageUnits;
   if (auto *am = cell.m_level->getAMLevel()) {
-    const auto binding = matchingAction(xsheet, column, cell.m_level);
-    const auto bones   = applyPlastic ? amPlasticBones(xsheet, column, frame)
-                                      : std::vector<otam::PlasticBone>();
-    auto *xcol         = xsheet->getColumn(column);
-    auto *levelColumn  = xcol ? xcol->getLevelColumn() : nullptr;
-    const auto rig = applyNativeBones && levelColumn ? levelColumn->getAMBones()
-                                                     : AMBoneBinding{};
-    mesh               = am->renderMesh(row, binding.action,
-                                        amActionTime(xsheet, binding.startRow, frame), bones,
-                          rig.level == cell.m_level ? rig.animation : nullptr,
-                                        frame, cagePose);
+    mesh = sampleAMColumn(xsheet, column, frame, cell, applyPlastic,
+                          applyNativeBones, cagePose);
     if (!mesh)
       throw std::runtime_error(
           am->error().empty() ? "A:M model source is not loaded" : am->error());
@@ -473,6 +497,7 @@ class NativeModelRenderFx final : public TRasterFx, public T3DRenderSource {
       if (input.animation)
         otam::applyBoneAnimation(posed, *input.animation, input.boneFrame);
       otam::applyPlasticBones(*input.rest, posed, input.plasticBones);
+      if (input.sculpt) otam::applySculpt(posed, *input.sculpt);
       auto mesh     = otam::previewMesh(posed, {});
       mesh.warnings = m_geometry->warnings;
       for (auto &triangle : mesh.triangles) {
@@ -570,6 +595,18 @@ public:
       add(point.position);
     }
     for (const auto &point : input.actionPose->points) add(point.position);
+    if (input.sculpt) {
+      add(input.sculpt->offsets.size());
+      for (const auto &[id, delta] : input.sculpt->offsets) {
+        add(id);
+        add(delta);
+      }
+      add(input.sculpt->bias.size());
+      for (const auto &[id, delta] : input.sculpt->bias) {
+        add(id);
+        add(delta);
+      }
+    }
     for (int bone : input.rest->boneByHead) add(bone);
     for (const auto &bone : input.rest->bones) {
       add(bone.path.size());

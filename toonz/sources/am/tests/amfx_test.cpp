@@ -15,6 +15,7 @@
 #include "../../stdfx/glbmodelfx.cpp"
 #include "../../glb/tests/glbfixture.h"
 #include "amfixture.h"
+#include "amsculpt.h"
 #include "../../glb/liverender.h"
 #include "../../toonz/liverendercontroller.h"
 #include <QElapsedTimer>
@@ -299,6 +300,19 @@ void testDistortionCage(const QTemporaryDir &temp) {
   // CP 6 is unbound and still anchors the left edge at its rest position.
   require(std::abs(deformed->bounds[0] - rest->bounds[0]) < 1e-6,
           "animated bone cage moved the unbound left edge");
+
+  // A cage rebuild starts from the muscle pose. It must reapply the
+  // independent post-rig correction exactly once before tessellation.
+  auto *instance             = xsheet->getColumn(0)->getLevelColumn();
+  auto sculpt                = std::make_shared<otam::SculptAction>();
+  sculpt->keys[8].offsets[6] = {-1, 0, 0};
+  instance->setAMSculpt(
+      {TXshLevelP(level), level->getAMLevel()->revision(), sculpt});
+  const auto corrected = cage.get3DRenderGeometry(8, nullptr);
+  require(corrected && corrected->bounds[0] < deformed->bounds[0] - 1 &&
+              corrected->bounds[2] > rest->bounds[2] + 1,
+          "cage rebuild lost the sculpt or its own deformation");
+  instance->setAMSculpt({});
 
   TRenderSettings info;
   require(cage.getAlias(0, info) != cage.getAlias(8, info),

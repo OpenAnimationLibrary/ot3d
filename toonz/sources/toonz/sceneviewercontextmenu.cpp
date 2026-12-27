@@ -79,8 +79,7 @@ SceneViewerContextMenu::SceneViewerContextMenu(SceneViewer *parent)
     const int column = app->getCurrentColumn()->getColumnIndex();
     const auto *scene = app->getCurrentScene()->getScene();
     if (scene && xsheet == scene->getTopXsheet() && column >= 0 &&
-        !parent->isPreviewEnabled() && !app->getCurrentFrame()->isPlaying() &&
-        (!tool || tool->getName() != T_AMBones)) {
+        !parent->isPreviewEnabled() && !app->getCurrentFrame()->isPlaying()) {
       const auto *xcol = xsheet->getColumn(column);
       if (xcol && !xcol->isLocked() && xcol->isCamstandVisible() &&
           xcol->getOpacity()) {
@@ -88,7 +87,10 @@ SceneViewerContextMenu::SceneViewerContextMenu(SceneViewer *parent)
         const auto *level =
             cell.isEmpty() ? nullptr : cell.m_level->getAMLevel();
         const auto model = level ? level->editableModel() : nullptr;
-        if (model && !model->bones.empty())
+        if (model && (!tool || tool->getName() != T_AMSculpt))
+          addAction(commandManager->getAction(T_AMSculpt));
+        if (model && !model->bones.empty() &&
+            (!tool || tool->getName() != T_AMBones))
           addAction(commandManager->getAction(T_AMBones));
       }
     }
