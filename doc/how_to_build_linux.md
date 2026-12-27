@@ -16,7 +16,7 @@ Building OpenToonz from source requires the following dependencies:
 - Jpeg-Turbo (1.4 or newer)
 - OpenCV 3.2 or newer
 
-The default CMake configuration downloads the pinned OpenEXR 3.5.0 and Imath
+The default CMake configuration downloads the pinned OpenEXR 3.5.5 and Imath
 3.2.3 sources and links them statically. The first configuration therefore
 requires internet access. To use an installed OpenEXR 3.5 or newer instead,
 configure with `-DOT_USE_SYSTEM_OPENEXR=ON`.

@@ -37,7 +37,7 @@ brew install glew lz4 libjpeg libpng lzo pkg-config libusb cmake git-lfs libmypa
 git lfs install
 ```
 
-The default CMake configuration downloads the pinned OpenEXR 3.5.0 and Imath
+The default CMake configuration downloads the pinned OpenEXR 3.5.5 and Imath
 3.2.3 sources and links them statically. The first configuration therefore
 requires internet access. To use an installed OpenEXR 3.5 or newer instead,
 configure with `-DOT_USE_SYSTEM_OPENEXR=ON`.
