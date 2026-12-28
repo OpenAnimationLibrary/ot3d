@@ -116,6 +116,8 @@ public:
   //! Replace all nodes in the scene.
   void reorderScene() override;
   TXsheet *getXsheet();
+  void saveSpline(TStageObjectSpline *spline);
+  void loadSpline(TStageObjectSpline *spline);
   TXsheetHandle *getXsheetHandle() { return m_xshHandle; }
 
   void setXsheetHandle(TXsheetHandle *xshHandle);
@@ -205,8 +207,6 @@ public slots:
   void onEditGroupPublic() { onEditGroup(); }
   void onCameraActivatePublic() { onCameraActivate(); }
   void onRemoveSplinePublic() { onRemoveSpline(); }
-  void onSaveSplinePublic() { onSaveSpline(); }
-  void onLoadSplinePublic() { onLoadSpline(); }
   void onPathToggledPublic(int state) { onPathToggled(state); }
   void onCpToggledPublic(bool toggled) { onCpToggled(toggled); }
 
@@ -219,8 +219,6 @@ protected slots:
   void onResetCenter();
   void onCameraActivate();
   void onRemoveSpline();
-  void onSaveSpline();
-  void onLoadSpline();
 
   void onPathToggled(int state);
   void onCpToggled(bool toggled);

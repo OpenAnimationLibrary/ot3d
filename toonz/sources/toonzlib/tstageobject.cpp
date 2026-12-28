@@ -1444,29 +1444,18 @@ TAffine TStageObject::computeLocalPlacement(double frame) {
     double shy = m_sheary->getValue(frame);
 
     TPointD position;
-    double posPath = 0;
     switch (m_status & STATUS_MASK) {
     case XY:
       position.x = m_x->getValue(frame) * Stage::inch;
       position.y = m_y->getValue(frame) * Stage::inch;
       break;
     case PATH:
-      assert(m_spline);
-      assert(m_spline->getStroke());
-      posPath = m_spline->getStroke()->getLength() *
-                m_posPath->getValue(frame) * 0.01;
-      position = m_spline->getStroke()->getPointAtLength(posPath);
-      break;
     case PATH_AIM:
-      assert(m_spline);
-      assert(m_spline->getStroke());
-      posPath = m_spline->getStroke()->getLength() *
-                m_posPath->getValue(frame) * 0.01;
-
-      position = m_spline->getStroke()->getPointAtLength(posPath);
-      if (m_spline->getStroke()->getLength() > 1e-5)
-        ang +=
-            rad2degree(atan(m_spline->getStroke()->getSpeedAtLength(posPath)));
+      assert(m_spline && m_spline->getStroke());
+      position = m_spline
+                     ->sample(m_posPath->getValue(frame),
+                              isAimEnabled() ? &ang : nullptr)
+                     .xy();
       break;
     case IK:
       return computeIkRootOffset(frame);
@@ -1482,8 +1471,8 @@ TAffine TStageObject::computeLocalPlacement(double frame) {
     if (m_parent) pos += m_parent->getHandlePos(m_parentHandle, (int)frame);
     pos = pos * Stage::inch + position;
 
-    m_localPlacement = TTranslation(pos) * makeRotation(ang) * shear *
-                       TScale(sx, sy) * TTranslation(-center);
+    return TTranslation(pos) * makeRotation(ang) * shear * TScale(sx, sy) *
+           TTranslation(-center);
   }
 
   return m_localPlacement;
@@ -1512,30 +1501,34 @@ TAffine TStageObject::getPlacement(double t) {
       findRoot(t)->invalidate();
   }
 
-  double tt = paramsTime(t);
-
-  TAffine place;
-  if (m_parent)
-    place = m_parent->getPlacement(t) * computeLocalPlacement(tt);
-  else
-    place = computeLocalPlacement(tt);
-  m_absPlacement = place;
-  time           = t;
-  return place;
+  // Only publish the local and absolute placements together. A spatial
+  // query at a different time must not replace the current frame's local
+  // transform while leaving its cache time unchanged.
+  const auto parent = getParentPlacement(t);
+  m_localPlacement  = computeLocalPlacement(t);
+  m_absPlacement    = m_parent ? parent * m_localPlacement : m_localPlacement;
+  time              = t;
+  return m_absPlacement;
 }
 
 //-----------------------------------------------------------------------------
+
+T3DPointD TStageObject::getPathPosition(double t) const {
+  if (!isPathEnabled() || !m_spline || !m_spline->getStroke()) return {};
+  return m_spline->sample(m_posPath->getValue(paramsTime(t)));
+}
+
+double TStageObject::getPathZ(double t) const {
+  return m_spline && m_spline->isSpatial() ? getPathPosition(t).z : 0.0;
+}
 
 double TStageObject::getZ(double t) {
   if (!is3DTransformEnabled() && hasSpatialOrientation()) {
     const auto c = getCenter(t) * Stage::inch;
     return otam::transform(getAMPlacement(t), {{c.x, c.y, 0}})[2];
   }
-  double tt = paramsTime(t);
-  if (m_parent)
-    return m_parent->getZ(t) + m_z->getValue(tt);
-  else
-    return m_z->getValue(tt);
+  const double localZ = m_z->getValue(paramsTime(t)) + getPathZ(t);
+  return m_parent ? m_parent->getZ(t) + localZ : localZ;
 }
 
 //-----------------------------------------------------------------------------
@@ -2355,7 +2348,7 @@ std::array<double, 16> TStageObject::getAMPlacement(double t,
     // Existing 2D ancestors keep their exact planar placement, with separate Z.
     const TAffine a = getLocalPlacement(frame);
     local           = {{a.a11, a.a12, 0, a.a13, a.a21, a.a22, 0, a.a23, 0, 0, 1,
-                        m_z->getValue(frame), 0, 0, 0, 1}};
+                        m_z->getValue(frame) + getPathZ(t), 0, 0, 0, 1}};
   } else {
     if ((m_status & STATUS_MASK) == IK)
       throw std::runtime_error(
@@ -2364,13 +2357,12 @@ std::array<double, 16> TStageObject::getAMPlacement(double t,
     double angle    = m_rot->getValue(frame);
     TPointD position(m_x->getValue(frame) * Stage::inch,
                      m_y->getValue(frame) * Stage::inch);
+    double depth = m_z->getValue(frame);
     if (isPathEnabled() && m_spline && m_spline->getStroke()) {
-      const double distance = m_spline->getStroke()->getLength() *
-                              m_posPath->getValue(frame) * 0.01;
-      position = m_spline->getStroke()->getPointAtLength(distance);
-      if (isAimEnabled() && m_spline->getStroke()->getLength() > 1e-5)
-        angle +=
-            rad2degree(atan(m_spline->getStroke()->getSpeedAtLength(distance)));
+      const auto point = m_spline->sample(m_posPath->getValue(frame),
+                                          isAimEnabled() ? &angle : nullptr);
+      position         = point.xy();
+      depth += point.z;
     }
     TPointD center =
         (m_center + getHandlePos(m_handle, int(frame))) * Stage::inch;
@@ -2381,7 +2373,7 @@ std::array<double, 16> TStageObject::getAMPlacement(double t,
     shear[1]   = m_shearx->getValue(frame);
     shear[4]   = m_sheary->getValue(frame);
     local      = otam::multiply(
-             otam::translation(position.x, position.y, m_z->getValue(frame)),
+             otam::translation(position.x, position.y, depth),
              otam::multiply(
                  otam::rotation(m_amRotationX->getValue(frame),
                                 m_amRotationY->getValue(frame), angle),

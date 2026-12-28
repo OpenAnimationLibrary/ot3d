@@ -1,6 +1,7 @@
 
 
 #include "toonz/tstageobjectspline.h"
+#include "ammodel.h"
 #include "tconst.h"
 #include "tstroke.h"
 #include "tstream.h"
@@ -9,6 +10,8 @@
 #include "tdoublekeyframe.h"
 
 #include <QDebug>
+#include <cmath>
+#include <memory>
 
 //=============================================================================
 
@@ -142,7 +145,8 @@ TStageObjectSpline *TStageObjectSpline::clone() const {
   TStageObjectSpline *clonedSpline = new TStageObjectSpline();
   clonedSpline->m_id               = m_id;
   clonedSpline->m_name             = m_name;
-  clonedSpline->m_stroke           = new TStroke(*m_stroke);
+  clonedSpline->setStroke(new TStroke(*m_stroke));
+  clonedSpline->setPlane(m_plane.rotationX, m_plane.rotationY, m_plane.zOffset);
   clonedSpline->m_interpolationStroke =
       m_interpolationStroke;          // Needed for T2D compatibility
   clonedSpline->m_color  = m_color;   // Needed for T2D compatibility
@@ -183,13 +187,118 @@ void TStageObjectSpline::setStroke(TStroke *stroke) {
 
 //-----------------------------------------------------------------------------
 
+void TStageObjectSpline::setPlane(double rotationX, double rotationY,
+                                  double zOffset) {
+  if (!std::isfinite(rotationX) || !std::isfinite(rotationY) ||
+      !std::isfinite(zOffset))
+    throw TException("Invalid motion path plane");
+  m_plane      = {rotationX, rotationY, zOffset};
+  const auto r = otam::rotation(rotationX, rotationY, 0);
+  m_axisX      = {r[0], r[4], r[8]};
+  m_axisY      = {r[1], r[5], r[9]};
+}
+
+T3DPointD TStageObjectSpline::mapPoint(const TPointD &source) const {
+  if (!m_plane.rotationX && !m_plane.rotationY)
+    return {source, m_plane.zOffset};
+  const TPointD origin = m_stroke->getControlPoint(0);
+  const auto delta     = source - origin;
+  return T3DPointD(origin, m_plane.zOffset) + m_axisX * delta.x +
+         m_axisY * delta.y;
+}
+
+T3DPointD TStageObjectSpline::sample(double percent, double *aimAngle) const {
+  const double length   = m_stroke->getLength();
+  const double distance = length * percent * 0.01;
+  if (aimAngle && length > 1e-5) {
+    const auto speed = m_stroke->getSpeedAtLength(distance);
+    if (!isSpatial()) {
+      *aimAngle += rad2degree(atan(speed));
+    } else {
+      // Autorotate remains a roll. Looking straight down a segment has
+      // no well-defined heading, so retain the keyed rotation there.
+      const auto direction = m_axisX * speed.x + m_axisY * speed.y;
+      if (norm2(direction.xy()) > 1e-20 * norm2(speed))
+        *aimAngle += rad2degree(atan(direction.xy()));
+    }
+  }
+  return mapPoint(m_stroke->getPointAtLength(distance));
+}
+
+bool TStageObjectSpline::setFromStroke(
+    const TStroke &source, const std::array<double, 16> &placement) {
+  if (source.getLength() <= 1e-5) return false;
+  const T3DPointD u(placement[0], placement[4], placement[8]);
+  const T3DPointD v(placement[1], placement[5], placement[9]);
+  auto normal = cross(u, v);
+  if (norm2(normal) <= 1e-24) return false;
+  // Keep reflected drawings reflected in the editable stroke. The two
+  // tilt angles describe the plane, and the remaining affine captures
+  // roll, scale and shear without flattening an edge-on drawing.
+  if (normal.z < 0) normal = -normal;
+  const double horizontal = std::hypot(normal.x, normal.z);
+  const double rx         = rad2degree(std::atan2(-normal.y, horizontal));
+  const double ry = horizontal ? rad2degree(std::atan2(normal.x, normal.z)) : 0;
+  const auto first = source.getControlPoint(0);
+  const auto pivot = otam::transform(placement, {{first.x, first.y, 0}});
+  setPlane(rx, ry, pivot[2]);
+  const TAffine inPlane(m_axisX * u, m_axisX * v, 0, m_axisY * u, m_axisY * v,
+                        0);
+  auto stroke = std::make_unique<TStroke>(source);
+  stroke->transform(TTranslation(pivot[0], pivot[1]) * inPlane *
+                    TTranslation(-first.x, -first.y));
+  setStroke(stroke.release());
+  return true;
+}
+
+namespace {
+using Attributes = std::map<std::string, std::string>;
+
+Attributes planeAttributes(const TStageObjectSpline::Plane &plane) {
+  auto number = [](double v) {
+    return QString::number(v, 'g', 17).toStdString();
+  };
+  return {{"tiltX", number(plane.rotationX)},
+          {"tiltY", number(plane.rotationY)},
+          {"pathZ", number(plane.zOffset)}};
+}
+
+TStageObjectSpline::Plane readPlane(TIStream &is) {
+  auto number = [&](const char *name) {
+    const auto value = is.getTagAttribute(name);
+    if (value.empty()) return 0.0;
+    bool ok      = false;
+    const auto v = QString::fromStdString(value).toDouble(&ok);
+    if (!ok || !std::isfinite(v)) throw TException("Invalid motion path plane");
+    return v;
+  };
+  return {number("tiltX"), number("tiltY"), number("pathZ")};
+}
+}  // namespace
+
+void TStageObjectSpline::saveMotionPath(TOStream &os) const {
+  if (isSpatial()) os.openCloseChild("pathPlane", planeAttributes(m_plane));
+  for (int i = 0; i < m_stroke->getControlPointCount(); ++i) {
+    const auto p = m_stroke->getControlPoint(i);
+    os << p.x << p.y << p.thick;
+  }
+}
+
 void TStageObjectSpline::loadData(TIStream &is) {
   std::vector<TThickPoint> points;
+  Plane plane;
   VersionNumber tnzVersion = is.getVersion();
   if (tnzVersion < VersionNumber(1, 16)) {
+    std::string tag;
+    if (is.matchTag(tag)) {
+      if (tag != "pathPlane" || !is.isBeginEndTag())
+        throw TException("Unexpected motion path header");
+      plane = readPlane(is);
+    }
     while (!is.eos()) {
       TThickPoint p;
       is >> p.x >> p.y >> p.thick;
+      if (!is) throw TException("Incomplete motion path point");
       points.push_back(p);
     }
   } else {
@@ -220,6 +329,7 @@ void TStageObjectSpline::loadData(TIStream &is) {
         is >> v;
         m_active = (bool)v;
       } else if (tagName == "stroke") {
+        plane = readPlane(is);
         int i, n = 0;
         is >> n;
         for (i = 0; i < n; i++) {
@@ -242,8 +352,12 @@ void TStageObjectSpline::loadData(TIStream &is) {
       is.matchEndTag();
     }
   }
+  if (points.empty() || (points.size() > 2 && points.size() % 2 == 0))
+    throw TException("Invalid motion path control points");
+  auto stroke = std::make_unique<TStroke>(points);
+  setPlane(plane.rotationX, plane.rotationY, plane.zOffset);
   delete m_stroke;
-  m_stroke = new TStroke(points);
+  m_stroke = stroke.release();
 }
 
 //-----------------------------------------------------------------------------
@@ -260,7 +374,11 @@ void TStageObjectSpline::saveData(TOStream &os) {
     os.child("steps") << (int)m_steps;
     os.child("width") << (int)m_width;
   }
-  os.openChild("stroke");
+  // Older readers can still use the original, untilted XY stroke.
+  if (isSpatial())
+    os.openChild("stroke", planeAttributes(m_plane));
+  else
+    os.openChild("stroke");
   int n = stroke->getControlPointCount();
   os << n;
   for (int i = 0; i < n; i++) {

@@ -36,6 +36,7 @@
 #include "toonz/tcolumnhandle.h"
 #include "toonz/tobjecthandle.h"
 #include "toonz/tstageobject.h"
+#include "toonz/stage.h"
 #include "toonz/txsheethandle.h"
 #include "toonz/tstageobjectspline.h"
 #include "toonz/tframehandle.h"
@@ -73,6 +74,28 @@
 #include "toonz/txshcolumn.h"
 
 TEnv::IntVar ArrowGlobalKeyFrame("EditToolGlobalKeyFrame", 0);
+
+namespace {
+enum DepthUnit { Fields, StageUnits, Centimeters };
+TEnv::IntVar AnimateDepthUnit("EditToolDepthUnit", Fields);
+
+// These measures are local to the Animate toolbar. The channel and expression
+// measures keep their existing field conversions, including the camera sign.
+const TMeasure *depthMeasure(int unit, bool camera) {
+  if (unit == Fields)
+    return TMeasureManager::instance()->get(camera ? "zdepth.cam" : "zdepth");
+  static TUnit stage(L"z");
+  static const TMeasure stageMeasure("depth.stage", &stage);
+  static TUnit cm(L"cm", new TSimpleUnitConverter(2.54 / Stage::inch));
+  static const TMeasure cmMeasure = [] {
+    TMeasure m("depth.cm", &stage);
+    m.add(&cm);
+    m.setCurrentUnit(&cm);
+    return m;
+  }();
+  return unit == Centimeters ? &cmMeasure : &stageMeasure;
+}
+}  // namespace
 
 //=============================================================================
 // ToolOptionToolBar
@@ -438,6 +461,24 @@ ArrowToolOptionsBox::ArrowToolOptionsBox(
   m_zField        = new PegbarChannelField(m_tool, TStageObject::T_Z, "field",
                                            frameHandle, objHandle, xshHandle, this);
   m_noScaleZField = new NoScaleField(m_tool, "field");
+  m_noScaleZField->setToolTip(
+      tr("No Scale Z sets the depth at which the object keeps its original "
+         "size."));
+  m_depthUnits = new QComboBox(this);
+  m_depthUnits->setAccessibleName(tr("Z depth units"));
+  m_depthUnits->addItems({tr("Fields"), tr("Stage units"), tr("cm")});
+  m_depthUnits->setToolTip(
+      tr("Choose units for Z and No Scale Z. Fields depend on camera width. "
+         "Stage units and centimeters show signed distances. "
+         "Changing units leaves keyframes unchanged."));
+  connect(m_depthUnits, QOverload<int>::of(&QComboBox::activated), this,
+          [this, toolHandle](int index) {
+            AnimateDepthUnit = index;
+            if (toolHandle)
+              toolHandle->notifyToolChanged();
+            else
+              updateDepthFields();
+          });
 
   m_zLabel             = new ClickableLabel(tr("Z:"), this);
   m_motionPathPosLabel = new ClickableLabel(tr("Position:"), this);
@@ -642,6 +683,7 @@ ArrowToolOptionsBox::ArrowToolOptionsBox(
 
   m_zField->setPrecision(4);
   m_noScaleZField->setPrecision(4);
+  updateDepthFields();
 
   m_hFlipButton = new QPushButton(this);
   m_vFlipButton = new QPushButton(this);
@@ -733,6 +775,8 @@ ArrowToolOptionsBox::ArrowToolOptionsBox(
         posLay->addWidget(new QLabel(tr("("), this), 0);
         posLay->addWidget(m_noScaleZField, 10);
         posLay->addWidget(new QLabel(tr(")"), this), 0);
+        posLay->addSpacing(LABEL_SPACING);
+        posLay->addWidget(m_depthUnits, 0);
 
         posLay->addSpacing(ITEM_SPACING);
 
@@ -997,6 +1041,14 @@ void ArrowToolOptionsBox::hideEvent(QShowEvent *) {
 
 void ArrowToolOptionsBox::setSplined(bool on) {
   m_splined = on;
+  m_zLabel->setText(on ? tr("Z Offset:") : tr("Z:"));
+  const QString hint =
+      (on ? tr("This offset adds to the motion path's depth. ") : QString()) +
+      tr("In the default view, positive Z moves an object toward the camera "
+         "or the camera away from the stage. An object's field value "
+         "decreases as Z increases.");
+  m_zLabel->setToolTip(hint);
+  m_zField->setToolTip(hint);
   // Activate on selecting spline
   m_motionPathPosLabel->setVisible(on);
   m_motionPathPosField->setVisible(on);
@@ -1007,6 +1059,19 @@ void ArrowToolOptionsBox::setSplined(bool on) {
   m_nsPosLabel->setVisible(!on);
   m_lockEWPosCheckbox->setVisible(!on);
   m_lockNSPosCheckbox->setVisible(!on);
+}
+
+//-----------------------------------------------------------------------------
+
+void ArrowToolOptionsBox::updateDepthFields() {
+  const int saved = AnimateDepthUnit;
+  const int unit = saved >= 0 && saved < m_depthUnits->count() ? saved : Fields;
+  m_depthUnits->setCurrentIndex(unit);
+  m_zField->updateStatus();
+  m_noScaleZField->updateStatus();
+  m_zField->setDisplayMeasure(
+      depthMeasure(unit, m_objHandle->getObjectId().isCamera()));
+  m_noScaleZField->setDisplayMeasure(depthMeasure(unit, false));
 }
 
 //-----------------------------------------------------------------------------
@@ -1073,8 +1138,7 @@ void ArrowToolOptionsBox::updateStatus() {
   m_motionPathPosField->updateStatus();
   m_ewPosField->updateStatus();
   m_nsPosField->updateStatus();
-  m_zField->updateStatus();
-  m_noScaleZField->updateStatus();
+  updateDepthFields();
   m_lockEWPosCheckbox->updateStatus();
   m_lockNSPosCheckbox->updateStatus();
   m_soField->updateStatus();

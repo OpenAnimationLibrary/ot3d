@@ -18,6 +18,7 @@
 
 // TnzTools includes
 #include "tools/cursors.h"
+#include "tools/motionpathprojection.h"
 #include "tools/viewer3drotation.h"
 #include "tools/cursormanager.h"
 #include "tools/toolhandle.h"
@@ -3393,6 +3394,45 @@ int SceneViewer::posToRow(const TPointD &p, double distance,
 
 //-----------------------------------------------------------------------------
 
+static void drawSpatialSpline(const MotionPathProjection &path,
+                              const TAffine &viewMatrix) {
+  glPushMatrix();
+  tglMultMatrix(viewMatrix);
+  glColor3d(1, 0, 1);
+  glLineStipple(1, 0xCCCC);
+  glEnable(GL_LINE_STIPPLE);
+  glBegin(GL_LINE_STRIP);
+  for (const auto &p : path.samples) {
+    if (p) {
+      glVertex3d(p->x, p->y, p->z);
+    } else {
+      // Break the strip at the near plane instead of joining visible ends.
+      glEnd();
+      glBegin(GL_LINE_STRIP);
+    }
+  }
+  glEnd();
+  glDisable(GL_LINE_STIPPLE);
+  for (int i = 0; i < int(path.labels.size()); ++i) {
+    const auto &p = path.labels[i];
+    if (!p) continue;
+    glPushMatrix();
+    glTranslated(p->x, p->y, p->z);
+    tglDrawText(TPointD(), QString::number(i).toStdString().c_str());
+    glPopMatrix();
+  }
+  if (path.center) {
+    // Face the marker toward the screen even in exact side and top views.
+    glTranslated(path.center->x, path.center->y, path.center->z);
+    GLdouble modelview[16];
+    glGetDoublev(GL_MODELVIEW_MATRIX, modelview);
+    glLoadIdentity();
+    glTranslated(modelview[12], modelview[13], modelview[14]);
+    tglDrawDisk(TPointD(), 5);
+  }
+  glPopMatrix();
+}
+
 void drawSpline(const TAffine &viewMatrix, const TRect &clipRect, bool camera3d,
                 double pixelsize) {
   TXsheet *xsh = TApp::instance()->getCurrentXsheet()->getXsheet();
@@ -3406,6 +3446,16 @@ void drawSpline(const TAffine &viewMatrix, const TRect &clipRect, bool camera3d,
   if (!stroke) return;
 
   int frame = TApp::instance()->getCurrentFrame()->getFrame();
+
+  // Spline editing stays in the original drawing plane so that the control
+  // points, stroke tools and orange guide retain the same coordinate system.
+  if (pegbar->getSpline()->isSpatial() &&
+      !TApp::instance()->getCurrentObject()->isSpline()) {
+    drawSpatialSpline(
+        projectMotionPath(xsh, pegbar, frame, camera3d, pixelsize, true),
+        viewMatrix);
+    return;
+  }
 
   TAffine aff;
   double objZ = 0, objNoScaleZ = 0;

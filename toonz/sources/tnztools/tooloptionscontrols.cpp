@@ -751,6 +751,21 @@ void MeasuredValueField::setMeasure(std::string name) {
 
 //-----------------------------------------------------------------------------
 
+void MeasuredValueField::setDisplayMeasure(const TMeasure *measure) {
+  if (m_value->getMeasure() != measure) {
+    const double value = getValue();
+    m_value->setMeasure(measure);
+    m_value->setValue(TMeasuredValue::MainUnit, value);
+  } else if (hasFocus()) {
+    return;
+  }
+  // A camera resize can change the field readout at the same stored depth.
+  setText(QString::fromStdWString(m_value->toWideString(m_precision)));
+  m_modified = false;
+}
+
+//-----------------------------------------------------------------------------
+
 void MeasuredValueField::commit() {
   // commit is called when the field comes out of focus.
   // mouse drag will call this - return if coming from mouse drag.
@@ -1063,9 +1078,6 @@ void PegbarChannelField::updateStatus() {
   TXsheet *xsh         = m_tool->getXsheet();
   int frame            = m_tool->getFrame();
   TStageObjectId objId = m_tool->getObjectId();
-  if (m_actionId == TStageObject::T_Z)
-    setMeasure(objId.isCamera() ? "zdepth.cam" : "zdepth");
-
   double v = xsh->getStageObject(objId)->getParam(m_actionId, frame);
 
   if (getValue() == v) return;

@@ -351,6 +351,7 @@ public:
   ~MeasuredValueField();
 
   void setMeasure(std::string name);
+  void setDisplayMeasure(const TMeasure *measure);
 
   void enableGlobalKeyframe(bool isGlobalKeyframe) {
     m_isGlobalKeyframe = isGlobalKeyframe;

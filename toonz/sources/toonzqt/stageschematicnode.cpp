@@ -14,6 +14,7 @@
 // TnzLib includes
 #include "toonz/tstageobjectid.h"
 #include "toonz/tstageobject.h"
+#include "toonz/stage.h"
 #include "toonz/tstageobjectspline.h"
 #include "toonz/txsheet.h"
 #include "toonz/txshcell.h"
@@ -51,6 +52,9 @@
 #include <QTextCursor>
 #include <QSet>
 #include <QDialog>
+#include <QLabel>
+#include <QInputDialog>
+#include <QHBoxLayout>
 #include <QFormLayout>
 #include <QComboBox>
 #include <QDoubleSpinBox>
@@ -62,6 +66,176 @@
 #include "toonzqt/stageschematicnode.h"
 
 namespace {
+class MotionPathUndo final : public TUndo {
+  using Plane = TStageObjectSpline::Plane;
+  TStageObjectSplineP m_path;
+  Plane m_before, m_after;
+  TXsheetHandle *m_sheet;
+  TSceneHandle *m_scene;
+  bool m_create;
+
+  void apply(bool forward) const {
+    auto *tree = m_sheet->getXsheet()->getStageObjectTree();
+    if (m_create && !forward) {
+      tree->removeSpline(m_path.getPointer());
+    } else {
+      const Plane &p = forward ? m_after : m_before;
+      m_path->setPlane(p.rotationX, p.rotationY, p.zOffset);
+      if (m_create) tree->insertSpline(m_path.getPointer());
+      tree->invalidateSpline(m_path.getPointer());
+    }
+    m_scene->setDirtyFlag(true);
+    m_sheet->notifyXsheetChanged();
+  }
+
+public:
+  MotionPathUndo(StageSchematicScene *scene, TStageObjectSpline *path,
+                 Plane after, bool create)
+      : m_path(path)
+      , m_before(path->getPlane())
+      , m_after(after)
+      , m_sheet(scene->getXsheetHandle())
+      , m_scene(scene->getSceneHandle())
+      , m_create(create) {}
+  void undo() const override { apply(false); }
+  void redo() const override { apply(true); }
+  int getSize() const override { return sizeof(*this); }
+  int getHistoryType() override { return HistoryType::Schematic; }
+  QString getHistoryString() override {
+    return m_create ? QObject::tr("Create Motion Path from Vector")
+                    : QObject::tr("Change Motion Path Plane");
+  }
+};
+
+void editMotionPathPlane(StageSchematicScene *scene, TStageObjectSpline *path,
+                         bool create = false) {
+  const auto initial = path->getPlane();
+  QDialog dialog(scene->views().first());
+  dialog.setWindowTitle(create ? QObject::tr("Create Motion Path from Vector")
+                               : QObject::tr("3D Motion Path"));
+  QFormLayout layout(&dialog);
+  if (create)
+    layout.addRow(new QLabel(
+        QObject::tr("Copy this frame's stroke to a new path.\n"
+                    "Connect the path to a follower in the Stage Schematic.")));
+  QDoubleSpinBox rx, ry, depth;
+  for (auto *angle : {&rx, &ry}) {
+    angle->setRange(-180, 180);
+    angle->setDecimals(3);
+    angle->setSuffix(QObject::tr(" degrees"));
+  }
+  rx.setValue(initial.rotationX);
+  ry.setValue(initial.rotationY);
+  const double unitsPerCm = Stage::inch / 2.54;
+  depth.setRange(-1000000, 1000000);
+  depth.setDecimals(4);
+  depth.setValue(initial.zOffset / unitsPerCm);
+  depth.setSuffix(QObject::tr(" cm"));
+  const double x0 = rx.value(), y0 = ry.value(), z0 = depth.value();
+
+  auto *planes = new QHBoxLayout;
+  auto preset  = [&](const QString &name, double x, double y) {
+    auto *button = new QPushButton(name);
+    button->setAutoDefault(false);
+    planes->addWidget(button);
+    QObject::connect(button, &QPushButton::clicked, &dialog, [&, x, y] {
+      rx.setValue(x);
+      ry.setValue(y);
+    });
+  };
+  preset(QObject::tr("Front (XY)"), 0, 0);
+  preset(QObject::tr("Floor (XZ)"), 90, 0);
+  preset(QObject::tr("Side (YZ)"), 0, -90);
+  layout.addRow(QObject::tr("Plane"), planes);
+  layout.addRow(QObject::tr("Rotate X"), &rx);
+  layout.addRow(QObject::tr("Rotate Y"), &ry);
+  layout.addRow(QObject::tr("Start Z"), &depth);
+  QLabel endZ;
+  layout.addRow(QObject::tr("End Z"), &endZ);
+  const auto *stroke  = path->getStroke();
+  const TPointD delta = stroke->getPoint(1.0) - stroke->getPoint(0.0);
+  auto updateEnd      = [&] {
+    const auto tilt = otam::rotation(rx.value(), ry.value(), 0);
+    const double end =
+        depth.value() + (tilt[8] * delta.x + tilt[9] * delta.y) / unitsPerCm;
+    endZ.setText(QObject::tr("%1 cm").arg(end, 0, 'f', 4));
+  };
+  for (auto *field : {&rx, &ry, &depth})
+    QObject::connect(field,
+                     QOverload<double>::of(&QDoubleSpinBox::valueChanged),
+                     &dialog, updateEnd);
+  updateEnd();
+  layout.addRow(new QLabel(QObject::tr(
+      "Tilt around the first point. Positive Z is toward the default camera.\n"
+      "Each follower adds its own Z offset.")));
+  QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+  layout.addRow(&buttons);
+  QObject::connect(&buttons, &QDialogButtonBox::accepted, &dialog,
+                   &QDialog::accept);
+  QObject::connect(&buttons, &QDialogButtonBox::rejected, &dialog,
+                   &QDialog::reject);
+  if (dialog.exec() != QDialog::Accepted) return;
+
+  // Leave untouched components at full precision, including imported angles.
+  auto after = initial;
+  if (rx.value() != x0) after.rotationX = rx.value();
+  if (ry.value() != y0) after.rotationY = ry.value();
+  if (depth.value() != z0) after.zOffset = depth.value() * unitsPerCm;
+  if (create)
+    scene->getXsheet()->getStageObjectTree()->assignUniqueSplineId(path);
+  else if (rx.value() == x0 && ry.value() == y0 && depth.value() == z0)
+    return;
+  auto *undo = new MotionPathUndo(scene, path, after, create);
+  undo->redo();
+  TUndoManager::manager()->add(undo);
+}
+
+void createMotionPath(StageSchematicScene *scene, TStageObject *object,
+                      const TXshCell &cell, int frame) {
+  auto *parent              = scene->views().first();
+  const auto title          = QObject::tr("Create Motion Path from Vector");
+  const TVectorImageP image = cell.getImage(false);
+  if (!image || !image->getStrokeCount()) {
+    QMessageBox::information(parent, title,
+                             QObject::tr("Draw a stroke first."));
+    return;
+  }
+  int index = 1;
+  if (image->getStrokeCount() > 1) {
+    bool ok = false;
+    index = QInputDialog::getInt(parent, title, QObject::tr("Stroke number"), 1,
+                                 1, image->getStrokeCount(), 1, &ok);
+    if (!ok) return;
+  }
+  TStageObjectSplineP path = new TStageObjectSpline();
+  try {
+    // A new follower normally lives under the Table. Remove its transform
+    // here so attaching the path doesn't apply the Table twice.
+    auto *table = scene->getXsheet()->getStageObject(TStageObjectId::TableId);
+    const double scale = 1.0 - object->getGlobalNoScaleZ() / 1000.0;
+    const auto placement =
+        otam::multiply(otam::inverse(table->getAMPlacement(frame)),
+                       otam::multiply(object->getAMPlacement(frame),
+                                      otam::scaling(scale, scale, 1)));
+    QMutexLocker lock(image->getMutex());
+    if (index > static_cast<int>(image->getStrokeCount()) ||
+        !path->setFromStroke(*image->getStroke(index - 1), placement)) {
+      lock.unlock();
+      QMessageBox::information(
+          parent, title,
+          QObject::tr(
+              "Choose a nonzero stroke on a plane with nonzero scale."));
+      return;
+    }
+  } catch (const std::runtime_error &) {
+    QMessageBox::warning(
+        parent, title,
+        QObject::tr("Cannot capture this frame's 3D placement."));
+    return;
+  }
+  editMotionPathPlane(scene, path.getPointer(), true);
+}
+
 // Constraint edits retain the same snapshots as OT-Dev's Aim At workflow.
 class ConstraintEditUndo final : public TUndo {
   TStageObjectP m_object;
@@ -453,6 +627,14 @@ void ColumnPainter::contextMenuEvent(QGraphicsSceneContextMenuEvent *cme) {
     int fr        = frameHandle->getFrame();
     TXsheet *xsh  = stageScene->getXsheet();
     TXshCell cell = xsh->getCell(fr, col);
+    if (cell.getSimpleLevel() &&
+        cell.getSimpleLevel()->getType() == PLI_XSHLEVEL) {
+      auto *source = m_parent->getStageObject();
+      connect(menu.addAction(tr("Create Motion Path from Vector...")),
+              &QAction::triggered, stageScene, [stageScene, source, cell, fr] {
+                createMotionPath(stageScene, source, cell, fr);
+              });
+    }
     if (dynamic_cast<TXshChildLevel *>(cell.m_level.getPointer())) {
       menu.addAction(openSubxsh);
       menu.addAction(explodeChild);
@@ -926,22 +1108,22 @@ void SplinePainter::contextMenuEvent(QGraphicsSceneContextMenuEvent *cme) {
   connect(removeSpline, &QAction::triggered, stageScene,
           &StageSchematicScene::onRemoveSplinePublic);
 
-  QAction *saveSpline = new QAction(tr("&Save Motion Path..."), &menu);
-
-  connect(saveSpline, &QAction::triggered, stageScene,
-          &StageSchematicScene::onSaveSplinePublic);
-
-  QAction *loadSpline = new QAction(tr("&Load Motion Path..."), &menu);
-
-  connect(loadSpline, &QAction::triggered, stageScene,
-          &StageSchematicScene::onLoadSplinePublic);
+  TStageObjectSplineP path = m_parent->getSpline();
+  connect(menu.addAction(tr("3D Motion Path...")), &QAction::triggered,
+          stageScene, [stageScene, path] {
+            editMotionPathPlane(stageScene, path.getPointer());
+          });
+  connect(menu.addAction(tr("&Save Motion Path...")), &QAction::triggered,
+          stageScene,
+          [stageScene, path] { stageScene->saveSpline(path.getPointer()); });
+  connect(menu.addAction(tr("&Load Motion Path...")), &QAction::triggered,
+          stageScene,
+          [stageScene, path] { stageScene->loadSpline(path.getPointer()); });
 
   QAction *copy  = CommandManager::instance()->getAction("MI_Copy");
   QAction *cut   = CommandManager::instance()->getAction("MI_Cut");
   QAction *paste = CommandManager::instance()->getAction("MI_Paste");
 
-  menu.addAction(saveSpline);
-  menu.addAction(loadSpline);
   menu.addSeparator();
   menu.addAction(removeSpline);
   menu.addAction(copy);

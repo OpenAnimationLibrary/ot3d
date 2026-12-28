@@ -368,6 +368,8 @@ TStageObjectId TColumnDataElement::restoreColumn(TXsheet *xsh, int index,
     TStageObjectSpline *dstSpl = xsh->getStageObjectTree()->createSpline();
     dstSpl->addRef();
     dstSpl->setStroke(new TStroke(*srcSpl->getStroke()));
+    const auto plane = srcSpl->getPlane();
+    dstSpl->setPlane(plane.rotationX, plane.rotationY, plane.zOffset);
     obj->setSpline(dstSpl);
   }
 

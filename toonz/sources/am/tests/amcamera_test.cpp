@@ -4,6 +4,7 @@
 #include "amfixture.h"
 #include "amorientation.h"
 #include "tools/viewer3drotation.h"
+#include "tools/motionpathprojection.h"
 #include "toonz/txshsimplelevel.h"
 #include "toonz/levelproperties.h"
 #include "toonz/txshleveltypes.h"
@@ -14,7 +15,9 @@
 #include "toonz/txsheet.h"
 #include "toonz/txshcell.h"
 #include "toonz/tstageobject.h"
+#include "toonz/tstageobjectspline.h"
 #include "toonz/tstageobjecttree.h"
+#include "tstroke.h"
 #include "toonz/stage.h"
 #include "toonz/scenefx.h"
 #include "toonz/fxdag.h"
@@ -29,13 +32,14 @@
 #include <cmath>
 #include <iostream>
 #include <memory>
+#include <vector>
 
 namespace {
 void check(bool ok, const char *message) {
   if (!ok) throw std::runtime_error(message);
 }
 void nearlyEqual(double a, double b) {
-  if (std::abs(a - b) > 1e-7) {
+  if (!std::isfinite(a) || !std::isfinite(b) || std::abs(a - b) > 1e-7) {
     std::cerr << "coordinates: " << a << " vs " << b << '\n';
     throw std::runtime_error("camera coordinate mismatch");
   }
@@ -108,6 +112,127 @@ void viewerRoll() {
   nearlyEqual(rolled.y, 1);
   nearlyEqual(viewer3DRoll(1081), 1);
   nearlyEqual(viewer3DRoll(-1081), -1);
+}
+void motionPaths(const QString &directory) {
+  ToonzScene scene;
+  scene.setScenePath(TFilePath(directory + "/paths.tnz"));
+  auto *sheet  = scene.getXsheet();
+  auto *tree   = sheet->getStageObjectTree();
+  auto *peg    = sheet->getStageObject(TStageObjectId::PegbarId(0));
+  auto *model  = sheet->getStageObject(TStageObjectId::ColumnId(0));
+  auto *camera = sheet->getStageObject(tree->getCurrentCameraId());
+  auto *path   = tree->createSpline();
+  path->setStroke(
+      new TStroke(std::vector<TThickPoint>{{7, -3}, {22, 17}, {37, 37}}));
+  peg->setSpline(path);
+  set(peg, TStageObject::T_Z, 12);
+  set(peg, TStageObject::T_Path, 50);
+  check(!path->isSpatial(), "new motion path changed default plane");
+  matrixEqual(peg->getAMPlacement(0), otam::translation(22, 17, 12));
+
+  // Rotate about the first point. The original Y displacement becomes Z,
+  // leaving a horizontal tangent for autorotation on both placement paths.
+  path->setPlane(90, 0, -5);
+  tree->invalidateSpline(path);
+  nearlyEqual(peg->getPlacement(0).a23, -3);
+  model->enableAMTransform(true);
+  model->setSpline(path);
+  set(model, TStageObject::T_Z, 12);
+  set(model, TStageObject::T_Path, 50);
+  for (auto *object : {peg, model}) {
+    object->enableAim(true);
+    set(object, TStageObject::T_Path, 100, 10);
+    nearlyEqual(object->getPlacement(0).a23, -3);
+    nearlyEqual(object->getPathZ(0), 15);
+    nearlyEqual(object->getZ(0), 27);
+    matrixEqual(object->getAMPlacement(0), otam::translation(22, -3, 27));
+    matrixEqual(object->getAMPlacement(10), otam::translation(37, -3, 47));
+    // Off-frame sampling must leave the current guide and placement in sync.
+    nearlyEqual(object->getLocalPlacement(0).a13, 22);
+    nearlyEqual(object->getPlacement(0).a13, 22);
+    nearlyEqual(object->getParam(TStageObject::T_Z)->getValue(10), 12);
+    const auto orbit = projectMotionPath(sheet, object, 0, true, 1, true);
+    check(orbit.center && !orbit.samples.empty() && orbit.samples.back(),
+          "missing orbit guide");
+    nearlyEqual(orbit.center->z, 27);
+    nearlyEqual(orbit.samples.back()->z, 47);
+    const auto projected = projectMotionPath(sheet, object, 0, false, 1, false);
+    check(projected.center.has_value(), "missing projected guide");
+    nearlyEqual(projected.center->x, 22 * 1000.0 / 973);
+  }
+  TStageObjectSplineP copy = path->clone();
+  nearlyEqual(copy->mapPoint(TPointD(7, -3)).z, -5);
+  nearlyEqual(copy->mapPoint(TPointD(37, 37)).z, 35);
+
+  const TFilePath file(directory + "/test.mpath");
+  for (bool spatial : {true, false}) {
+    if (!spatial) copy->setPlane(0, 0, 0);
+    {
+      TOStream output(file);
+      copy->saveMotionPath(output);
+    }
+    copy->setPlane(45, 45, 123);
+    TIStream input(file);
+    copy->loadData(input);
+    check(copy->isSpatial() == spatial, "wrong .mpath plane");
+    nearlyEqual(copy->sample(50).z, spatial ? 15 : 0);
+  }
+
+  // Capturing a placed vector curve preserves every control point in 3D.
+  const TStroke source(std::vector<TThickPoint>{{3, 7}, {-5, 11}, {15, 13}});
+  auto stretch = otam::scaling(2, .75, 1);
+  stretch[1]   = .25;
+  const auto placement =
+      otam::multiply(otam::translation(8, -10, 21),
+                     otam::multiply(otam::rotation(30, -40, 15), stretch));
+  check(copy->setFromStroke(source, placement), "capture placed curve");
+  check(copy->getStroke()->getControlPointCount() ==
+            source.getControlPointCount(),
+        "capture changed curve topology");
+  for (int i = 0; i < source.getControlPointCount(); ++i) {
+    const auto p        = source.getControlPoint(i);
+    const auto expected = otam::transform(placement, {{p.x, p.y, 0}});
+    const auto actual   = copy->mapPoint(copy->getStroke()->getControlPoint(i));
+    nearlyEqual(actual.x, expected[0]);
+    nearlyEqual(actual.y, expected[1]);
+    nearlyEqual(actual.z, expected[2]);
+  }
+
+  // A camera follows the same path at a different percentage. Count the
+  // parent and the camera's local path each once, then add the optical offset.
+  camera->setParent(peg->getId());
+  camera->setSpline(path);
+  set(camera, TStageObject::T_Path, 0);
+  nearlyEqual(camera->getZ(0), 22);
+  nearlyEqual(amModelCamera(sheet, 0).pose[11], 1022);
+  const TFilePath saved(directory + "/paths.xml");
+  {
+    TOStream out(saved);
+    out << sheet;
+  }
+  TPersist *data = nullptr;
+  {
+    TIStream in(saved);
+    in.setVersion(VersionNumber(71, 1));
+    in >> data;
+  }
+  std::unique_ptr<TPersist> owner(data);
+  auto *restored = dynamic_cast<TXsheet *>(data);
+  check(restored, "motion path scene reopen");
+  auto *reopened = restored->getStageObject(camera->getId());
+  check(reopened->getSpline() && reopened->getSpline()->isSpatial() &&
+            reopened->getSpline() ==
+                restored->getStageObject(peg->getId())->getSpline(),
+        "shared path or plane lost on reopen");
+  matrixEqual(reopened->getAMPlacement(10), camera->getAMPlacement(10));
+
+  // A horizontal line rotated edge-on has no projected tangent.
+  auto *edge = tree->createSpline();
+  edge->setPlane(0, 90, 0);
+  model->setSpline(edge);
+  for (double v : model->getAMPlacement(0))
+    check(std::isfinite(v), "edge-on path produced invalid orientation");
+  nearlyEqual(model->getPathZ(0), -edge->getStroke()->getLength() / 2);
 }
 void checkCameraAim(TXsheet *sheet, const otam::Vec3 &target, int frame = 0) {
   const auto camera = amModelCamera(sheet, frame);
@@ -406,6 +531,7 @@ int main(int argc, char **argv) {
     QTemporaryDir temp;
     check(temp.isValid(), "temporary directory");
     viewerRoll();
+    motionPaths(temp.path());
     cameraAndTableAim(temp.path());
     orientationConstraints(temp.path());
     const auto path = temp.filePath("model.mdl");

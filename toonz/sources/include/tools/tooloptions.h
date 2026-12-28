@@ -212,6 +212,7 @@ class ArrowToolOptionsBox final : public ToolOptionsBox {
   PegbarChannelField *m_nsPosField;
   PegbarChannelField *m_zField;
   NoScaleField *m_noScaleZField;
+  QComboBox *m_depthUnits;
   ClickableLabel *m_motionPathPosLabel;
   ClickableLabel *m_ewPosLabel;
   ClickableLabel *m_nsPosLabel;
@@ -272,6 +273,7 @@ class ArrowToolOptionsBox final : public ToolOptionsBox {
 
   // enables adjusting value by dragging on the label
   void connectLabelAndField(ClickableLabel *label, MeasuredValueField *field);
+  void updateDepthFields();
 
 public:
   ArrowToolOptionsBox(QWidget *parent, TTool *tool, TPropertyGroup *pg,

@@ -980,7 +980,7 @@ void StageSchematicScene::onRemoveSpline() { m_selection->deleteSelection(); }
 
 //------------------------------------------------------------------
 
-void StageSchematicScene::onSaveSpline() {
+void StageSchematicScene::saveSpline(TStageObjectSpline *spline) {
   TFilePath projectFolder =
       m_sceneHandle->getScene()->getProject()->getProjectFolder();
   QString fileNameStr = QFileDialog::getSaveFileName(
@@ -991,23 +991,8 @@ void StageSchematicScene::onSaveSpline() {
   TFilePath fp(fileNameStr.toStdWString());
   if (fp.getType() == "") fp = fp.withType("mpath");
   try {
-    assert(m_objHandle->isSpline());
-    TStageObjectId id        = m_objHandle->getObjectId();
-    TXsheet *xsh             = m_xshHandle->getXsheet();
-    TStageObject *currentObj = xsh->getStageObjectTree()->getStageObject(id);
-
-    if (currentObj == 0) throw "no currentObj";
-    TStageObjectSpline *spline = currentObj->getSpline();
-    if (spline == 0) throw "no spline";
     TOStream os(fp);
-
-    // Only points are saved
-    const TStroke *stroke = spline->getStroke();
-    int n                 = stroke ? stroke->getControlPointCount() : 0;
-    for (int i = 0; i < n; i++) {
-      TThickPoint p = stroke->getControlPoint(i);
-      os << p.x << p.y << p.thick;
-    }
+    spline->saveMotionPath(os);
   } catch (...) {
     DVGui::warning(QObject::tr("It is not possible to save the motion path."));
   }
@@ -1015,7 +1000,7 @@ void StageSchematicScene::onSaveSpline() {
 
 //------------------------------------------------------------------
 
-void StageSchematicScene::onLoadSpline() {
+void StageSchematicScene::loadSpline(TStageObjectSpline *spline) {
   TFilePath projectFolder =
       m_sceneHandle->getScene()->getProject()->getProjectFolder();
   QString fileNameStr = QFileDialog::getOpenFileName(
@@ -1032,21 +1017,17 @@ void StageSchematicScene::onLoadSpline() {
       DVGui::info(msg);
       return;
     }
-    assert(m_objHandle->isSpline());
-    // ObjectID of the parent node to which the spline is connected
-    TStageObjectId id = m_objHandle->getObjectId();
-    TXsheet *xsh      = m_xshHandle->getXsheet();
-
-    TStageObjectSpline *spline =
-        xsh->getStageObjectTree()->getStageObject(id, false)->getSpline();
-    if (!spline) return;
-
     TIStream is(fp);
     if (is) {
       spline->loadData(is);
-      m_objHandle->setSplineObject(spline);
-      m_objHandle->commitSplineChanges();
+      auto *tree = m_xshHandle->getXsheet()->getStageObjectTree();
+      tree->invalidateSpline(spline);
+      auto *current = tree->getStageObject(m_objHandle->getObjectId(), false);
+      if (m_objHandle->isSpline() && current && current->getSpline() == spline)
+        m_objHandle->setSplineObject(spline);
       IconGenerator::instance()->invalidate(spline);
+      m_sceneHandle->setDirtyFlag(true);
+      m_xshHandle->notifyXsheetChanged();
     }
   } catch (...) {
     DVGui::warning(QObject::tr("It is not possible to load the motion path."));

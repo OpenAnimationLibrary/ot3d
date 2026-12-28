@@ -413,6 +413,9 @@ Returns the object's depth at specified frame.
 \sa Methods getGlobalNoScaleZ() and getNoScaleZ().
 */
   double getZ(double frame);
+  // Path contribution in parent space, independent of keyed Z and SO.
+  T3DPointD getPathPosition(double t) const;
+  double getPathZ(double t) const;
 
   //!	Returns the object's stacking order at specified frame.
   double getSO(double frame);
