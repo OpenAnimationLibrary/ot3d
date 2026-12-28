@@ -78,9 +78,10 @@ if(BUILD_AM_TESTS)
 endif()
 
 if(BUILD_AM_LEVEL_TESTS AND NOT AM_STANDALONE)
-    add_executable(amlevel_test tests/amlevel_test.cpp)
+    add_executable(amlevel_test tests/amlevel_test.cpp tests/ampaintdialog_test.cpp
+        ../toonz/ampaintcanvas.cpp ../toonz/ampaintdialog.cpp)
     target_link_libraries(amlevel_test PRIVATE
-        toonzlib toonzqt Qt5::Core Qt5::Gui Qt5::Widgets
+        toonzlib toonzqt otam Qt5::Core Qt5::Gui Qt5::Widgets
     )
     add_test(NAME amlevel COMMAND amlevel_test)
     ot_configure_native_test_runtime(amlevel)

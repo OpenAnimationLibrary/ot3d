@@ -8,6 +8,10 @@
 #include <functional>
 #include <optional>
 
+namespace otam {
+struct PaintTexture;
+}
+
 namespace otglb {
 
 // A fixed image plane keeps projection independent of preview zoom, output
@@ -220,6 +224,9 @@ struct RenderScene {
   // wireframe and color filter. Groups contain layers instead of triangles.
   std::vector<RenderLayer> layers;
   std::optional<ToonLineStyle> toonLine;
+  // Native patch paint is sampled as part of the material. The interactive
+  // Viewer can also display it on an unshaded 3D group using triangle UVs.
+  std::shared_ptr<const otam::PaintTexture> paint;
   bool empty() const { return triangles.empty() && layers.empty(); }
 };
 struct RenderTile {

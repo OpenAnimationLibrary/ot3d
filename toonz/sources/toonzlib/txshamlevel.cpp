@@ -9,6 +9,7 @@
 #include <QCryptographicHash>
 #include <QDebug>
 #include <QFile>
+#include <zlib.h>
 #include <stdexcept>
 #include <algorithm>
 #include <cmath>
@@ -49,10 +50,78 @@ bool validPointValue(const TXshAMLevel::PointValue &value) {
          std::all_of(value.bias.begin(), value.bias.end(), finite);
 }
 
-std::shared_ptr<const AMPaintSurface> blankSurface(const otam::Model &model,
-                                                   int resolution) {
+// Scene version 1 uses the original atlas and tightly packed premultiplied
+// RGBA bytes, independent of the native byte order of Qt's ARGB32 format.
+constexpr int PaintChunk = 48 * 1024;
+
+QByteArray packPaint(const QImage &pixels) {
+  const auto rgba =
+      pixels.convertToFormat(QImage::Format_RGBA8888_Premultiplied);
+  if (rgba.isNull())
+    throw std::runtime_error("Could not convert paint pixels.");
+  const uLong bytes = uLong(rgba.width() * rgba.height() * 4);
+  uLongf size       = compressBound(bytes);
+  QByteArray packed(int(size), Qt::Uninitialized);
+  if (compress2(reinterpret_cast<Bytef *>(packed.data()), &size,
+                rgba.constBits(), bytes, Z_BEST_SPEED) != Z_OK)
+    throw std::runtime_error("Could not compress paint pixels.");
+  packed.resize(int(size));
+  packed.squeeze();
+  return packed;
+}
+
+QImage unpackPaint(const QByteArray &packed, int resolution) {
+  QImage rgba(resolution, resolution, QImage::Format_RGBA8888_Premultiplied);
+  if (rgba.isNull())
+    throw std::runtime_error("Could not allocate paint pixels.");
+  // Never trust an image size from the stream or let a decoder grow the buffer.
+  z_stream stream{};
+  stream.next_in =
+      reinterpret_cast<Bytef *>(const_cast<char *>(packed.constData()));
+  stream.avail_in  = uInt(packed.size());
+  stream.next_out  = rgba.bits();
+  stream.avail_out = uInt(resolution * resolution * 4);
+  if (inflateInit(&stream) != Z_OK)
+    throw std::runtime_error("Could not open paint data.");
+  const int result = inflate(&stream, Z_FINISH);
+  inflateEnd(&stream);
+  if (result != Z_STREAM_END || stream.avail_in || stream.avail_out)
+    throw std::runtime_error("Invalid A:M paint data.");
+  return rgba.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+}
+
+QByteArray paintDigest(const QImage &pixels) {
+  if (pixels.isNull()) throw std::runtime_error("Missing paint pixels.");
+  bool blank = true;
+  for (int y = 0; y < pixels.height(); ++y) {
+    const auto *row = reinterpret_cast<const QRgb *>(pixels.constScanLine(y));
+    for (int x = 0; x < pixels.width(); ++x) {
+      const QRgb p = row[x];
+      if (!p) continue;
+      if (std::max({qRed(p), qGreen(p), qBlue(p)}) > qAlpha(p))
+        throw std::runtime_error("Invalid premultiplied A:M paint color.");
+      blank = false;
+    }
+  }
+  if (blank) return {};
+  QCryptographicHash hash(QCryptographicHash::Sha256);
+  for (int y = 0; y < pixels.height(); ++y)
+    hash.addData(reinterpret_cast<const char *>(pixels.constScanLine(y)),
+                 pixels.width() * 4);
+  return hash.result();
+}
+
+std::shared_ptr<const AMPaintSurface> makeSurface(
+    const otam::Model &model, int resolution, const QByteArray &packed = {}) {
   auto surface    = std::make_shared<AMPaintSurface>();
   surface->layout = otam::makePaintLayout(model, resolution);
+  if (!packed.isEmpty()) {
+    surface->pixels = unpackPaint(packed, resolution);
+    surface->digest = paintDigest(surface->pixels);
+    if (surface->digest.isEmpty())
+      throw std::runtime_error("Unexpected empty A:M paint data.");
+    return surface;
+  }
   surface->pixels =
       QImage(resolution, resolution, QImage::Format_ARGB32_Premultiplied);
   if (surface->pixels.isNull())
@@ -132,9 +201,7 @@ void TXshAMLevel::loadData(TIStream &is) {
         m_groupStyles.emplace(key, SurfaceStyle{id, source, hasSourceAlpha});
         is.closeChild();
       }
-    } else if (tag == "blankPaintSurface") {
-      // Version 1 fixes the packing algorithm and the initial transparent fill.
-      // No texture files are read or allocated while opening a scene.
+    } else if (tag == "blankPaintSurface" || tag == "paintSurface") {
       if (m_paintResolution)
         throw TException("A:M level: duplicate paint surface");
       int version = 0;
@@ -145,6 +212,26 @@ void TXshAMLevel::loadData(TIStream &is) {
           (m_paintResolution != 1024 && m_paintResolution != 2048 &&
            m_paintResolution != 4096))
         throw TException("A:M level: invalid paint surface");
+      if (tag == "paintSurface") {
+        const int limit =
+            int(compressBound(m_paintResolution * m_paintResolution * 4));
+        while (!is.eos()) {
+          std::string encoded;
+          is >> encoded;
+          if (encoded.size() > PaintChunk / 3 * 4 || encoded.size() % 4)
+            throw TException("A:M level: invalid paint data size");
+          const auto decoded =
+              QByteArray::fromBase64(QByteArray::fromStdString(encoded),
+                                     QByteArray::AbortOnBase64DecodingErrors);
+          if (decoded.isEmpty() ||
+              decoded.size() > limit - m_paintData.size() ||
+              (decoded.size() != PaintChunk && !is.eos()))
+            throw TException("A:M level: invalid paint surface payload");
+          m_paintData += decoded;
+        }
+        if (m_paintData.isEmpty())
+          throw TException("A:M level: missing paint surface payload");
+      }
     } else if (tag == "controlPointEdits") {
       if (!m_editRevision.empty())
         throw TException("A:M level: duplicate control point edits");
@@ -225,7 +312,13 @@ void TXshAMLevel::saveData(TOStream &os) {
   std::lock_guard<std::mutex> lock(m_mutex);
   os.child("name") << getName();
   os.child("path") << m_path;
-  if (m_paintResolution)
+  if (!m_paintData.isEmpty()) {
+    os.openChild("paintSurface");
+    os << 1 << m_paintRevision << m_paintResolution;
+    for (int i = 0; i < m_paintData.size(); i += PaintChunk)
+      os << m_paintData.mid(i, PaintChunk).toBase64().toStdString();
+    os.closeChild();
+  } else if (m_paintResolution)
     os.child("blankPaintSurface") << 1 << m_paintRevision << m_paintResolution;
   os.openChild("surfacePalette");
   m_palette->saveData(os);
@@ -380,12 +473,41 @@ bool TXshAMLevel::hasPaintSurface() const {
 
 std::shared_ptr<const AMPaintSurface> TXshAMLevel::paintSurface() const {
   std::lock_guard<std::mutex> lock(m_mutex);
+  return paintSurfaceLocked();
+}
+
+std::shared_ptr<const AMPaintSurface> TXshAMLevel::paintedSurface() const {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  return m_paintData.isEmpty() ? nullptr : paintSurfaceLocked();
+}
+
+std::shared_ptr<const AMPaintSurface> TXshAMLevel::paintSurfaceLocked() const {
   if (!m_paintResolution || !m_document || m_paintRevision != m_revision)
     return {};
   if (!m_paintSurface)
     m_paintSurface =
-        blankSurface(m_document->models.front(), m_paintResolution);
+        makeSurface(m_document->models.front(), m_paintResolution, m_paintData);
   return m_paintSurface;
+}
+
+bool TXshAMLevel::setPaintPixels(const QImage &pixels,
+                                 const std::string &sourceRevision) {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  if (!m_editableModel || !m_paintResolution || m_revision != sourceRevision ||
+      m_paintRevision != sourceRevision ||
+      pixels.format() != QImage::Format_ARGB32_Premultiplied ||
+      pixels.size() != QSize(m_paintResolution, m_paintResolution))
+    return false;
+  const auto current = paintSurfaceLocked();
+  if (!current || current->pixels == pixels) return false;
+  auto next    = std::make_shared<AMPaintSurface>(*current);
+  next->pixels = pixels;
+  next->digest = paintDigest(pixels);
+  // Publish the payload and immutable render snapshot only after all work
+  // succeeds.
+  m_paintData    = next->digest.isEmpty() ? QByteArray{} : packPaint(pixels);
+  m_paintSurface = std::move(next);
+  return true;
 }
 
 bool TXshAMLevel::createPaintSurface(int resolution,
@@ -394,7 +516,7 @@ bool TXshAMLevel::createPaintSurface(int resolution,
   if (!m_editableModel || m_paintResolution || m_revision != sourceRevision)
     return false;
   // Bind to the authored topology, independent of poses and CP edits.
-  auto surface      = blankSurface(m_document->models.front(), resolution);
+  auto surface      = makeSurface(m_document->models.front(), resolution);
   m_paintRevision   = sourceRevision;
   m_paintResolution = resolution;
   m_paintSurface    = std::move(surface);
@@ -407,6 +529,7 @@ bool TXshAMLevel::removePaintSurface(const std::string &sourceRevision) {
       m_paintRevision != sourceRevision)
     return false;
   m_paintSurface.reset();
+  m_paintData.clear();
   m_paintRevision.clear();
   m_paintResolution = 0;
   return true;

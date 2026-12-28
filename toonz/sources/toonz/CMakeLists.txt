@@ -227,6 +227,7 @@ set(HEADERS
 
 set(SOURCES
     amactionmenu.cpp
+    ampaintcanvas.cpp
     ampaintcommand.cpp
     ampaintdialog.cpp
     vectoractionmenu.cpp

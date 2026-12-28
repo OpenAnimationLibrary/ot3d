@@ -27,6 +27,10 @@ void append(LiveFrame &out, const RenderScene &scene,
           "Shared Depth groups use the software renderer or normal Viewer; GPU "
           "Live Render is not supported yet");
   require(!scene.toonLine, "Toon Line uses the software renderer; use Preview");
+  // This path only evaluates surface callbacks at vertices. A brush stroke
+  // entirely inside a face must never disappear when Live Render is enabled.
+  require(!scene.paint,
+          "Patch Painter uses the normal Viewer. Use Preview for shading.");
   for (int k = 0; k < 3; ++k)
     scale[k] = 1 - (1 - scale[k]) * (1 - scene.colorScale[k]);
   scale[3] *= scene.colorScale[3];

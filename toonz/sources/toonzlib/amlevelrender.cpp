@@ -253,6 +253,8 @@ static std::shared_ptr<const otam::Mesh> prepareModelGeometryImpl(
   }
   const auto matrix = modelPlacement(xsheet, column, frame, units);
   auto result = std::make_shared<otam::Mesh>(otam::transformed(*mesh, matrix));
+  if (auto *am = cell.m_level->getAMLevel())
+    result->paint = am->paintedSurface();
   if (projectToCamera) {
     const auto camera = amModelCamera(xsheet, frame, previewCamera);
     *result = otam::projected(*result, camera.pose, camera.imageToStage);
@@ -489,6 +491,7 @@ class NativeModelRenderFx final : public TRasterFx, public T3DRenderSource {
       if (input.sculpt) otam::applySculpt(posed, *input.sculpt);
       auto mesh     = otam::previewMesh(posed, {});
       mesh.warnings = m_geometry->warnings;
+      mesh.paint    = m_geometry->paint;
       for (auto &triangle : mesh.triangles) {
         const auto color = input.paletteColors.find(triangle.colorGroup);
         if (color != input.paletteColors.end()) {
@@ -532,6 +535,14 @@ public:
                          int(3 * sizeof(double)));
       }
     if (m_geometry) {
+      if (m_geometry->paint) {
+        hash.addData("patchPaint:");
+        hash.addData(m_geometry->paint->digest);
+        for (const auto &t : m_geometry->triangles) {
+          const auto uv = otam::atlasUV(m_geometry->paint->layout, t);
+          hash.addData(reinterpret_cast<const char *>(uv.data()), sizeof(uv));
+        }
+      }
       for (const auto &groups : m_geometry->patchGroups) {
         hash.addData("patch:");
         for (const auto &name : groups) {
@@ -757,11 +768,14 @@ public:
         }
       }
     const bool hasEnvironment = lighting && !lighting->environments.empty();
-    const bool sampleLights =
+    const bool hasPointLights =
         lighting &&
         std::any_of(
             lighting->lights.begin(), lighting->lights.end(),
             [](const otglb::DiffuseLight &l) { return l.point.has_value(); });
+    const bool sampleLights =
+        hasPointLights ||
+        (mesh.paint && lighting && !lighting->preserveDefaultLighting);
     std::optional<std::array<double, 6>> worldBounds;
     for (const auto &triangle : mesh.triangles)
       for (const auto &v : triangle.vertices) {
@@ -821,6 +835,7 @@ public:
     if (m_project)
       mesh = otam::projected(mesh, cameraPose, m_camera.imageToStage);
     auto scene        = std::make_shared<otglb::RenderScene>();
+    scene->paint      = mesh.paint;
     scene->warnings   = mesh.warnings;
     scene->depthSpace = {3, double(m_project)};
     scene->depthSpace.insert(scene->depthSpace.end(), cameraPose.begin(),
@@ -915,11 +930,13 @@ public:
       if (canceled && *canceled) return {};
       translucent |= t.opacity < 1;
       appendTriangle(t.vertices, t.color);
+      if (mesh.paint)
+        scene->triangles.back().uv = otam::atlasUV(mesh.paint->layout, t);
       scene->triangles.back().toonSurface  = true;
       scene->triangles.back().illumination = t.illumination;
     }
-    if (translucent || !assigned.empty() || smoothLighting || hasEnvironment ||
-        sampleLights) {
+    if (mesh.paint || translucent || !assigned.empty() || smoothLighting ||
+        hasEnvironment || sampleLights) {
       struct MaterialSample {
         std::array<otam::Vec3, 3> positions, normals;
         bool hasNormals = false;
@@ -928,13 +945,22 @@ public:
         int binding = -1;
       };
       std::vector<MaterialSample> samples;
+      std::vector<std::array<std::array<double, 2>, 3>> paintUV;
+      if (mesh.paint) {
+        paintUV.reserve(scene->triangles.size());
+        for (const auto &t : scene->triangles) paintUV.push_back(t.uv);
+      }
       samples.reserve(mesh.triangles.size());
       const auto imageInverse = otam::inverse(m_camera.imageToStage);
       for (const auto &triangle : mesh.triangles) {
         MaterialSample sample;
         sample.positions  = triangle.vertices;
         sample.normals    = triangle.normals;
-        sample.hasNormals = triangle.hasNormals;
+        // Sampling painted diffuse color per pixel must not switch a flat
+        // directional light to smooth shading on the rest of the model.
+        sample.hasNormals = triangle.hasNormals &&
+                            (hasPointLights || smoothLighting ||
+                             hasEnvironment || assigned.count(triangle.patch));
         sample.color      = sampleLights
                                 ? unlitMesh.triangles.at(samples.size()).color
                                 : triangle.color;
@@ -975,19 +1001,10 @@ public:
       }
       auto shade = [samples  = std::move(samples),
                     surfaces = std::move(surfaces), perspective, useRig, rig,
-                    eye, sampleLights, smoothLighting,
-                    depths = std::move(depths)](
+                    eye, sampleLights, smoothLighting, paint = mesh.paint,
+                    paintUV = std::move(paintUV), depths = std::move(depths)](
                        std::size_t index, const std::array<double, 3> &bary) {
         const auto &sample = samples.at(index);
-        if (sample.binding < 0 && rig.environments.empty() && !sampleLights &&
-            !smoothLighting) {
-          otglb::SurfaceSample result;
-          result.local = {{otglb::srgbToLinear(sample.color[0]),
-                           otglb::srgbToLinear(sample.color[1]),
-                           otglb::srgbToLinear(sample.color[2])}};
-          result.alpha = sample.opacity;
-          return result;
-        }
         auto weights        = bary;
         if (perspective) {
           double sum = 0;
@@ -996,6 +1013,38 @@ public:
             sum += weights[j];
           }
           for (double &w : weights) w /= sum;
+        }
+        // Paint is premultiplied color over the resolved diffuse source.
+        // Its coverage does not change the opacity of glass or other surfaces.
+        const ResolvedSurface fallback{otam::Surface(), true, true};
+        const auto &binding =
+            sample.binding < 0 ? fallback : surfaces.at(sample.binding);
+        const auto &surface = binding.surface;
+        auto diffuse        = !binding.paletteColor && surface.diffuse
+                                  ? *surface.diffuse
+                                  : sample.color;
+        if (paint) {
+          const auto &uv  = paintUV[index];
+          auto coordinate = [&](int axis) {
+            double n = 0;
+            for (int j = 0; j < 3; ++j) n += weights[j] * uv[j][axis];
+            const int size = paint->layout.resolution;
+            return std::clamp(int(n * size), 0, size - 1);
+          };
+          const QRgb px = paint->pixels.pixel(coordinate(0), coordinate(1));
+          const float remain = 1 - qAlpha(px) / 255.f;
+          diffuse            = {{qRed(px) / 255.f + remain * diffuse[0],
+                                 qGreen(px) / 255.f + remain * diffuse[1],
+                                 qBlue(px) / 255.f + remain * diffuse[2]}};
+        }
+        if (sample.binding < 0 && rig.environments.empty() && !sampleLights &&
+            !smoothLighting) {
+          otglb::SurfaceSample result;
+          result.local = {{otglb::srgbToLinear(diffuse[0]),
+                           otglb::srgbToLinear(diffuse[1]),
+                           otglb::srgbToLinear(diffuse[2])}};
+          result.alpha = sample.opacity;
+          return result;
         }
         otam::Vec3 position{}, a{}, b{}, view{}, normal{};
         for (int k = 0; k < 3; ++k) {
@@ -1039,7 +1088,7 @@ public:
                                        : (smoothLighting ? headlight : 1.0))
                 : 0.0;
         if (sample.binding < 0 && rig.environments.empty()) {
-          auto color = sample.color;
+          auto color         = diffuse;
           float illumination = -1;
           if (useRig) {
             color = litPaletteColor(color, normal, position, rig, illumination,
@@ -1057,10 +1106,6 @@ public:
           result.alpha        = sample.opacity;
           return result;
         }
-        const ResolvedSurface fallback{otam::Surface(), true, true};
-        const auto &binding =
-            sample.binding < 0 ? fallback : surfaces.at(sample.binding);
-        const auto &surface = binding.surface;
         std::vector<otam::SurfaceLight> lights;
         if (!useRig || (rig.includeDefaultLighting && sample.binding >= 0))
           lights.push_back({view, {{1, 1, 1}}, 1});
@@ -1079,9 +1124,6 @@ public:
           l.intensity = light.diffuse(l.direction, position);
           lights.push_back(l);
         }
-        const auto diffuse = !binding.paletteColor && surface.diffuse
-                                  ? *surface.diffuse
-                                  : sample.color;
         const double ambient =
             rig.ambient + (sample.binding < 0 ? defaultEnergy : 0.0);
         auto color = otam::shadeSurface(surface, diffuse, normal, view, lights,

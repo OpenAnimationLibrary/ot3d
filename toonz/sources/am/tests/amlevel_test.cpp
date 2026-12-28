@@ -35,7 +35,7 @@
 #include "traster.h"
 #include "trenderer.h"
 #include "tthread.h"
-#include <QGuiApplication>
+#include <QApplication>
 #include <QUrl>
 #include <QTemporaryDir>
 #include <QFile>
@@ -505,13 +505,16 @@ public:
   NativeRenderSession &operator=(const NativeRenderSession &) = delete;
 };
 }  // namespace
+void checkPaintDialog();
+
 int main(int argc, char **argv) {
-  QGuiApplication app(argc, argv);
+  QApplication app(argc, argv);
   TThread::init();
   TRenderer::initialize();
   try {
     QTemporaryDir temp;
     check(temp.isValid(), "temporary directory");
+    checkPaintDialog();
     checkPaletteOpacity(temp);
     checkNativeBones(temp);
     const QString source =
@@ -722,7 +725,8 @@ int main(int argc, char **argv) {
               !level->removePaintSurface("wrong source"),
           "paint surface was replaced or removed unexpectedly");
     const auto paint = level->paintSurface();
-    check(paint && paint->layout.islands.size() == 1 &&
+    check(paint && paint->digest.isEmpty() && !level->paintedSurface() &&
+              paint->layout.islands.size() == 1 &&
               paint->layout.islands.front().points ==
                   editable->patches.front().points &&
               paint->pixels.size() == QSize(1024, 1024) &&
@@ -930,9 +934,38 @@ int main(int argc, char **argv) {
               sampleFx->getAlias(sample, TRenderSettings()),
           "Plastic pose shared the unrigged render cache identity");
 
+    // A stroke replaces the immutable snapshot. Keep the original and check
+    // that an undo and a later mutation of the brush buffer cannot change it.
+    const auto blank       = level->paintSurface();
+    QImage applied         = blank->pixels;
+    const auto translucent = qRgba(70, 0, 100, 127);
+    applied.setPixel(512, 513, translucent);
+    applied.setPixel(1023, 0, qRgb(210, 67, 19));
+    check(!level->setPaintPixels(applied, "wrong source") &&
+              !level->setPaintPixels(applied.copy(0, 0, 16, 16), revision) &&
+              !level->setPaintPixels(
+                  applied.convertToFormat(QImage::Format_ARGB32), revision) &&
+              level->paintSurface() == blank && !level->paintedSurface(),
+          "an invalid paint edit changed the layer");
+    check(level->setPaintPixels(applied, revision) &&
+              !level->setPaintPixels(applied, revision),
+          "paint update failed or an unchanged layer counted as an edit");
+    const auto marked = level->paintedSurface();
+    applied.fill(Qt::transparent);
+    check(marked && marked == level->paintSurface() &&
+              marked->digest.size() == 32 &&
+              marked->pixels.pixel(512, 513) == translucent &&
+              blank->pixels.pixel(512, 513) == 0,
+          "painting mutated a shared snapshot");
+
     // The scene header supplies the version used by the Plastic rig reader.
     const TFilePath serialized = scene.getScenePath();
     scene.save(serialized, nullptr, false);
+    check(level->setPaintPixels(blank->pixels, revision) &&
+              !level->paintedSurface() &&
+              level->paintSurface()->digest.isEmpty() &&
+              marked->pixels.pixel(512, 513) == translucent,
+          "erasing the layer lost a saved stroke or retained a render texture");
     ToonzScene restoredScene;
     restoredScene.loadTnzFile(serialized);
     auto *restored      = restoredScene.getXsheet();
@@ -941,11 +974,13 @@ int main(int argc, char **argv) {
     check(restored->getCell(0, 1).m_level.getPointer() == restoredLevel,
           "shared level identity lost");
     restoredLevel->load();
-    const auto restoredPaint = restoredLevel->paintSurface();
-    check(restoredPaint && restoredPaint->layout.resolution == 1024 &&
+    const auto restoredPaint = restoredLevel->paintedSurface();
+    check(restoredPaint && restoredPaint == restoredLevel->paintSurface() &&
+              restoredPaint->layout.resolution == 1024 &&
               restoredPaint->layout.islands.front().uv ==
                   paint->layout.islands.front().uv &&
-              restoredPaint->pixels == paint->pixels,
+              restoredPaint->digest == marked->digest &&
+              restoredPaint->pixels == marked->pixels,
           "paint surface lost its mapping or pixels on scene reopen");
     check(restoredLevel->pointGroups() == selectionGroups,
           "scene lost named point selection groups");
@@ -1030,7 +1065,12 @@ int main(int argc, char **argv) {
     ToonzScene spatialScene;
     spatialScene.loadTnzFile(serialized);
     auto *spatialSheet = spatialScene.getXsheet();
-    spatialSheet->getCell(0, actionColumn).m_level->getAMLevel()->load();
+    auto *spatialLevel =
+        spatialSheet->getCell(0, actionColumn).m_level->getAMLevel();
+    spatialLevel->load();
+    check(!spatialLevel->paintedSurface() && spatialLevel->paintSurface() &&
+              spatialLevel->paintSurface()->pixels == blank->pixels,
+          "the erased paint layer did not reopen as a blank surface");
     const auto reloaded =
         spatialSheet->getStageObject(TStageObjectId::ColumnId(actionColumn))
             ->getPlasticSkeletonDeformation();
@@ -1073,6 +1113,9 @@ int main(int argc, char **argv) {
     restoredLevel->load();
     check(
         restoredLevel->hasPaintSurface() && !restoredLevel->paintSurface() &&
+            !restoredLevel->paintedSurface() &&
+            !restoredLevel->setPaintPixels(blank->pixels,
+                                           restoredLevel->revision()) &&
             !restoredLevel->createPaintSurface(2048, restoredLevel->revision()),
         "a source change dropped or rebound the saved paint surface");
     check(restoredLevel->pointGroups().empty(),
@@ -1217,8 +1260,8 @@ int main(int argc, char **argv) {
           "restoring the source did not recover suspended edits");
     check(restoredLevel->pointGroups() == selectionGroups,
           "restoring source did not recover point groups");
-    check(restoredLevel->paintSurface() &&
-              restoredLevel->paintSurface()->pixels == paint->pixels,
+    check(restoredLevel->paintedSurface() &&
+              restoredLevel->paintedSurface()->pixels == marked->pixels,
           "restoring source did not recover the paint surface");
     const auto meshBeforeSaveAs = level->mesh();
     // Preserve physical references and loaded snapshots during Save As.

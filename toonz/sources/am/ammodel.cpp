@@ -1,4 +1,5 @@
 #include "ammodel.h"
+#include "ampaintsurface.h"
 
 #include <algorithm>
 #include <cmath>
@@ -840,10 +841,10 @@ struct CubicTriangle {
   }
 };
 
-template <class Normal>
+template <class Normal, class UV>
 void tessellateTriangle(Mesh &mesh, const CubicTriangle &surface,
                         unsigned subdivisions, Color color, std::size_t patch,
-                        int colorGroup, const Normal &normal) {
+                        int colorGroup, const Normal &normal, const UV &uv) {
   const double step = 1.0 / subdivisions;
   for (unsigned y = 0; y < subdivisions; ++y)
     for (unsigned x = 0; x + y < subdivisions; ++x) {
@@ -852,15 +853,19 @@ void tessellateTriangle(Mesh &mesh, const CubicTriangle &surface,
       const auto a = surface.sample(u, v), b = surface.sample(u1, v),
                  c  = surface.sample(u, v1);
       const auto na = normal(u, v), nb = normal(u1, v), nc = normal(u, v1);
+      const auto ta = uv(u, v), tb = uv(u1, v), tc = uv(u, v1);
       mesh.triangles.push_back(
           {{{a, b, c}}, color, patch, colorGroup, {{na, nb, nc}}, true});
-      if (x + y + 1 < subdivisions)
+      mesh.triangles.back().patchUV = {{ta, tb, tc}};
+      if (x + y + 1 < subdivisions) {
         mesh.triangles.push_back({{{b, surface.sample(u1, v1), c}},
                                   color,
                                   patch,
                                   colorGroup,
                                   {{nb, normal(u1, v1), nc}},
                                   true});
+        mesh.triangles.back().patchUV = {{tb, uv(u1, v1), tc}};
+      }
     }
 }
 
@@ -908,8 +913,14 @@ void tessellatePentagon(Mesh &mesh, const std::array<Curve, 5> &boundary,
         return unit(add(n, sectors[(i + 1) % 5].normal(0, v)));
       return n;
     };
+    // The boundary runs A to B, with C at the shared center of the fan.
+    const auto uv = [&](double u, double v) {
+      const auto &a = paintPentagon[i], &b = paintPentagon[(i + 1) % 5];
+      return std::array<double, 2>{{(1 - u - v) * a[0] + u * b[0] + .5 * v,
+                                    (1 - u - v) * a[1] + u * b[1] + .5 * v}};
+    };
     tessellateTriangle(mesh, sectors[i], subdivisions, color, patch, colorGroup,
-                       normal);
+                       normal, uv);
   }
 }
 }  // namespace
@@ -1122,13 +1133,17 @@ Mesh previewMesh(const Model &model, const std::vector<std::string> &warnings,
       if (flat) {
         out.triangles.push_back(
             {{{ab[0], bc[0], ca[0]}}, color, p, colorGroup});
+        out.triangles.back().patchUV = {{{0, 0}, {1, 0}, {0, 1}}};
         continue;
       }
 
       const CubicTriangle triangle(ab, bc, ca);
       tessellateTriangle(
           out, triangle, subdivisions, color, p, colorGroup,
-          [&](double u, double v) { return triangle.normal(u, v); });
+          [&](double u, double v) { return triangle.normal(u, v); },
+          [](double u, double v) {
+            return std::array<double, 2>{{u, v}};
+          });
       continue;
     }
     if (heads.size() == 5) {
@@ -1178,8 +1193,10 @@ Mesh previewMesh(const Model &model, const std::vector<std::string> &warnings,
                    ne = normal(u, v1);
         out.triangles.push_back(
             {{{a, b, c}}, color, p, colorGroup, {{na, nb, nc}}, true});
+        out.triangles.back().patchUV = {{{u, v}, {u1, v}, {u1, v1}}};
         out.triangles.push_back(
             {{{a, c, e}}, color, p, colorGroup, {{na, nc, ne}}, true});
+        out.triangles.back().patchUV = {{{u, v}, {u1, v1}, {u, v1}}};
       }
   }
   // Resolve opacity from the same winning group for every patch type.
@@ -1317,29 +1334,43 @@ Mesh projected(const Mesh &mesh, double cx, double cy, double cz, double focus,
   out.warnings        = mesh.warnings;
   out.patchGroups     = mesh.patchGroups;
   out.amMaterials     = mesh.amMaterials;
+  out.paint            = mesh.paint;
+  out.adjoiningPatches = mesh.adjoiningPatches;
   const double zLimit = focus + cz - nearPlane;
   for (const auto &t : mesh.triangles) {
-    std::vector<Vec3> polygon, normals;
+    // Clipping a triangle against a single plane emits at most four vertices.
+    // Interpolate attributes before projection, using the same edge weight.
+    std::array<Vec3, 4> polygon, normals;
+    std::array<std::array<double, 2>, 4> uv;
+    std::size_t count = 0;
     for (int i = 0; i < 3; ++i) {
-      const Vec3 a = t.vertices[i], b = t.vertices[(i + 1) % 3];
+      const int j  = (i + 1) % 3;
+      const Vec3 a = t.vertices[i], b = t.vertices[j];
       const bool inA = a[2] <= zLimit, inB = b[2] <= zLimit;
       if (inA) {
-        polygon.push_back(a);
-        normals.push_back(t.normals[i]);
+        polygon[count] = a;
+        normals[count] = t.normals[i];
+        uv[count]      = t.patchUV[i];
+        ++count;
       }
       if (inA != inB) {
         const double w = (zLimit - a[2]) / (b[2] - a[2]);
-        polygon.push_back(mix(a, b, w));
-        normals.push_back(mix(t.normals[i], t.normals[(i + 1) % 3], w));
+        polygon[count] = mix(a, b, w);
+        normals[count] = mix(t.normals[i], t.normals[j], w);
+        for (int axis = 0; axis < 2; ++axis)
+          uv[count][axis] =
+              (1 - w) * t.patchUV[i][axis] + w * t.patchUV[j][axis];
+        ++count;
       }
     }
-    for (auto &p : polygon) {
+    for (std::size_t i = 0; i < count; ++i) {
+      auto &p        = polygon[i];
       const double s = (focus + cz) / std::max(nearPlane, focus + cz - p[2]);
       p[0]           = cx + (p[0] - cx) * s;
       p[1]           = cy + (p[1] - cy) * s;
       p[2]           = focus / std::max(nearPlane, focus + cz - p[2]);
     }
-    for (std::size_t i = 1; i + 1 < polygon.size(); ++i)
+    for (std::size_t i = 1; i + 1 < count; ++i)
       out.triangles.push_back({{{polygon[0], polygon[i], polygon[i + 1]}},
                                t.color,
                                t.patch,
@@ -1347,7 +1378,8 @@ Mesh projected(const Mesh &mesh, double cx, double cy, double cz, double focus,
                                {{normals[0], normals[i], normals[i + 1]}},
                                t.hasNormals,
                                t.illumination,
-                               t.opacity});
+                               t.opacity,
+                               {{uv[0], uv[i], uv[i + 1]}}});
   }
   return out;
 }

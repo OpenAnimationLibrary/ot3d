@@ -41,40 +41,47 @@ world-space editing and model picking are NOT implemented; select via Xsheet.
 The existing planar handles continue to edit XY/Z and Rz. Do not interpret their
 2D outlines as the full 3D bounding box.
 
-### Prepare a paint surface in Patch Painter
+### Draw on a model with Patch Painter
 
-Use [SculptPad.mdl](samples/SculptPad.mdl) to try this with a model that has
-16 patches and no baked surface.
+Try [SculptPad.mdl](samples/SculptPad.mdl), a grid of 16 patches without a
+baked surface.
 
 1. Select an exposed A:M cell in the top Xsheet. Stop playback, turn Preview
    off and use an unlocked, visible column. Right-click the Viewer and choose
    **Patch Painter...**.
-2. The left preview shows the editable model before animation and stage
-   placement. Choose a side or click a patch. Its matching area lights up
-   in the OT3D layout on the right. Click either view or enter a zero-based
-   patch number to change the selection. Use a different side if the selected
-   patch is hidden.
-3. Choose a resolution of 1024, 2048 (default) or 4096 pixels per side. The
-   proposed layout gives each patch a separate padded region. **Cancel**
-   leaves the level unchanged. **Create Paint Surface** creates one transparent
-   layer shared by all exposures of this level. Undo and Redo apply to creation.
-4. Save the scene and reopen Patch Painter to inspect the saved layout. The
-   scene stores the source revision, resolution and packing version. OT3D
-   reconstructs the blank layer on demand. If the model file changes, restore
-   the original file to use its saved surface again.
+2. On first use, choose a texture size of 1024, 2048 (default) or 4096 pixels
+   per side. **Create Paint Surface** automatically assigns a padded region to
+   each patch and opens the painting window. Existing OT3D surfaces open
+   directly, including blank ones created in earlier builds.
+3. Choose **Color...** and drag the **Brush** across the model on the left.
+   Start each stroke on the model. Try **Lock to starting patch** to keep
+   color inside its first patch. The texture on the right updates as you draw.
+   Use the view menu to reach the back, sides, top or bottom.
+4. **Eraser** reveals the base color. **Patch Fill** and **Clear Patch**
+   affect the whole clicked patch, including its hidden parts. Use **Undo**
+   and **Redo** for individual strokes. **Cancel** discards the session.
+   A newly created blank surface has its own entry in scene history.
+5. Click **Apply Paint**. Leave **Turn off 3D Wireframe on Apply** checked
+   to see the solid model, or toggle **View > 3D Wireframe** later. Scene
+   Undo and Redo apply to the whole session. All exposures of the same level
+   share the paint. Use Preview or render for lighting and material effects.
+6. Save the scene. OT3D stores compressed paint pixels in the scene and
+   keeps the original model and images untouched. If the source model
+   changes, restore the original file to resume using its surface. Older
+   builds may reject a scene with paint, so keep a copy for those builds.
 
-For models with decals, green indicates a matching source stamp and gray
-indicates no confirmed match. Coverage combines recognized stamp records
-across decals, including partial projections. OT3D checks control point
-identities and reports ambiguous or unsupported records separately. This
-check does not load images or verify that the files are present.
+**Mapping...** shows the layout and source decal coverage. Click a patch in
+either view or enter its zero-based number. Green indicates a matching stamp
+and gray indicates no confirmed match. OT3D compares control point identities
+across decals, including partial projections, and reports ambiguous records.
+It does not load or modify source decal images.
 
-This first stage prepares the surface. Brush and Fill support, display of
-source decal images and texture export are future work. The layout preview
-shows patch IDs and coverage, so the colors you see there do not change the
-render. The original model and image files stay untouched.
-Older OT3D builds may reject scenes containing the new surface record. Save a
-copy if the scene also needs to open in an earlier build.
+Painting uses the editable shape before rigging or stage placement. Color
+follows the patch as it moves. The dedicated window has seven fixed views,
+a 448 × 448 picking grid and an opaque round brush. It uses the current
+level style's main color when possible and offers its own color picker.
+Standard Viewer tools, pressure sensitivity and texture export are future
+work. GPU Live Render falls back to the normal Viewer for painted models.
 
 ### Control Point Editor
 
