@@ -1,0 +1,81 @@
+name: Compare portable OT3D startup on the Windows runner
+on:
+  push:
+    branches: [release/0.1.0-alpha.10]
+    paths: [.github/workflows/verify_alpha10_graphics.yml]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  compare:
+    runs-on: windows-2022
+    timeout-minutes: 7
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          name: OT3D-0.1.0-alpha.10-windows-x64-portable
+          github-token: ${{ github.token }}
+          run-id: 52235300305
+      - name: Verify candidate and previous public ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          curl.exe -fLsS --retry 2 -o 'OT3D-0.1.0-alpha.9-windows-x64-portable.zip' 'https://github.com/OpenAnimationLibrary/ot3d/releases/download/ot3d-v0.1.0-alpha.9/OT3D-0.1.0-alpha.9-windows-x64-portable.zip'
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot download alpha.9' }
+          if ((Get-FileHash 'OT3D-0.1.0-alpha.9-windows-x64-portable.zip').Hash -ne '554fd7c742738a6f3187a28610c7680d1746df72bc1100d63526ab0c11a20ff1') { throw 'Unexpected alpha.9' }
+          if ((Get-FileHash 'OT3D-0.1.0-alpha.10-windows-x64-portable.zip').Hash -ne 'b444a1a27420f371bc5b340c451a1812134718487c7c09464588605fbabeb69e') { throw 'Unexpected alpha.10' }
+          Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion | Format-Table
+      - name: Prepare a desktop OpenGL driver for the Hyper-V runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = Join-Path $env:RUNNER_TEMP 'mesa-msvc.7z'
+          curl.exe -fLsS --retry 2 -o $archive 'https://github.com/pal1000/mesa-dist-win/releases/download/26.3.3/mesa3d-26.3.3-release-msvc.7z'
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash $archive -Algorithm SHA256).Hash -ne '13e1eac06eae95235d9fc539479e76249aae620073db2a9f3724c25a4d92f48c') {
+            throw 'Could not verify the Mesa driver archive'
+          }
+          $driverDir = Join-Path $env:RUNNER_TEMP 'ci-mesa'
+          7z x $archive "-o$driverDir" 'x64/*' -y
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot extract Mesa' }
+          Get-ChildItem "$driverDir\x64" -File | Select-Object -ExpandProperty Name
+          if (!(Test-Path "$driverDir\x64\opengl32.dll")) { throw 'Missing desktop GL driver' }
+      - name: Compare the two versions under both OpenGL drivers
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $started = Get-Date
+          foreach ($driver in @('Windows', 'Mesa')) {
+            foreach ($number in 9,10) {
+              $pkg = "OT3D-0.1.0-alpha.$number-windows-x64-portable"
+              $dest = Join-Path $env:RUNNER_TEMP "compare-$driver-$number"
+              [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $PWD "$pkg.zip"), $dest)
+              $dir = Join-Path $dest $pkg
+              Write-Host "Checking $number on $driver"
+              Get-ChildItem $dir -Filter '*opengl*.dll' | Select-Object -ExpandProperty Name
+              if ($driver -eq 'Mesa') {
+                $env:GALLIUM_DRIVER = 'llvmpipe'
+                Copy-Item "$env:RUNNER_TEMP\ci-mesa\x64\*.dll" $dir
+              }
+              $p = Start-Process -FilePath (Join-Path $dir 'Opentoonz.exe') -WorkingDirectory $dir -PassThru
+              try {
+                $previous = ''
+                for ($i=1; $i -le 23; $i++) {
+                  Start-Sleep -Seconds 1
+                  $p.Refresh()
+                  if ($p.HasExited) { break }
+                  if ($p.MainWindowTitle -ne $previous) {
+                    $previous = $p.MainWindowTitle
+                    Write-Host "After $i s PID $($p.Id) title $previous"
+                    $p.Modules | Where-Object { $_.ModuleName -match 'opengl|gallium|llvm|gdi32' } | Select-Object -ExpandProperty FileName
+                  }
+                }
+                if ($p.HasExited) { Write-Host "Result alpha.$number $driver exited at $i seconds with code $($p.ExitCode)" }
+                else { Write-Host "Result alpha.$number $driver alive $($p.Responding) $($p.MainWindowTitle)" }
+              } finally {
+                if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force; $p.WaitForExit() }
+              }
+            }
+          }
+          Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=$started} -ErrorAction SilentlyContinue |
+            Where-Object { $_.Message -match '(?i)opentoonz' } |
+            Select-Object -First 6 -ExpandProperty Message | Write-Host
