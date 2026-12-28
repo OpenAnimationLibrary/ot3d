@@ -18,6 +18,7 @@
 #include <QApplication>
 #include <QByteArray>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
@@ -148,10 +149,13 @@ std::optional<otam::BoneFlock> flockDialog(const otam::Model &model,
   list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   left->addWidget(count);
   left->addWidget(list);
+  auto *hint = new QLabel;
+  hint->setWordWrap(true);
+  left->addWidget(hint);
 
   const bool editing = !flock.members.empty();
   auto missing       = flock.members;
-  std::set<std::string> unavailable;
+  std::set<std::string> zeroLength;
   auto addBone = [&](const QString &name, const std::string &path) {
     auto *item = new QListWidgetItem(name, list);
     item->setToolTip(name);
@@ -166,14 +170,12 @@ std::optional<otam::BoneFlock> flockDialog(const otam::Model &model,
       name.prepend(QString::fromStdString(model.bones[i].name) + " / ");
     if (!otam::canFlock(bone)) {
       name = QObject::tr("%1 (zero length)").arg(name);
-      unavailable.insert(bone.path);
-    } else if (!editing && bone.path == selected) {
-      flock.members.insert(selected);
+      zeroLength.insert(bone.path);
     }
+    if (!editing && bone.path == selected) flock.members.insert(selected);
     addBone(name, bone.path);
     missing.erase(bone.path);
   }
-  unavailable.insert(missing.begin(), missing.end());
   for (const auto &path : missing)
     addBone(QObject::tr("Missing bone (%1)").arg(QString::fromStdString(path)),
             path);
@@ -183,6 +185,12 @@ std::optional<otam::BoneFlock> flockDialog(const otam::Model &model,
   auto *enabled = new QCheckBox(QObject::tr("Enable flocking"));
   enabled->setChecked(flock.enabled);
   form->addRow(enabled);
+  auto *mode = new QComboBox;
+  mode->setAccessibleName(QObject::tr("Flocking mode"));
+  mode->addItem(QObject::tr("Rotate"));
+  mode->addItem(QObject::tr("Translate"));
+  mode->setCurrentIndex(flock.mode == otam::FlockMode::Translate ? 1 : 0);
+  form->addRow(QObject::tr("Mode"), mode);
   auto field = [&](const QString &label, double &value, double factor = 100,
                    double low = 0, double high = 100) {
     auto *box = new QDoubleSpinBox;
@@ -219,14 +227,19 @@ std::optional<otam::BoneFlock> flockDialog(const otam::Model &model,
     enforcement->setValue(100 * strength);
     enforcement->setEnabled(checked || flock.keys.empty());
   });
-  field(QObject::tr("Tip spacing (model units)"), flock.spacing, 1, 0.0001, 1e6)
-      ->setSingleStep(0.1);
+  auto *spacing = field(QObject::tr("Tip spacing (model units)"), flock.spacing,
+                        1, 0.0001, 1e6);
+  spacing->setSingleStep(0.1);
   field(QObject::tr("Separation"), flock.separation);
   field(QObject::tr("Alignment"), flock.alignment);
   field(QObject::tr("Cohesion"), flock.cohesion);
   field(QObject::tr("Pose attraction"), flock.attraction);
   field(QObject::tr("Damping"), flock.damping);
-  field(QObject::tr("Max rotation (degrees)"), flock.maxAngle, 1, 0, 180);
+  auto *angle =
+      field(QObject::tr("Max rotation (degrees)"), flock.maxAngle, 1, 0, 180);
+  auto *travel = field(QObject::tr("Max translation (model units)"),
+                       flock.maxTranslation, 1, 0, 1e6);
+  travel->setSingleStep(0.1);
 
   auto *buttons =
       new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
@@ -236,19 +249,50 @@ std::optional<otam::BoneFlock> flockDialog(const otam::Model &model,
   QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog,
                    &QDialog::reject);
   auto updateCount = [&] {
-    const int n      = int(flock.members.size());
-    const bool valid = std::none_of(
-        flock.members.begin(), flock.members.end(),
-        [&](const std::string &path) { return unavailable.count(path); });
-    count->setText(valid
-                       ? QObject::tr("%1 tips selected (2 to %2)")
-                             .arg(n)
-                             .arg(int(otam::MaxFlockMembers))
-                       : QObject::tr("Uncheck missing or zero-length bones."));
+    const bool move     = flock.mode == otam::FlockMode::Translate;
+    const int n         = int(flock.members.size());
+    const auto includes = [&](const std::set<std::string> &paths) {
+      return std::any_of(
+          flock.members.begin(), flock.members.end(),
+          [&](const std::string &path) { return paths.count(path); });
+    };
+    const bool absent  = includes(missing);
+    const bool invalid = !move && includes(zeroLength);
+    if (absent)
+      count->setText(QObject::tr("Uncheck missing bones."));
+    else if (invalid)
+      count->setText(
+          QObject::tr("Switch to Translate or uncheck zero-length bones."));
+    else
+      count->setText((move ? QObject::tr("%1 pivots selected (2 to %2)")
+                           : QObject::tr("%1 tips selected (2 to %2)"))
+                         .arg(n)
+                         .arg(int(otam::MaxFlockMembers)));
     buttons->button(QDialogButtonBox::Ok)
-        ->setEnabled(valid && n >= 2 && n <= int(otam::MaxFlockMembers));
+        ->setEnabled(!absent && !invalid && n >= 2 &&
+                     n <= int(otam::MaxFlockMembers));
   };
-  updateCount();
+  auto updateMode = [&] {
+    const bool move = mode->currentIndex() == 1;
+    flock.mode = move ? otam::FlockMode::Translate : otam::FlockMode::Rotate;
+    hint->setText(
+        move ? QObject::tr(
+                   "Bones move as a whole. Pivots can leave their joints.")
+             : QObject::tr("Bone tips swing around their pivots."));
+    mode->setAccessibleDescription(hint->text());
+    auto *label = static_cast<QLabel *>(form->labelForField(spacing));
+    label->setText(move ? QObject::tr("Pivot spacing (model units)")
+                        : QObject::tr("Tip spacing (model units)"));
+    label->setMinimumWidth(label->sizeHint().width());
+    angle->setEnabled(!move);
+    form->labelForField(angle)->setEnabled(!move);
+    travel->setEnabled(move);
+    form->labelForField(travel)->setEnabled(move);
+    updateCount();
+  };
+  updateMode();
+  QObject::connect(mode, qOverload<int>(&QComboBox::currentIndexChanged),
+                   &dialog, updateMode);
   QObject::connect(
       list, &QListWidget::itemChanged, &dialog, [&](QListWidgetItem *item) {
         const auto path = item->data(Qt::UserRole).toByteArray().toStdString();

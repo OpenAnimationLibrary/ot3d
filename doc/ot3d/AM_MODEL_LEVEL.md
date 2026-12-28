@@ -178,11 +178,18 @@ editing, and Preview and final rendering evaluate the animated pose.
 
 ## Bone Flocking Constraint
 
-Use this OT3D constraint to let bone tips react to one another while their
-pivots stay attached to the rig. For example, one keyed feather can push
-its neighbors aside. The constraint adds rotation to the current pose,
-preserves bone length and passes the result on to child bones. The model
-and the original bone keys stay editable.
+Use this OT3D constraint to let bones react to one another. Choose a mode
+for the group. Both modes preserve bone length and leave the model and
+original keys editable.
+
+- **Rotate** (default) swings the tips around their attached pivots.
+  Use it for joints and feathers. **Max rotation** limits each local
+  correction in degrees.
+- **Translate** moves each bone as a whole, keeping its animated orientation.
+  Use it for independently moving parts, such as floating debris. A pivot
+  can move away from its joint. **Max translation** limits the distance
+  from the authored pivot in model units, before applying enforcement.
+  For example, a limit of 2 at 50% enforcement allows up to 1 unit of travel.
 
 ### Try it on a feather fan
 
@@ -199,26 +206,37 @@ and the original bone keys stay editable.
    To see the neighbors react, key the aqua center feather at rest on frame
    1 and rotate it toward a neighbor on frame 13.
 
-**Separation** pushes tips apart inside the spacing distance. **Alignment**
-steers toward the group's mean heading and **Cohesion** draws tips together.
-**Pose attraction** pulls them back toward their animated positions.
-**Damping** reduces carryover from previous motion. **Max rotation** caps
-each local correction in degrees. Tip spacing is a steering preference,
-so overlapping geometry is still possible.
+To compare modes, switch the same group to **Translate**, set **Pivot
+spacing** to 1 and **Max translation** to 0.5. Keep the enforcement keys.
+Scrub frames 1 to 13. The feather bases now spread along with their tips.
+Switch back to **Rotate** to anchor the bases again. The group shares its
+spacing and steering settings across modes and remembers both limits.
+
+**Separation** pushes tips or pivots apart within the spacing distance.
+**Cohesion** draws them together. **Alignment** follows the group's mean
+bone direction in Rotate mode and recent pivot movement in Translate mode.
+**Pose attraction** pulls members toward their animated positions.
+**Damping** reduces carryover from previous motion. Spacing is a steering
+preference, so overlapping geometry is still possible.
+
+In Translate mode, unselected descendants follow their parent. A selected
+descendant gets its own displacement from its authored pose, even when its
+parent is also selected. This prevents cumulative travel down a chain.
 
 One group per column can contain 2 to 128 native rigid bones. Enforcement
 keys interpolate linearly and hold outside their range. Uncheck the key on
 a keyed frame to remove it. Disable the constraint to compare against the
 authored animation or use **Remove Constraint** to delete only the flock.
-Both edits support undo. Missing or zero-length members suspend the group
-until the selection is repaired.
+Both edits support undo. Missing members suspend the group until the
+selection is repaired. Zero-length bones are valid in Translate mode only.
 
 The solver samples the current pose and seven preceding poses in model
 space, including fractional frames. It rebuilds this small history for each
 request so scrubbing and out-of-order rendering agree. A static pose stays
 still. The scene stores the group and enforcement keys with the column.
-Columns without a flock keep the earlier bone-key format. Older OT3D builds
-cannot read the new flock payload. This version supports rotation only.
+Columns without a flock keep the original bone-key format. Existing rotation
+flocks still open in Rotate mode. Translate mode or a custom translation
+limit uses a newer scene format that earlier builds cannot read.
 
 ## Sculpt a posed model
 

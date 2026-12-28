@@ -46,6 +46,15 @@ BoneAnimation separation() {
 }
 
 void testPointSolver() {
+  otflock::Agent point;
+  point.sampleMotion({7, 1, 0}, 2, true);
+  check(point.heading == Vec3{}, "first sample should have no velocity");
+  point.sampleMotion({8, 1, 0}, 2, false);
+  check(point.heading == Vec3{0.5, 0, 0}, "small motion lost its magnitude");
+  point.sampleMotion({8, 4, 4}, 2, false);
+  check(distance(point.heading, {0, 0.6, 0.8}) < 1e-9,
+        "large motion did not keep a bounded direction");
+
   // No model, bones or runtime. Close points with no heading still separate.
   otflock::Settings s;
   s.cohesion = 0;
@@ -153,6 +162,69 @@ void testSampling() {
   check(pose(anim, 9.5) == pose(base, 9.5), "zero-length member steered peer");
 }
 
+void testTranslation() {
+  auto model = rig();
+  // The right pivot is close, but its tip is far away and the left bone
+  // has no length. Only the pivots should matter for separation.
+  model.bones[1].tip = {};
+  model.bones[2].tip = {8, 0, 0};
+  auto anim          = separation();
+  auto &f            = anim.flock;
+  f.mode             = FlockMode::Translate;
+  f.maxAngle         = 0;
+  f.maxTranslation   = 0.04;
+  f.keys             = {{0, 0}, {5, 1}};
+  const auto base    = poseBones(model, nullptr, 0);
+  const auto poses   = poseBones(model, &anim, 2.5);
+  const auto pivot   = [](const PosedBone &bone) {
+    return transform(bone.frame, {});
+  };
+  for (int i : {1, 2, 3}) {
+    const double dx     = i == 2 ? 0.02 : -0.02;
+    const auto expected = multiply(base[i].frame, translation(dx, 0, 0));
+    check(distance(pivot(poses[i]), transform(expected, {})) < 1e-9 &&
+              distance(transform(poses[i].frame, model.bones[i].tip),
+                       transform(expected, model.bones[i].tip)) < 1e-9,
+          "translated pivot, orientation, limit or child inheritance changed");
+  }
+  check(poseBones(model, &anim, 0)[1].frame == base[1].frame,
+        "zero enforcement moved a pivot");
+  // The selected grandchild must get its own correction exactly once.
+  f.members         = {"Root", "Child"};
+  f.spacing         = 2;
+  const auto nested = poseBones(model, &anim, 5);
+  const double gap  = distance(pivot(base[0]), pivot(base[3]));
+  check(std::abs(distance(pivot(nested[0]), pivot(nested[3])) - gap - 0.08) <
+            1e-9,
+        "selected ancestor's offset compounded on a selected descendant");
+  f.maxTranslation = 0;
+  check(poseBones(model, &anim, 5)[3].frame == base[3].frame,
+        "zero translation limit moved a descendant");
+}
+
+void testPivotMotion() {
+  auto model            = rig();
+  auto anim             = separation();
+  anim.flock.mode       = FlockMode::Translate;
+  anim.flock.separation = 0;
+  anim.flock.alignment  = 0.5;
+  rotateBone(anim.tracks["Wing R"][0], 2, 0.9);
+  auto left = [&](double frame) {
+    return poseBones(model, &anim, frame)[1].frame;
+  };
+  const auto rest = poseBones(model, nullptr, 0)[1].frame;
+  check(left(10) == rest,
+        "static pivots drifted due to different bone headings");
+  anim.tracks["Wing R"][12].translation = {0, 1, 0};
+  const auto keys                       = anim.tracks;
+  const auto moved                      = left(9.5);
+  check(distance(transform(rest, {}), transform(moved, {})) > 1e-6,
+        "alignment ignored moving pivot");
+  left(30);
+  check(left(9.5) == moved && anim.tracks == keys,
+        "seeking changed translation or keys");
+}
+
 void testStorage() {
   const std::string legacy = "1\n\"Root\" 5 1 2 3 0 0 0 1\n";
   const auto keys          = readBoneAnimation(legacy);
@@ -169,6 +241,30 @@ void testStorage() {
     anim.flock.enabled = true;
   }
   const std::string header = "2\n1 1 0.5 0.5 0.25 0.75 0.25 1 30 ";
+  const auto v2            = header + "2 0\n\"L\"\n\"R\"\n";
+  const auto rotation      = readBoneAnimation(v2);
+  check(rotation.flock.mode == FlockMode::Rotate &&
+            writeBoneAnimation(rotation) == v2,
+        "legacy rotation flock changed");
+  anim.flock.mode           = FlockMode::Translate;
+  anim.flock.maxTranslation = 2.5;
+  const auto v3             = writeBoneAnimation(anim);
+  const auto copy           = readBoneAnimation(v3);
+  check(v3.rfind("3\n", 0) == 0 && copy.flock == anim.flock &&
+            copy.tracks == anim.tracks,
+        "translation flock lost on reopen");
+  anim.flock.mode = FlockMode::Rotate;
+  check(readBoneAnimation(writeBoneAnimation(anim)).flock == anim.flock,
+        "switching to rotation lost the configured translation limit");
+  for (const auto *bad : {"unknown 1", "translate -1", "translate 1000001",
+                          "translate nan", "rotate inf"}) {
+    try {
+      readBoneAnimation(std::string("3\n") + bad + "\n" + v2.substr(2));
+    } catch (const std::runtime_error &) {
+      continue;
+    }
+    throw std::runtime_error("invalid translation settings accepted");
+  }
   for (const auto *bad : {"1 0 \"L\"", "2 0 \"L\" \"L\"", "2 0 \"L\"",
                           "2 1 \"L\" \"R\" 0 1.1", "2 2 \"L\" \"R\" 0 1 0 0"}) {
     try {
@@ -186,6 +282,8 @@ int main() {
     testPointSolver();
     testSteering();
     testSampling();
+    testTranslation();
+    testPivotMotion();
     testStorage();
     return 0;
   } catch (const std::exception &e) {

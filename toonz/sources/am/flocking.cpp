@@ -17,6 +17,19 @@ Vector lateral(const Vector &heading) {
 }
 }  // namespace
 
+void Agent::sampleMotion(const Vector &position, double spacing, bool first) {
+  scale   = spacing;
+  heading = {};
+  if (!first) {
+    for (int k = 0; k < 3; ++k) heading[k] = position[k] - anchor[k];
+    // Preserve small differences in speed. Bound the influence of large jumps.
+    const double speed = std::hypot(heading[0], heading[1], heading[2]);
+    if (speed > 0)
+      for (double &v : heading) v /= std::max(spacing, speed);
+  }
+  anchor = position;
+}
+
 void step(std::vector<Agent> &agents, const Settings &s) {
   if (agents.size() < 2) return;
   // All members read the same snapshot. Accumulate each pair just once.
