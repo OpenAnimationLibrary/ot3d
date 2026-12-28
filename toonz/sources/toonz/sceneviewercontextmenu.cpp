@@ -5,6 +5,7 @@
 #include "hybridsceneviewer.h"
 
 #include "amactionmenu.h"
+#include "ampaintdialog.h"
 #include "vectoractionmenu.h"
 
 // Toonz includes
@@ -87,6 +88,10 @@ SceneViewerContextMenu::SceneViewerContextMenu(SceneViewer *parent)
         const auto *level =
             cell.isEmpty() ? nullptr : cell.m_level->getAMLevel();
         const auto model = level ? level->editableModel() : nullptr;
+        if (level)
+          addAction(tr("Patch Painter..."), this, [parent, cell] {
+            openAMPaintDialog(parent, cell.m_level->getAMLevel());
+          });
         if (model && (!tool || tool->getName() != T_AMSculpt))
           addAction(commandManager->getAction(T_AMSculpt));
         if (model && !model->bones.empty() &&

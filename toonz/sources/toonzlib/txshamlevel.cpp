@@ -48,6 +48,18 @@ bool validPointValue(const TXshAMLevel::PointValue &value) {
   return std::all_of(value.position.begin(), value.position.end(), finite) &&
          std::all_of(value.bias.begin(), value.bias.end(), finite);
 }
+
+std::shared_ptr<const AMPaintSurface> blankSurface(const otam::Model &model,
+                                                   int resolution) {
+  auto surface    = std::make_shared<AMPaintSurface>();
+  surface->layout = otam::makePaintLayout(model, resolution);
+  surface->pixels =
+      QImage(resolution, resolution, QImage::Format_ARGB32_Premultiplied);
+  if (surface->pixels.isNull())
+    throw std::runtime_error("Could not allocate the paint surface.");
+  surface->pixels.fill(Qt::transparent);
+  return surface;
+}
 }  // namespace
 
 AMModelRepairNeeded::AMModelRepairNeeded(const std::string &message,
@@ -67,6 +79,7 @@ void TXshAMLevel::setPath(const TFilePath &path, bool keepCached) {
   if (m_path == path) return;
   m_path = path;
   if (keepCached) return;  // Re-encode the same physical source after Save As.
+  m_paintSurface.reset();
   m_document.reset();
   m_editableModel.reset();
   m_mesh.reset();
@@ -119,6 +132,19 @@ void TXshAMLevel::loadData(TIStream &is) {
         m_groupStyles.emplace(key, SurfaceStyle{id, source, hasSourceAlpha});
         is.closeChild();
       }
+    } else if (tag == "blankPaintSurface") {
+      // Version 1 fixes the packing algorithm and the initial transparent fill.
+      // No texture files are read or allocated while opening a scene.
+      if (m_paintResolution)
+        throw TException("A:M level: duplicate paint surface");
+      int version = 0;
+      is >> version >> m_paintRevision >> m_paintResolution;
+      if (version != 1 || m_paintRevision.size() != 64 ||
+          m_paintRevision.find_first_not_of("0123456789abcdef") !=
+              std::string::npos ||
+          (m_paintResolution != 1024 && m_paintResolution != 2048 &&
+           m_paintResolution != 4096))
+        throw TException("A:M level: invalid paint surface");
     } else if (tag == "controlPointEdits") {
       if (!m_editRevision.empty())
         throw TException("A:M level: duplicate control point edits");
@@ -199,6 +225,8 @@ void TXshAMLevel::saveData(TOStream &os) {
   std::lock_guard<std::mutex> lock(m_mutex);
   os.child("name") << getName();
   os.child("path") << m_path;
+  if (m_paintResolution)
+    os.child("blankPaintSurface") << 1 << m_paintRevision << m_paintResolution;
   os.openChild("surfacePalette");
   m_palette->saveData(os);
   os.closeChild();
@@ -270,6 +298,12 @@ void TXshAMLevel::load() {
     const auto &source    = doc->models.front();
     auto model            = std::shared_ptr<const otam::Model>(doc, &source);
     auto warnings         = doc->warnings;
+    if (m_paintResolution && m_paintRevision != revision) {
+      warnings.push_back(
+          "A:M source changed. Restore the original model to "
+          "resume using its paint surface.");
+      m_paintSurface.reset();
+    }
     const bool staleEdits = !m_pointEdits.empty() && m_editRevision != revision;
     if (staleEdits) {
       warnings.push_back(
@@ -314,6 +348,7 @@ void TXshAMLevel::load() {
   } catch (std::exception &e) {
     std::lock_guard<std::mutex> lock(m_mutex);
     // Do not silently render stale geometry after a failed explicit reload.
+    m_paintSurface.reset();
     m_document.reset();
     m_editableModel.reset();
     m_mesh.reset();
@@ -336,6 +371,45 @@ std::shared_ptr<const otam::Document> TXshAMLevel::document() const {
 std::shared_ptr<const otam::Model> TXshAMLevel::editableModel() const {
   std::lock_guard<std::mutex> lock(m_mutex);
   return m_editableModel;
+}
+
+bool TXshAMLevel::hasPaintSurface() const {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  return m_paintResolution != 0;
+}
+
+std::shared_ptr<const AMPaintSurface> TXshAMLevel::paintSurface() const {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  if (!m_paintResolution || !m_document || m_paintRevision != m_revision)
+    return {};
+  if (!m_paintSurface)
+    m_paintSurface =
+        blankSurface(m_document->models.front(), m_paintResolution);
+  return m_paintSurface;
+}
+
+bool TXshAMLevel::createPaintSurface(int resolution,
+                                     const std::string &sourceRevision) {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  if (!m_editableModel || m_paintResolution || m_revision != sourceRevision)
+    return false;
+  // Bind to the authored topology, independent of poses and CP edits.
+  auto surface      = blankSurface(m_document->models.front(), resolution);
+  m_paintRevision   = sourceRevision;
+  m_paintResolution = resolution;
+  m_paintSurface    = std::move(surface);
+  return true;
+}
+
+bool TXshAMLevel::removePaintSurface(const std::string &sourceRevision) {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  if (!m_paintResolution || m_revision != sourceRevision ||
+      m_paintRevision != sourceRevision)
+    return false;
+  m_paintSurface.reset();
+  m_paintRevision.clear();
+  m_paintResolution = 0;
+  return true;
 }
 
 bool TXshAMLevel::setControlPoint(otam::Id id, const PointValue &value,

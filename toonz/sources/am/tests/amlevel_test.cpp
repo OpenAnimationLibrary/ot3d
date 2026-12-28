@@ -692,6 +692,26 @@ int main(int argc, char **argv) {
     const auto &head     = editable->points[1];
     const auto &attached = editable->points[2];
     const auto revision  = level->revision();
+    check(!level->hasPaintSurface() && !level->paintSurface() &&
+              !level->createPaintSurface(1024, "wrong source"),
+          "unpainted level created a surface implicitly or on a stale source");
+    check(level->createPaintSurface(1024, revision) &&
+              !level->createPaintSurface(2048, revision) &&
+              !level->removePaintSurface("wrong source"),
+          "paint surface was replaced or removed unexpectedly");
+    const auto paint = level->paintSurface();
+    check(paint && paint->layout.islands.size() == 1 &&
+              paint->layout.islands.front().points ==
+                  editable->patches.front().points &&
+              paint->pixels.size() == QSize(1024, 1024) &&
+              paint->pixels.pixel(0, 0) == 0 &&
+              paint->pixels.pixel(512, 512) == 0 &&
+              paint->pixels.pixel(1023, 1023) == 0,
+          "paint surface has incorrect topology or non-transparent pixels");
+    check(level->removePaintSurface(revision) && !level->hasPaintSurface() &&
+              !level->paintSurface() &&
+              level->createPaintSurface(1024, revision),
+          "blank surface undo/redo failed");
     const TXshAMLevel::PointGroups selectionGroups{
         {L"Face \u03b1", {head.id, editable->points[0].id}}};
     const auto groupMesh = level->mesh();
@@ -899,6 +919,12 @@ int main(int argc, char **argv) {
     check(restored->getCell(0, 1).m_level.getPointer() == restoredLevel,
           "shared level identity lost");
     restoredLevel->load();
+    const auto restoredPaint = restoredLevel->paintSurface();
+    check(restoredPaint && restoredPaint->layout.resolution == 1024 &&
+              restoredPaint->layout.islands.front().uv ==
+                  paint->layout.islands.front().uv &&
+              restoredPaint->pixels == paint->pixels,
+          "paint surface lost its mapping or pixels on scene reopen");
     check(restoredLevel->pointGroups() == selectionGroups,
           "scene lost named point selection groups");
     check(restoredLevel->getPalette()->getStyle(2)->getName() == L"Red" &&
@@ -1023,6 +1049,10 @@ int main(int argc, char **argv) {
             "write complete renamed fixture");
     }
     restoredLevel->load();
+    check(
+        restoredLevel->hasPaintSurface() && !restoredLevel->paintSurface() &&
+            !restoredLevel->createPaintSurface(2048, restoredLevel->revision()),
+        "a source change dropped or rebound the saved paint surface");
     check(restoredLevel->pointGroups().empty(),
           "stale point groups rebound to a changed source");
     check(!restoredLevel->editableModel() && restoredLevel->mesh(),
@@ -1165,6 +1195,9 @@ int main(int argc, char **argv) {
           "restoring the source did not recover suspended edits");
     check(restoredLevel->pointGroups() == selectionGroups,
           "restoring source did not recover point groups");
+    check(restoredLevel->paintSurface() &&
+              restoredLevel->paintSurface()->pixels == paint->pixels,
+          "restoring source did not recover the paint surface");
     const auto meshBeforeSaveAs = level->mesh();
     // Preserve physical references and loaded snapshots during Save As.
     level->setPath(

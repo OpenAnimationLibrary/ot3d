@@ -2,8 +2,10 @@
 
 #include "toonz/txshlevel.h"
 #include "ammodel.h"
+#include "ampaintsurface.h"
 #include "texception.h"
 #include "tpalette.h"
+#include <QImage>
 #include <map>
 #include <mutex>
 #include <utility>
@@ -26,6 +28,13 @@ struct SculptAction;
 struct SculptPose;
 }
 struct AMSculptBinding;
+
+// The first version describes an unpainted RGBA layer. Its pixels can be
+// reconstructed exactly from the scene binding when first requested.
+struct AMPaintSurface {
+  otam::PaintLayout layout;
+  QImage pixels;
+};
 
 class DVAPI AMModelRepairNeeded final : public TException {
 public:
@@ -74,6 +83,9 @@ private:
   std::string m_editRevision;
   PointGroups m_pointGroups;
   std::string m_pointGroupRevision;
+  std::string m_paintRevision;
+  int m_paintResolution = 0;
+  mutable std::shared_ptr<const AMPaintSurface> m_paintSurface;
   std::shared_ptr<const otam::Model> m_editableModel;
 
   struct SurfaceStyle {
@@ -146,6 +158,11 @@ public:
   PointGroups pointGroups() const;
   bool setPointGroups(const PointGroups &groups,
                       const std::string &sourceRevision);
+  // A stale binding remains in the scene but cannot be edited or replaced.
+  bool hasPaintSurface() const;
+  std::shared_ptr<const AMPaintSurface> paintSurface() const;
+  bool createPaintSurface(int resolution, const std::string &sourceRevision);
+  bool removePaintSurface(const std::string &sourceRevision);
   std::shared_ptr<const otam::Mesh> mesh() const;
   std::shared_ptr<const otam::Mesh> renderMesh(int frame = 0) const;
   std::shared_ptr<const otam::Mesh> renderMesh(

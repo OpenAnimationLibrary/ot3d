@@ -7,6 +7,8 @@ else()
 endif()
 add_library(otam STATIC
     ammodel.cpp ammodel.h amselection.h
+    ampaintsurface.cpp ampaintsurface.h
+    amdecalcoverage.cpp amdecalcoverage.h
     amframing.cpp amframing.h
     amorientation.cpp amorientation.h
     amnormals.cpp
@@ -36,6 +38,14 @@ if(BUILD_AM_TESTS)
     add_executable(ammodel_test tests/ammodel_test.cpp)
     target_link_libraries(ammodel_test PRIVATE otam)
     add_test(NAME ammodel COMMAND ammodel_test)
+    add_executable(ampaintsurface_test tests/ampaintsurface_test.cpp)
+    target_link_libraries(ampaintsurface_test PRIVATE otam)
+    target_compile_definitions(ampaintsurface_test PRIVATE
+        SCULPT_PAD_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../../../doc/ot3d/samples/SculptPad.mdl")
+    add_test(NAME ampaintsurface COMMAND ampaintsurface_test)
+    add_executable(amdecalcoverage_test tests/amdecalcoverage_test.cpp)
+    target_link_libraries(amdecalcoverage_test PRIVATE otam)
+    add_test(NAME amdecalcoverage COMMAND amdecalcoverage_test)
     add_executable(amflock_test tests/amflock_test.cpp)
     target_link_libraries(amflock_test PRIVATE otam)
     add_test(NAME amflock COMMAND amflock_test)
