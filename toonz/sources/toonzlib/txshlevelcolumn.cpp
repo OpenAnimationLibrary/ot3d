@@ -137,7 +137,7 @@ AMBoneBinding TXshLevelColumn::getAMBones() const {
 
 void TXshLevelColumn::setAMBones(const AMBoneBinding &binding) {
   std::shared_ptr<const AMBoneBinding> replacement;
-  if (binding.animation && !binding.animation->tracks.empty()) {
+  if (binding.animation && !binding.animation->empty()) {
     if (!binding.level || !binding.level->getAMLevel())
       throw TException("A:M bones: invalid column attachment");
     replacement = std::make_shared<const AMBoneBinding>(binding);

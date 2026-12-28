@@ -136,10 +136,54 @@ comparison in A:M remains part of interchange validation.
 
 This pass supports rigid control-point ownership from `NONSKINNEDCPS`.
 Weighted rigs display their base geometry with an unsupported-rig diagnostic.
-A:M relationships, constraints, IK, and bone `.act` files are outside the
-first pass. Control-point Action offsets feed the bone pose before Plastic
+Import of A:M relationships, constraints, IK, and bone `.act` files remains
+outside this scope. Control-point Action offsets feed the bone pose before Plastic
 deformation. The Control Point Editor displays the pre-rig geometry while
 editing, and Preview and final rendering evaluate the animated pose.
+
+## Bone Flocking Constraint
+
+Use this OT3D constraint to let bone tips react to one another while their
+pivots stay attached to the rig. For example, one keyed feather can push
+its neighbors aside. The constraint adds rotation to the current pose,
+preserves bone length and passes the result on to child bones. The model
+and the original bone keys stay editable.
+
+### Try it on a feather fan
+
+1. Load [FeatherFan.mdl](samples/FeatherFan.mdl) and expose it through
+   frame 13. In the top Xsheet, turn off Preview and select **A:M Bones Tool**.
+2. On frame 1, right-click in the Viewer and choose **Bone Flocking
+   Constraint...**. Check **Feather 1** through **Feather 5**. Leave
+   **Wing** unchecked so the handle stays still.
+3. Set **Tip spacing** to 6 model units. Set **Alignment** and **Cohesion**
+   to 0% to isolate separation. Check **Key enforcement** and set
+   **Enforcement** to 0%. Click **OK**.
+4. On frame 13, open the dialog again, check **Key enforcement** and set
+   **Enforcement** to 100%. Scrub the shot. The outer feathers spread apart.
+   To see the neighbors react, key the aqua center feather at rest on frame
+   1 and rotate it toward a neighbor on frame 13.
+
+**Separation** pushes tips apart inside the spacing distance. **Alignment**
+steers toward the group's mean heading and **Cohesion** draws tips together.
+**Pose attraction** pulls them back toward their animated positions.
+**Damping** reduces carryover from previous motion. **Max rotation** caps
+each local correction in degrees. Tip spacing is a steering preference,
+so overlapping geometry is still possible.
+
+One group per column can contain 2 to 128 native rigid bones. Enforcement
+keys interpolate linearly and hold outside their range. Uncheck the key on
+a keyed frame to remove it. Disable the constraint to compare against the
+authored animation or use **Remove Constraint** to delete only the flock.
+Both edits support undo. Missing or zero-length members suspend the group
+until the selection is repaired.
+
+The solver samples the current pose and seven preceding poses in model
+space, including fractional frames. It rebuilds this small history for each
+request so scrubbing and out-of-order rendering agree. A static pose stays
+still. The scene stores the group and enforcement keys with the column.
+Columns without a flock keep the earlier bone-key format. Older OT3D builds
+cannot read the new flock payload. This version supports rotation only.
 
 ## Sculpt a posed model
 
