@@ -153,6 +153,8 @@ struct Triangle {
   bool hasNormals = false;
   float illumination = -1;  // Optional linear diffuse energy for Toon Line.
   float opacity = 1;  // Kept separate from unassociated RGB until compositing.
+  // Parameter coordinates in this patch's unit tile, before atlas placement.
+  std::array<std::array<double, 2>, 3> patchUV{};
 };
 struct InkCurve {
   std::array<Vec3, 4> points;
@@ -163,6 +165,7 @@ struct InkSpline {
   std::vector<InkCurve> curves;
   bool closed = false;
 };
+struct PaintTexture;
 struct Mesh {
   // All containing groups, independent of the palette color winner.
   std::vector<std::vector<std::string>> patchGroups;
@@ -173,6 +176,7 @@ struct Mesh {
   std::vector<InkSpline> splines;
   std::vector<std::string> splineGroups;
   std::vector<std::string> warnings;
+  std::shared_ptr<const PaintTexture> paint;
 };
 
 struct NormalSmoothing {

@@ -417,4 +417,4 @@ endif()
 target_link_libraries(toonzlib OpenEXR::OpenEXR otexrdocument)
 
 # Native A:M parsing and shared spatial evaluation, without SDK runtime.
-target_link_libraries(toonzlib otam otglb)
+target_link_libraries(toonzlib otam otglb ${Z_LIB})

@@ -5,6 +5,7 @@
 #include "ampaintsurface.h"
 #include "texception.h"
 #include "tpalette.h"
+#include <QByteArray>
 #include <QImage>
 #include <map>
 #include <mutex>
@@ -26,15 +27,16 @@ struct Action;
 struct BoneAnimation;
 struct SculptAction;
 struct SculptPose;
-}
-struct AMSculptBinding;
 
-// The first version describes an unpainted RGBA layer. Its pixels can be
-// reconstructed exactly from the scene binding when first requested.
-struct AMPaintSurface {
+// Immutable layer shared by the editor, the Viewer and render snapshots.
+struct PaintTexture {
   otam::PaintLayout layout;
   QImage pixels;
+  QByteArray digest;  // Empty for a completely transparent layer.
 };
+}  // namespace otam
+using AMPaintSurface = otam::PaintTexture;
+struct AMSculptBinding;
 
 class DVAPI AMModelRepairNeeded final : public TException {
 public:
@@ -85,7 +87,9 @@ private:
   std::string m_pointGroupRevision;
   std::string m_paintRevision;
   int m_paintResolution = 0;
+  QByteArray m_paintData;  // The scene payload survives a missing or stale MDL.
   mutable std::shared_ptr<const AMPaintSurface> m_paintSurface;
+  std::shared_ptr<const AMPaintSurface> paintSurfaceLocked() const;
   std::shared_ptr<const otam::Model> m_editableModel;
 
   struct SurfaceStyle {
@@ -161,6 +165,9 @@ public:
   // A stale binding remains in the scene but cannot be edited or replaced.
   bool hasPaintSurface() const;
   std::shared_ptr<const AMPaintSurface> paintSurface() const;
+  // Avoid allocating a texture while rendering untouched or erased levels.
+  std::shared_ptr<const AMPaintSurface> paintedSurface() const;
+  bool setPaintPixels(const QImage &pixels, const std::string &sourceRevision);
   bool createPaintSurface(int resolution, const std::string &sourceRevision);
   bool removePaintSurface(const std::string &sourceRevision);
   std::shared_ptr<const otam::Mesh> mesh() const;

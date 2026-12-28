@@ -874,6 +874,73 @@ void testImageBasedLighting(ToonzScene &scene, TFx *column, TRasterFx *snapshot,
   fx.getInputPort(0)->setFx(column);
 }
 
+void testPatchPaint(TXsheet *xsheet, TXshAMLevel &level) {
+  const auto revision = level.revision();
+  require(level.createPaintSurface(1024, revision), "create paint surface");
+  const auto layer = level.paintSurface();
+  const auto mesh  = level.mesh();
+  require(layer && mesh && !mesh->triangles.empty(), "missing paint fixture");
+  TRasterFxP blank = makeAMLevelRenderFx(xsheet, 0, 0);
+
+  // Put one blue texel inside the red quad's first triangle, away from all
+  // vertices. The flat fixture has constant depth, so its centroid projects
+  // to the same barycentric coordinates in the camera view.
+  const auto uv    = otam::atlasUV(layer->layout, mesh->triangles.front());
+  const auto texel = [&](int axis) {
+    return int((uv[0][axis] + uv[1][axis] + uv[2][axis]) *
+               layer->layout.resolution / 3);
+  };
+  QImage pixels = layer->pixels;
+  pixels.setPixel(texel(0), texel(1), qRgb(0, 0, 255));
+  require(level.setPaintPixels(pixels, revision), "apply blue paint");
+  TRasterFxP blue = makeAMLevelRenderFx(xsheet, 0, 0);
+  pixels.setPixel(texel(0), texel(1), qRgb(0, 255, 0));
+  require(level.setPaintPixels(pixels, revision), "replace paint with green");
+  TRasterFxP green = makeAMLevelRenderFx(xsheet, 0, 0);
+  TRenderSettings settings;
+  require(blank && blue && green &&
+              blank->getAlias(0, settings) != blue->getAlias(0, settings) &&
+              blue->getAlias(0, settings) != green->getAlias(0, settings),
+          "paint edits reused the native render cache");
+  require(level.removePaintSurface(revision), "remove fixture paint");
+
+  const auto evaluate = [&](TRasterFx *fx) {
+    auto *source = dynamic_cast<T3DRenderSource *>(fx);
+    require(source, "paint snapshot lost native geometry");
+    const auto scene = evaluateEnvironment(*source, 0, settings);
+    require(
+        scene && scene->paint && scene->surfaceShader && scene->surfaceCount,
+        "paint snapshot lost its surface shader");
+    return scene;
+  };
+  const auto scene = evaluate(blue.getPointer());
+  const std::array<double, 3> center{{1. / 3, 1. / 3, 1. / 3}};
+  const auto mark     = scene->surfaceShader(0, center);
+  const auto neighbor = scene->surfaceShader(0, {{.6, .2, .2}});
+  const auto changed  = evaluate(green.getPointer())->surfaceShader(0, center);
+  require(mark.local[2] > .99 && mark.local[0] < .01 && mark.alpha == 1 &&
+              changed.local[1] > .99 && changed.local[2] < .01,
+          "repainting or removing the layer changed a saved snapshot");
+  require(neighbor.local[0] > .99 && neighbor.local[2] < .01,
+          "a small mark recolored the entire triangle");
+
+  // Place the first of the four software raster samples on the mark.
+  const auto &v = scene->triangles.at(0).vertices;
+  otglb::RenderTile tile;
+  tile.width = tile.height = 1;
+  tile.x                   = (v[0].x + v[1].x + v[2].x) / 3 - .25;
+  tile.y                   = (v[0].y + v[1].y + v[2].y) / 3 - .25;
+  require(otglb::renderTile(*scene, tile).at(0).b > .2,
+          "software renderer dropped a mark inside a triangle");
+  bool fallback = false;
+  try {
+    otglb::prepareLiveFrame(*scene);
+  } catch (const std::runtime_error &e) {
+    fallback = std::string(e.what()).find("Patch Painter") != std::string::npos;
+  }
+  require(fallback, "vertex-only Live Render would drop patch paint");
+}
+
 // This fixture has a single red patch. Change only its alpha, then compare
 // the live column and a render snapshot through linked material/light FX.
 void testMaterialOpacity(TXsheet *xsheet, TXshAMLevel &level,
@@ -1705,6 +1772,7 @@ int main(int argc, char **argv) {
             "expose model");
     auto *column = xsheet->getColumn(0)->getFx();
     require(isAMModelColumn(column), "native column classification");
+    testPatchPaint(xsheet, *level->getAMLevel());
     TRasterFxP environmentSnapshot = makeAMLevelRenderFx(xsheet, 0, 0);
     testGeneratedEnvironment(column);
     testEnvironment(scene, column, environmentSnapshot.getPointer(),

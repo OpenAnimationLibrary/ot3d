@@ -3,10 +3,15 @@
 #include "sceneviewer.h"
 #include <QSet>
 #include <QString>
+#include <map>
 #include <memory>
 
 class LiveRenderController;
 class QLabel;
+class QOpenGLTexture;
+namespace otam {
+struct PaintTexture;
+}
 namespace otglb {
 class LiveGpu;
 struct LiveFrame;
@@ -25,6 +30,10 @@ class HybridSceneViewer final : public SceneViewer {
   bool m_modelWireframe = true;
   std::unique_ptr<LiveRenderController> m_liveController;
   std::unique_ptr<otglb::LiveGpu> m_liveGpu;
+  using PaintKey = std::weak_ptr<const otam::PaintTexture>;
+  std::map<PaintKey, std::unique_ptr<QOpenGLTexture>, std::owner_less<PaintKey>>
+      m_paintTextures;
+  void bindPaint(const std::shared_ptr<const otam::PaintTexture> &paint);
   std::shared_ptr<const otglb::LiveFrame> m_liveFrame;
   std::shared_ptr<const otglb::RenderScene> m_editGeometry;
   TFx *m_editRoot = nullptr;

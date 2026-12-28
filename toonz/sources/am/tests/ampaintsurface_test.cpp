@@ -80,6 +80,68 @@ void testCorners(Model pad) {
   }
 }
 
+void testMappedMesh(Model pad) {
+  // A collapsed straight triangle, a curved triangle, a quad and a fan.
+  pad.patches           = {{24, {1, 3, 12, 26}, {}},
+                           {24, {1, 2, 7}, {}},
+                           {24, {1, 2, 7, 6}, {}},
+                           {1, {1, 2, 8, 12, 6}, {}}};
+  pad.points[0].bias[3] = 20;
+  const auto layout     = makePaintLayout(pad);
+  for (unsigned n : {1u, 4u}) {
+    const auto mesh = previewMesh(pad, {}, n);
+    check(mesh.triangles.size() == 1 + 8 * n * n, "Wrong triangle count");
+    std::array<double, 4> twiceArea{};
+    std::array<int, 4> corners{};
+    int centers = 0;
+    for (const auto &face : mesh.triangles) {
+      const auto &uv     = face.patchUV;
+      const auto &island = layout.islands.at(face.patch);
+      const auto atlas   = atlasUV(layout, face);
+      const auto &a = uv[0], &b = uv[1], &c = uv[2];
+      const auto signedArea =
+          (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+      check(signedArea > 0, "Collapsed or reversed triangle UVs");
+      twiceArea[face.patch] += signedArea;
+      for (int i = 0; i < 3; ++i) {
+        if (face.patch == 3 && uv[i][0] == .5 && uv[i][1] == .5) ++centers;
+        for (std::size_t j = 0; j < island.points.size(); ++j) {
+          const auto &cp = pad.points.at(island.points[j] - 1);
+          if (face.vertices[i] != pad.points[cp.head].position) continue;
+          check(atlas[i] == island.uv[j], "Wrong image corner for CP");
+          corners[face.patch] |= 1 << j;
+        }
+      }
+    }
+    check(corners == std::array<int, 4>{{15, 7, 15, 31}} && centers == 5,
+          "Some corners or the pentagon's common UV center were missing");
+    // The v1 pentagon is a triangle above a trapezoid with base width .625.
+    check(
+        twiceArea == std::array<double, 4>{{1, 1, 2, .375 + (1 + .625) * .625}},
+        "Tessellation changed the area of a paint island");
+  }
+}
+
+void testProjection() {
+  Mesh mesh;
+  Triangle face{};
+  face.vertices = {{{0, 0, 0}, {1, 0, 4}, {0, 1, 0}}};
+  face.patchUV  = {{{0, 0}, {1, 0}, {0, 1}}};
+  face.patch    = 6;
+  mesh.triangles.push_back(face);
+  const auto moved = transformed(mesh, translation(2, 3, 0));
+  check(moved.triangles[0].patchUV == face.patchUV, "Placement changed UVs");
+  // At Z=1 each cut lies a quarter of the way from A or C toward B.
+  const auto clipped = projected(moved, 0, 0, 0, 2, 1);
+  using UVs          = std::array<std::array<double, 2>, 3>;
+  check(
+      clipped.triangles.size() == 2 && clipped.triangles[0].patch == 6 &&
+          clipped.triangles[1].patch == 6 &&
+          clipped.triangles[0].patchUV == UVs{{{0, 0}, {.25, 0}, {.25, .75}}} &&
+          clipped.triangles[1].patchUV == UVs{{{0, 0}, {.25, .75}, {0, 1}}},
+      "Near clipping distorted a patch or lost its identity");
+}
+
 void testLimits(Model pad) {
   rejects({}, 2048);
   rejects(pad, 0);
@@ -106,6 +168,9 @@ int main() {
   const auto &pad = doc.models.front();
   testPad(pad);
   testCorners(pad);
+  testMappedMesh(pad);
+  testProjection();
   testLimits(pad);
-  std::cout << "PASS automatic paint surface topology, padding and limits\n";
+  std::cout
+      << "PASS paint surface topology, UVs, clipping, padding and limits\n";
 }

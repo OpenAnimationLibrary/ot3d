@@ -1,4 +1,5 @@
 #include "toonz/amlevelrender.h"
+#include "toonz/txshamlevel.h"
 #include "toonz/txshleveltypes.h"
 #include "hybridsceneviewer.h"
 
@@ -42,6 +43,7 @@
 #include <QDebug>
 #include <QOpenGLContext>
 #include <QOpenGLFunctions>
+#include <QOpenGLTexture>
 
 #include <algorithm>
 #include <exception>
@@ -66,6 +68,10 @@ public:
     m_functions = QOpenGLContext::currentContext()->functions();
     m_functions->glUseProgram(0);
     glPushAttrib(GL_ALL_ATTRIB_BITS);
+    m_functions->glActiveTexture(GL_TEXTURE0);
+    glMatrixMode(GL_TEXTURE);
+    glPushMatrix();
+    glLoadIdentity();
     glMatrixMode(GL_MODELVIEW);
     glPushMatrix();
     glDisable(GL_TEXTURE_2D);
@@ -89,6 +95,9 @@ public:
                                      GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
   }
   ~ModelDrawScope() {
+    glMatrixMode(GL_TEXTURE);
+    glPopMatrix();
+    glMatrixMode(GL_MODELVIEW);
     glPopMatrix();
     glMatrixMode(m_matrixMode);
     glPopAttrib();
@@ -148,6 +157,7 @@ HybridSceneViewer::HybridSceneViewer(ImageUtils::FullScreenWidget *parent)
           m_liveFailed = false;
         }
         if (!error.isEmpty()) {
+          m_liveFrame.reset();
           m_liveFailed = true;
           reportDiagnostic(error);
         }
@@ -199,8 +209,33 @@ HybridSceneViewer::~HybridSceneViewer() {
 void HybridSceneViewer::releaseLiveGpu() {
   if (!context()) return;
   makeCurrent();
+  m_paintTextures.clear();
   m_liveGpu->release();
   doneCurrent();
+}
+void HybridSceneViewer::bindPaint(
+    const std::shared_ptr<const otam::PaintTexture> &paint) {
+  if (!paint) {
+    glDisable(GL_TEXTURE_2D);
+    return;
+  }
+  // Each immutable image is uploaded once per viewer context. GL_DECAL
+  // blends straight paint RGB over the palette and keeps model opacity.
+  auto &texture = m_paintTextures[paint];
+  if (!texture) {
+    texture = std::make_unique<QOpenGLTexture>(
+        paint->pixels, QOpenGLTexture::DontGenerateMipMaps);
+    texture->setMinMagFilters(QOpenGLTexture::Nearest, QOpenGLTexture::Nearest);
+    texture->setWrapMode(QOpenGLTexture::ClampToEdge);
+  }
+  if (!texture->isStorageAllocated()) {
+    glDisable(GL_TEXTURE_2D);
+    reportDiagnostic(tr("Unable to upload patch paint. Use Preview."));
+    return;
+  }
+  texture->bind();
+  glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_DECAL);
+  glEnable(GL_TEXTURE_2D);
 }
 void HybridSceneViewer::invalidateLive(bool cancelPreparation) {
   m_editGeometry.reset();
@@ -272,6 +307,7 @@ bool HybridSceneViewer::drawLive() {
       m_liveFailed = true;
       setLiveStatus(QString::fromStdWString(e.getMessage()));
     } catch (const std::exception &e) {
+      m_liveFrame.reset();
       m_liveFailed = true;
       setLiveStatus(QString::fromUtf8(e.what()));
     }
@@ -362,6 +398,7 @@ void HybridSceneViewer::drawScene() {
   };
   struct Translucent {
     const otam::Triangle *face;
+    const otam::Mesh *mesh;
     float alpha;
     double depth = 0;
   };
@@ -565,7 +602,8 @@ void HybridSceneViewer::drawScene() {
           for (const auto &t : snapshot->triangles) {
             if (t.opacity <= 0) continue;
             if (t.opacity < 1)
-              translucent.push_back({&t, float(t.opacity * opacity)});
+              translucent.push_back(
+                  {&t, snapshot.get(), float(t.opacity * opacity)});
             includeDepth(t);
           }
         }
@@ -610,6 +648,12 @@ void HybridSceneViewer::drawScene() {
       reportDiagnostic(QString::fromUtf8(error.what()));
     }
   }
+  for (auto it = m_paintTextures.begin(); it != m_paintTextures.end();) {
+    if (it->first.expired())
+      it = m_paintTextures.erase(it);
+    else
+      ++it;
+  }
   if (items.empty()) return;
 
   // Camera-projected native meshes store reciprocal depth, which can span
@@ -622,6 +666,22 @@ void HybridSceneViewer::drawScene() {
       spreadDepth ? 2000.0 / std::max(depthSpan, 1e-6) : 1;
 
   ModelDrawScope scope;
+  // The camera path has already divided by depth. Supply reciprocal depth
+  // as Q so the texture stays fixed under perspective and near clipping.
+  const auto texCoord = [](const std::array<double, 2> &uv, double q) {
+    glTexCoord4d(uv[0] * q, uv[1] * q, 0, q);
+  };
+  const auto drawNative = [&](const otam::Triangle &t, const otam::Mesh &mesh,
+                              float alpha) {
+    glColor4f(t.color[0], t.color[1], t.color[2], alpha);
+    std::array<std::array<double, 2>, 3> uv;
+    if (mesh.paint) uv = otam::atlasUV(mesh.paint->layout, t);
+    for (int i = 0; i < 3; ++i) {
+      const auto &p = t.vertices[i];
+      if (mesh.paint) texCoord(uv[i], view3D ? 1.0 : p[2]);
+      glVertex3d(p[0], p[1], (p[2] - depthCenter) * depthScale);
+    }
+  };
   for (const auto &item : items) {
     glPushMatrix();
     if (!view3D) tglMultMatrix(getViewMatrix());
@@ -637,6 +697,7 @@ void HybridSceneViewer::drawScene() {
       }
       glPolygonMode(GL_FRONT_AND_BACK,
                     (m_modelWireframe || source.wireframe) ? GL_LINE : GL_FILL);
+      bindPaint(source.paint);
       glBegin(GL_TRIANGLES);
       for (std::size_t i = 0; i < source.triangles.size();
            i += item.sourceStride) {
@@ -645,7 +706,11 @@ void HybridSceneViewer::drawScene() {
         glColor4f((1 - f[0]) * triangle.color[0] + f[0],
                   (1 - f[1]) * triangle.color[1] + f[1],
                   (1 - f[2]) * triangle.color[2] + f[2], float(item.opacity));
-        for (const auto &v : triangle.vertices) {
+        for (int k = 0; k < 3; ++k) {
+          const auto &v = triangle.vertices[k];
+          if (source.paint)
+            texCoord(triangle.uv[k],
+                     !view3D && source.surfacePerspective ? v.depth : 1.);
           if (view3D) {
             auto point    = source.unprojectPoint(v);
             const auto &a = item.placement;
@@ -682,10 +747,11 @@ void HybridSceneViewer::drawScene() {
           glVertex3dv(p.data());
       }
     };
+    bindPaint(item.native ? item.native->paint : nullptr);
     glBegin(GL_TRIANGLES);
     if (item.native) {
       for (const auto &t : item.native->triangles)
-        if (t.opacity >= 1) drawFace(t);
+        if (t.opacity >= 1) drawNative(t, *item.native, float(item.opacity));
     } else {
       for (const auto &t : item.geometry->triangles) drawFace(t);
     }
@@ -710,12 +776,15 @@ void HybridSceneViewer::drawScene() {
   // depth mask, blending and matrices before any subsequent 2D drawing.
   glDepthMask(GL_FALSE);
   glPolygonMode(GL_FRONT_AND_BACK, m_modelWireframe ? GL_LINE : GL_FILL);
-  glBegin(GL_TRIANGLES);
+  const otam::Mesh *bound = nullptr;
   for (const auto &entry : translucent) {
-    const auto &t = *entry.face;
-    glColor4f(t.color[0], t.color[1], t.color[2], entry.alpha);
-    for (const auto &p : t.vertices)
-      glVertex3d(p[0], p[1], (p[2] - depthCenter) * depthScale);
+    if (!bound || bound->paint != entry.mesh->paint) {
+      if (bound) glEnd();
+      bound = entry.mesh;
+      bindPaint(bound->paint);
+      glBegin(GL_TRIANGLES);
+    }
+    drawNative(*entry.face, *entry.mesh, entry.alpha);
   }
   glEnd();
 }

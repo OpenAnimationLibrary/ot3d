@@ -11,8 +11,6 @@ using UV = std::array<double, 2>;
 // and the five sectors of a pentagon can fan out from the island center.
 constexpr UV triangle[] = {{0, 0}, {1, 0}, {0, 1}};
 constexpr UV quad[]     = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
-constexpr UV pentagon[] = {
-    {.5, 0}, {1, .375}, {.8125, 1}, {.1875, 1}, {0, .375}};
 
 constexpr int gutter  = 2;
 constexpr int minTile = 2 * gutter + 4;
@@ -74,7 +72,7 @@ PaintLayout makePaintLayout(const Model &model, int resolution) {
           corners.begin() + i)
         throw std::runtime_error("A paint patch repeats a nonadjacent corner.");
 
-    const auto shape = n == 3 ? triangle : n == 4 ? quad : pentagon;
+    const auto shape = n == 3 ? triangle : n == 4 ? quad : paintPentagon;
     const auto x = p % side, y = p / side;
     const double left = edge(x) + gutter + .5, top = edge(y) + gutter + .5;
     const double right  = edge(x + 1) - gutter - .5;
@@ -88,6 +86,25 @@ PaintLayout makePaintLayout(const Model &model, int resolution) {
     }
     result.islands.push_back(std::move(island));
   }
+  return result;
+}
+
+std::array<UV, 3> atlasUV(const PaintLayout &layout, const Triangle &face) {
+  const auto &island = layout.islands.at(face.patch);
+  if (island.patch != face.patch || island.uv.empty())
+    throw std::runtime_error("Paint island does not match its patch.");
+  // Every v1 shape touches all four sides of the usable tile. Read its
+  // padded bounds from the binding, independent of image resolution.
+  UV lo = island.uv.front(), hi = lo;
+  for (const auto &uv : island.uv)
+    for (int axis = 0; axis < 2; ++axis) {
+      lo[axis] = std::min(lo[axis], uv[axis]);
+      hi[axis] = std::max(hi[axis], uv[axis]);
+    }
+  auto result = face.patchUV;
+  for (auto &uv : result)
+    for (int axis = 0; axis < 2; ++axis)
+      uv[axis] = lo[axis] + uv[axis] * (hi[axis] - lo[axis]);
   return result;
 }
 }  // namespace otam

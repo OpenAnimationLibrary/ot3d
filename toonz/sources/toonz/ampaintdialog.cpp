@@ -239,7 +239,7 @@ int chooseAMPaintSurface(QWidget *parent, const otam::Document &document,
       note->setText(
           savedResolution
               ? QObject::tr(
-                    "This level already has a transparent OT3D paint surface. "
+                    "This level already has an OT3D paint surface. "
                     "Select a patch in either view to inspect its mapping.")
               : QObject::tr("Create a transparent surface for all %1 patches "
                             "on this level? All exposures share it. The model "
