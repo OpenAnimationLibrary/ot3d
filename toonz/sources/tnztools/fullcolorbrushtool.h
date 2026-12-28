@@ -102,6 +102,10 @@ public:
   void updateWorkAndBackupRasters(const TRect &rect);
 
   void initPresets();
+  const std::set<BrushData> &presets() {
+    if (!m_presetsLoaded) initPresets();
+    return m_presetsManager.presets();
+  }
   void loadPreset();
   void addPreset(QString name);
   void removePreset();

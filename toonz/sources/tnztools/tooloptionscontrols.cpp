@@ -322,6 +322,19 @@ ToolOptionCombo::ToolOptionCombo(TTool *tool, TEnumProperty *property,
   // synchronize the state with the same widgets in other tool option bars
   if (toolHandle) {
     connect(this, SIGNAL(activated(int)), toolHandle, SIGNAL(toolChanged()));
+    if (tool->getTargetType() == TTool::AMModel &&
+        property->getId() == "BrushPreset") {
+      setToolTip(
+          tr("Choose a Raster Brush preset. Save presets on a Raster "
+             "level. Patch Painter uses the round brush settings and "
+             "keeps your paint color."));
+      // Cached option bars must pick up additions, renames and removals
+      // from the 2D tool, even if only the order of entries changed.
+      connect(toolHandle, &ToolHandle::toolSwitched, this,
+              [this, toolHandle, tool] {
+                if (toolHandle->getTool() == tool) loadEntries();
+              });
+    }
   }
 }
 

@@ -62,14 +62,50 @@ void checkViewerPaintStroke() {
   check(tap.add(pixels, center, 8, 1) && pixels.pixel(256, 256) == ink.rgb(),
         "stronger pressure did not replace prior coverage");
   AMPaintStroke eraser(mesh, layout, false, Tool::Eraser, Qt::transparent,
-                       false);
+                       false, 0., true);
   check(eraser.add(pixels, center, 8, .5) &&
             pixels.pixel(256, 256) == qRgba(127, 0, 0, 127) &&
             eraser.add(pixels, center, 8, 1) && pixels == blank,
         "pressure erasure lost premultiplied alpha");
 
+  pixels = blank;
+  AMPaintStroke empty(mesh, layout, false, Tool::Brush, ink, false, 1., true);
+  check(!empty.add(pixels, center, 32, 1) && empty.takeDirty().isEmpty() &&
+            pixels.constBits() == blank.constBits(),
+        "Lock Alpha modified an unpainted surface");
+  pixels.setPixel(256, 256, qRgba(0, 128, 0, 128));
+  pixels.setPixel(257, 256, qRgb(0, 0, 255));
+  AMPaintStroke recolor(mesh, layout, false, Tool::Brush, ink, false, 1., true);
+  check(recolor.add(pixels, center, 32, .5) &&
+            pixels.pixel(256, 256) == qRgba(64, 64, 0, 128) &&
+            pixels.pixel(257, 256) == qRgb(128, 0, 127) &&
+            !recolor.add(pixels, center, 32, .5) &&
+            recolor.add(pixels, center, 32, 1) &&
+            pixels.pixel(256, 256) == qRgba(128, 0, 0, 128) &&
+            pixels.pixel(257, 256) == ink.rgb() && !pixels.pixel(258, 256),
+        "Lock Alpha failed to preserve the original paint coverage");
+
+  pixels = blank;
+  // The center, inner ramp and outer ramp of a 50% hardness round dab.
+  AMPaintStroke soft(mesh, layout, false, Tool::Brush, ink, false, .5);
+  check(soft.add(pixels, center, 32, 1) &&
+            pixels.pixel(256, 256) == qRgba(236, 0, 0, 236) &&
+            qAlpha(pixels.pixel(288, 256)) == 199 &&
+            qAlpha(pixels.pixel(312, 256)) == 81 && !pixels.pixel(322, 256) &&
+            !pixels.pixel(768, 256) && !soft.add(pixels, center, 32, 1),
+        "soft dab lost its hardness profile or accumulated opacity");
+  pixels = blank;
+  AMPaintStroke sweep(mesh, layout, false, Tool::Brush, ink, false, 0.);
+  check(sweep.add(pixels, {32, 64}, 16, .25) &&
+            sweep.add(pixels, {96, 64}, 48, .75) &&
+            qAlpha(pixels.pixel(256, 256)) == 115 &&
+            qAlpha(pixels.pixel(256, 288)) == 85 &&
+            qAlpha(pixels.pixel(256, 312)) == 24 && !pixels.pixel(256, 322),
+        "soft pressure drag lost its interpolated size, opacity or falloff");
+
+  pixels = blank;
   AMPaintStroke fill(mesh, layout, false, Tool::Fill, QColor(0, 255, 0, 120),
-                     false);
+                     false, 0., true);
   check(fill.add(pixels, center, 1, 1) &&
             pixels.pixel(2, 2) == qRgba(0, 120, 0, 120) &&
             pixels.pixel(509, 509) == qRgba(0, 120, 0, 120) &&

@@ -121,13 +121,18 @@ void scan(const QRect &box, qint64 &budget, Visit visit) {
 
 AMPaintStroke::AMPaintStroke(const otam::Mesh &screen,
                              const otam::PaintLayout &layout, bool perspective,
-                             Tool tool, QColor color, bool lock)
+                             Tool tool, QColor color, bool lock,
+                             double hardness, bool lockAlpha)
     : m_mesh(screen)
     , m_layout(layout)
     , m_perspective(perspective)
     , m_tool(tool)
     , m_color(color)
-    , m_lock(lock) {
+    , m_lock(lock)
+    , m_hardness(tool == Tool::Brush && std::isfinite(hardness)
+                     ? std::clamp(hardness, 0., 1.)
+                     : 1.)
+    , m_lockAlpha(tool == Tool::Brush && lockAlpha) {
   const int n = layout.resolution;
   if (n < 64 || n > 4096 || n % 64)
     throw std::runtime_error("Invalid paint surface size.");
@@ -157,6 +162,8 @@ bool AMPaintStroke::write(QImage &pixels, int x, int y, double opacity) {
   const int alpha  = qRound(opacity * (erase ? 255 : m_color.alpha()));
   if (!alpha || x < 0 || y < 0 || x >= pixels.width() || y >= pixels.height())
     return false;
+  // Skip transparent texels before allocating coverage or detaching pixels.
+  if (m_lockAlpha && !qAlpha(pixels.pixel(x, y))) return false;
   auto &tile = m_tiles[(y / 64) * (pixels.width() / 64) + x / 64];
   if (!tile) tile = std::make_unique<Tile>();
   const int i = (y % 64) * 64 + x % 64;
@@ -165,8 +172,13 @@ bool AMPaintStroke::write(QImage &pixels, int x, int y, double opacity) {
   if (!tile->coverage[i]) tile->original[i] = dst;
   tile->coverage[i] = uchar(alpha);
   const auto old    = tile->original[i];
-  auto blend        = [&](int a, int b) {
-    return (a * (255 - alpha) + (erase ? 0 : b * alpha) + 127) / 255;
+  // Lock Alpha uses source-atop. Premultiply the new color by the original
+  // paint alpha and round only once, even for very faint paint.
+  const int dstWeight = (255 - alpha) * 255;
+  const int srcWeight = alpha * (erase ? 0 : (m_lockAlpha ? qAlpha(old) : 255));
+  auto blend          = [&](int a, int b) {
+    constexpr int scale = 255 * 255;
+    return (a * dstWeight + b * srcWeight + scale / 2) / scale;
   };
   const auto next = qRgba(
       blend(qRed(old), m_color.red()), blend(qGreen(old), m_color.green()),
@@ -185,7 +197,11 @@ bool AMPaintStroke::add(QImage &pixels, QPointF point, double diameter,
       pixels.size() != QSize(size, size))
     return false;
   const double radius = std::clamp(diameter * .5, .71, 512.);
-  opacity             = std::clamp(opacity, 0., 1.);
+  // Match FullColorBrushTool::applyClassicToonzBrushSettings. Scale the
+  // opacity once, including the texel directly under the cursor.
+  const double h2       = m_hardness * m_hardness;
+  const double hardness = .5 + .5 * h2;
+  opacity               = std::clamp(opacity, 0., 1.) * (.9 + .1 * h2);
   qint64 budget       = 96000000;
   bool changed        = false;
   if (!m_pressed) {
@@ -223,22 +239,27 @@ bool AMPaintStroke::add(QImage &pixels, QPointF point, double diameter,
   };
   const auto delta    = point - m_last;
   const double length = QPointF::dotProduct(delta, delta);
+  // The classic round dab in mypainthelpers.hpp uses two linear ramps
+  // in squared distance. Apply them in screen space before UV projection.
+  const auto dab = [&](QPointF offset, double r, double power) {
+    const double d2 = QPointF::dotProduct(offset, offset);
+    if (d2 > r * r) return 0.;
+    if (hardness == 1.) return power;
+    const double d = d2 / (r * r);
+    return power * (d < hardness ? 1. - d * (1. - hardness) / hardness
+                                 : (1. - d) * hardness / (1. - hardness));
+  };
   const auto coverage = [&](QPointF p) {
     const auto offset = p - m_last;
     const double t =
         length ? std::clamp(QPointF::dotProduct(offset, delta) / length, 0., 1.)
                : 1.;
-    const auto diff = offset - delta * t;
-    const double r  = m_radius + t * (radius - m_radius);
-    double power    = QPointF::dotProduct(diff, diff) <= r * r
-                          ? m_opacity + t * (opacity - m_opacity)
-                          : 0.;
+    const double power =
+        dab(offset - delta * t, m_radius + t * (radius - m_radius),
+            m_opacity + t * (opacity - m_opacity));
     // A sudden pressure increase during a tiny move still deposits the
     // entire circular dab, including the half behind the cursor.
-    const auto end = p - point;
-    if (QPointF::dotProduct(end, end) <= radius * radius)
-      power = std::max(power, opacity);
-    return power;
+    return std::max(power, dab(p - point, radius, opacity));
   };
   // Bound scratch memory even for long drags. Depth includes all faces
   // when locked, so a different patch can still obscure the starting one.

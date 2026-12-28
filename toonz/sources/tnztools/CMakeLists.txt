@@ -42,6 +42,7 @@ set(HEADERS
     ../include/tools/cursormanager.h
     ../include/tools/cursors.h
     ../include/tools/levelselection.h
+    ../include/tools/rasterbrushpreset.h
     ../include/tools/rasterselection.h
     ../include/tools/strokeselection.h
     ../include/tools/vectoralignment.h
