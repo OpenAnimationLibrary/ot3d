@@ -41,6 +41,41 @@ world-space editing and model picking are NOT implemented; select via Xsheet.
 The existing planar handles continue to edit XY/Z and Rz. Do not interpret their
 2D outlines as the full 3D bounding box.
 
+### Prepare a paint surface in Patch Painter
+
+Use [SculptPad.mdl](samples/SculptPad.mdl) to try this with a model that has
+16 patches and no baked surface.
+
+1. Select an exposed A:M cell in the top Xsheet. Stop playback, turn Preview
+   off and use an unlocked, visible column. Right-click the Viewer and choose
+   **Patch Painter...**.
+2. The left preview shows the editable model before animation and stage
+   placement. Choose a side or click a patch. Its matching area lights up
+   in the OT3D layout on the right. Click either view or enter a zero-based
+   patch number to change the selection. Use a different side if the selected
+   patch is hidden.
+3. Choose a resolution of 1024, 2048 (default) or 4096 pixels per side. The
+   proposed layout gives each patch a separate padded region. **Cancel**
+   leaves the level unchanged. **Create Paint Surface** creates one transparent
+   layer shared by all exposures of this level. Undo and Redo apply to creation.
+4. Save the scene and reopen Patch Painter to inspect the saved layout. The
+   scene stores the source revision, resolution and packing version. OT3D
+   reconstructs the blank layer on demand. If the model file changes, restore
+   the original file to use its saved surface again.
+
+For models with decals, green indicates a matching source stamp and gray
+indicates no confirmed match. Coverage combines recognized stamp records
+across decals, including partial projections. OT3D checks control point
+identities and reports ambiguous or unsupported records separately. This
+check does not load images or verify that the files are present.
+
+This first stage prepares the surface. Brush and Fill support, display of
+source decal images and texture export are future work. The layout preview
+shows patch IDs and coverage, so the colors you see there do not change the
+render. The original model and image files stay untouched.
+Older OT3D builds may reject scenes containing the new surface record. Save a
+copy if the scene also needs to open in an earlier build.
+
 ### Control Point Editor
 
 Select an exposed A:M cell in the top Xsheet, turn off Preview and choose
