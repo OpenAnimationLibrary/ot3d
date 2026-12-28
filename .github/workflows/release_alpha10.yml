@@ -172,6 +172,8 @@ jobs:
 
           ### Verification
 
+          Use desktop OpenGL with a working graphics driver. On a [Windows Hyper-V test runner](https://github.com/{repo}/actions/runs/52235564549), alpha.9 and alpha.10 both exited during startup with the default display driver. Both stayed responsive using Mesa desktop OpenGL. The startup check uses Mesa on the runner only. The portable ZIP uses your system driver.
+
           The Windows build ran native scene save/reopen, A:M, camera, GLB, OpenEXR and spatial FX tests. Release checks cover the portable ZIP, startup on Windows and the uploaded SHA-256 checksum. Interactive drawing with mouse and pen, dragging in different views and editing real projects still need hands-on testing. See `BUILD_INFO.json` for the toolchain and source details.
 
           [Source](https://github.com/{repo}/commit/{sha}) · [Windows build]({run['html_url']}) · [Package and startup checks](https://github.com/{repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}) · [Changes since alpha.9](https://github.com/{repo}/compare/ot3d-v0.1.0-alpha.9...{sha})
@@ -196,6 +198,7 @@ jobs:
                       support_matrix='OT3D-docs/COMPATIBILITY.md',
                       openexr_version='3.5.5', imath_version='3.2.3',
                       am_tests=am_run['html_url'],
+                      startup_renderer='Mesa 26.3.3 llvmpipe (CI only)',
                       manual_acceptance_pending=['Brush drawing with mouse and pen', 'motion path dragging and units',
                                                  'flocking and sculpt editing', 'paint surface setup',
                                                  'deep and layered EXR in production scenes', 'Undo/Redo'],
@@ -243,6 +246,20 @@ jobs:
       - uses: actions/download-artifact@v6
         with:
           name: ${{ env.PACKAGE }}
+      - name: Prepare a desktop OpenGL driver for the Hyper-V runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = Join-Path $env:RUNNER_TEMP 'mesa-msvc.7z'
+          curl.exe -fLsS --retry 2 -o $archive 'https://github.com/pal1000/mesa-dist-win/releases/download/26.3.3/mesa3d-26.3.3-release-msvc.7z'
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash $archive -Algorithm SHA256).Hash -ne '13e1eac06eae95235d9fc539479e76249aae620073db2a9f3724c25a4d92f48c') {
+            throw 'Could not verify the Mesa driver archive'
+          }
+          $driverDir = Join-Path $env:RUNNER_TEMP 'ci-mesa'
+          7z x $archive "-o$driverDir" 'x64/opengl32.dll' 'x64/libgallium_wgl.dll' -y
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot extract Mesa' }
+          Get-ChildItem "$driverDir\x64" -File | Select-Object -ExpandProperty Name
+          if (!(Test-Path "$driverDir\x64\opengl32.dll")) { throw 'Missing desktop GL driver' }
       - name: Verify the final ZIP and launch the extracted portable application
         env:
           EXPECTED_SHA256: ${{ needs.package.outputs.digest }}
@@ -263,6 +280,20 @@ jobs:
             throw 'Portable resources are missing.'
           }
           $exe = Join-Path $smokeDir 'Opentoonz.exe'
+          # Provide desktop OpenGL only to this VM. No driver is added to the release.
+          $mesa = Join-Path $env:RUNNER_TEMP 'ci-mesa\x64'
+          foreach ($dll in 'opengl32.dll','libgallium_wgl.dll') {
+            [IO.File]::Copy((Join-Path $mesa $dll), (Join-Path $smokeDir $dll), $false)
+          }
+          foreach ($app in 'Opentoonz.exe','tconverter.exe') {
+            $target = Join-Path $smokeDir $app
+            if (Test-Path -LiteralPath $target) {
+              [IO.File]::Open("$target.local", [IO.FileMode]::CreateNew).Dispose()
+            }
+          }
+          $env:QT_OPENGL = 'desktop'
+          $env:QT_OPENGL_DLL = 'opengl32.dll'
+          $env:GALLIUM_DRIVER = 'llvmpipe'
           $startupTime = Get-Date
           $process = Start-Process -FilePath $exe -WorkingDirectory $smokeDir -PassThru
           try {
@@ -278,13 +309,18 @@ jobs:
               throw 'OT3D did not open its main window.'
             }
             Write-Host "Initial OT3D window: $($process.MainWindowTitle), PID $($process.Id)"
-            Start-Sleep -Seconds 5
+            Start-Sleep -Seconds 20
             $process.Refresh()
             if ($process.HasExited -or $process.MainWindowHandle -eq 0 -or
                 $process.MainWindowTitle -notmatch 'OT3D Experimental' -or
                 $process.MainWindowTitle -match 'crash|fatal error') {
               throw 'OT3D failed its startup smoke test.'
             }
+            $driver = Join-Path $smokeDir 'libgallium_wgl.dll'
+            if (-not $process.Responding -or $process.Modules.FileName -notcontains $driver) {
+              throw 'Could not confirm a responsive main window using Mesa desktop OpenGL'
+            }
+            Write-Host "Verified 20 seconds on Mesa desktop OpenGL."
             Write-Host "Launched portable OT3D: $($process.MainWindowTitle)"
           } catch {
             $startupError = $_
@@ -292,7 +328,7 @@ jobs:
             Write-Host "Startup failure: PID $($process.Id), exited=$($process.HasExited), title=$($process.MainWindowTitle)"
             if ($process.HasExited) { Write-Host "Exit code: $($process.ExitCode)" }
             Start-Sleep -Seconds 6
-            Get-ChildItem -Path $smokeDir -Recurse -File -Include '*.log','*crash*.txt' |
+            Get-ChildItem -Path $smokeDir,"$env:LOCALAPPDATA\OpenToonz" -ErrorAction SilentlyContinue -Recurse -File -Include '*.log','*crash*.txt' |
               Where-Object { $_.LastWriteTime -ge $startupTime } |
               ForEach-Object { Write-Host $_.Name; Get-Content $_.FullName -Tail 35 }
             Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion | Format-Table
