@@ -121,12 +121,14 @@ void translateBone(BoneTransform &pose, int axis, double distance) {
                    -MaxTranslation, MaxTranslation);
 }
 
-bool canFlock(const NativeBone &bone) {
-  return std::hypot(bone.tip[0], bone.tip[1], bone.tip[2]) > 1e-9;
+bool canFlock(const NativeBone &bone, FlockMode mode) {
+  return mode == FlockMode::Translate ||
+         std::hypot(bone.tip[0], bone.tip[1], bone.tip[2]) > 1e-9;
 }
 
 bool BoneFlock::operator==(const BoneFlock &b) const {
-  return enabled == b.enabled && enforcement == b.enforcement &&
+  return mode == b.mode && maxTranslation == b.maxTranslation &&
+         enabled == b.enabled && enforcement == b.enforcement &&
          separation == b.separation && alignment == b.alignment &&
          cohesion == b.cohesion && attraction == b.attraction &&
          damping == b.damping && spacing == b.spacing &&
@@ -146,13 +148,17 @@ double BoneFlock::strength(double frame) const {
 namespace {
 double length(const Vec3 &v) { return std::hypot(v[0], v[1], v[2]); }
 
+// Invert only the rigid basis. A displacement has no translation.
+Vec3 addLocalOffset(Vec3 result, const Matrix &base, const Vec3 &offset) {
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) result[i] += base[4 * j + i] * offset[j];
+  return result;
+}
+
 // A swing about the pivot, with no twist. The imported tip need not be +Z.
 Quaternion swing(const Vec3 &tip, const Matrix &base, const Vec3 &offset,
                  double limit, double strength) {
-  Vec3 target = tip;
-  // Invert only the rigid basis. A displacement has no translation.
-  for (int i = 0; i < 3; ++i)
-    for (int j = 0; j < 3; ++j) target[i] += base[4 * j + i] * offset[j];
+  const auto target = addLocalOffset(tip, base, offset);
   const Vec3 axis{tip[1] * target[2] - tip[2] * target[1],
                   tip[2] * target[0] - tip[0] * target[2],
                   tip[0] * target[1] - tip[1] * target[0]};
@@ -177,6 +183,37 @@ PosedBone localPose(const NativeBone &bone, const BoneAnimation *animation,
           true};
 }
 
+// Each selected pivot owns its model-space displacement. Subtract any
+// displacement it will inherit from the closest selected ancestor, then
+// convert the residual vector to parent space. Unselected children follow
+// their parent through normal forward kinematics.
+void translateFlock(const Model &model, const std::vector<int> &members,
+                    const std::map<int, Matrix> &hierarchy,
+                    const std::vector<otflock::Agent> &agents, double limit,
+                    double strength, std::vector<PosedBone> &poses) {
+  std::map<int, Vec3> shifts;
+  for (std::size_t j = 0; j < members.size(); ++j) {
+    const int i            = members[j];
+    auto delta             = agents[j].offset;
+    const double magnitude = length(delta);
+    const double gain = strength * (magnitude > limit ? limit / magnitude : 1);
+    for (auto &component : delta) component *= gain;
+    shifts.emplace(i, delta);
+
+    const int parent = model.bones[i].parent;
+    for (int p = parent; p >= 0; p = model.bones[p].parent) {
+      const auto ancestor = shifts.find(p);
+      if (ancestor == shifts.end()) continue;
+      for (int k = 0; k < 3; ++k) delta[k] -= ancestor->second[k];
+      break;
+    }
+    if (delta == Vec3{}) continue;
+    if (parent >= 0) delta = addLocalOffset({}, hierarchy.at(parent), delta);
+    for (int k = 0; k < 3; ++k) poses[i].frame[4 * k + 3] += delta[k];
+    poses[i].animated = true;
+  }
+}
+
 // Rebuild a short history from authored poses, never from the last rendered
 // frame. Seeking, subframes and parallel render requests then agree. Only
 // the selected bones and their ancestors need historical transforms.
@@ -184,9 +221,10 @@ void applyFlock(const Model &model, const BoneAnimation &animation,
                 double frame, std::vector<PosedBone> &poses) {
   const auto &flock     = animation.flock;
   const double strength = flock.strength(frame);
+  const bool translate  = flock.mode == FlockMode::Translate;
   if (!flock.enabled || flock.members.size() < 2 ||
       flock.members.size() > MaxFlockMembers || !std::isfinite(frame) ||
-      strength <= 0 || flock.maxAngle <= 0)
+      strength <= 0 || (translate ? flock.maxTranslation : flock.maxAngle) <= 0)
     return;
   std::vector<int> members;
   // Native bones are ordered parent first. Keep history separate from the
@@ -195,7 +233,7 @@ void applyFlock(const Model &model, const BoneAnimation &animation,
   for (int i = 0; i < int(model.bones.size()); ++i) {
     const auto &bone = model.bones[i];
     if (!flock.members.count(bone.path)) continue;
-    if (!canFlock(bone)) return;
+    if (!canFlock(bone, flock.mode)) return;
     members.push_back(i);
     for (int j = i; j >= 0; j = model.bones[j].parent)
       if (!hierarchy.try_emplace(j).second) break;
@@ -216,6 +254,11 @@ void applyFlock(const Model &model, const BoneAnimation &animation,
       const int i       = members[j];
       auto &agent       = agents[j];
       const auto &basis = hierarchy.at(i);
+      if (translate) {
+        agent.sampleMotion(transform(basis, {}), flock.spacing,
+                           back == history - 1);
+        continue;
+      }
       const auto &tip   = model.bones[i].tip;
       agent.anchor      = transform(basis, tip);
       agent.scale       = length(tip);
@@ -224,6 +267,10 @@ void applyFlock(const Model &model, const BoneAnimation &animation,
     }
     otflock::step(agents, flock);
   }
+
+  if (translate)
+    return translateFlock(model, members, hierarchy, agents,
+                          flock.maxTranslation, strength, poses);
 
   const double limit = flock.maxAngle * std::acos(-1.) / 180;
   for (std::size_t j = 0; j < members.size(); ++j) {
@@ -287,7 +334,8 @@ void checkFlock(const BoneFlock &f, std::size_t count, std::size_t keys) {
       !fraction(f.alignment) || !fraction(f.cohesion) ||
       !fraction(f.attraction) || !fraction(f.damping) ||
       !(f.spacing >= 0.0001 && f.spacing <= 1e6) ||
-      !(f.maxAngle >= 0 && f.maxAngle <= 180))
+      !(f.maxAngle >= 0 && f.maxAngle <= 180) ||
+      !(f.maxTranslation >= 0 && f.maxTranslation <= 1e6))
     throw std::runtime_error("A:M: invalid bone flock settings");
 }
 
@@ -321,11 +369,18 @@ BoneAnimation readBoneAnimation(const std::string &source) {
   in.imbue(std::locale::classic());
 
   int version;
-  if (!(in >> version) || (version != 1 && version != 2))
+  if (!(in >> version) || version < 1 || version > 3)
     throw std::runtime_error("A:M: unsupported bone animation version");
 
   BoneAnimation result;
-  if (version == 2) readFlock(in, result.flock);
+  if (version == 3) {
+    std::string mode;
+    if (!(in >> mode >> result.flock.maxTranslation) ||
+        (mode != "translate" && mode != "rotate"))
+      throw std::runtime_error("A:M: invalid bone flock mode or limit");
+    if (mode == "translate") result.flock.mode = FlockMode::Translate;
+  }
+  if (version >= 2) readFlock(in, result.flock);
   std::size_t entries = 0;
   while (in >> std::ws && in.peek() != std::char_traits<char>::eof()) {
     std::string path;
@@ -354,8 +409,15 @@ std::string writeBoneAnimation(const BoneAnimation &animation) {
     out << "1\n";
   } else {
     checkFlock(f, f.members.size(), f.keys.size());
-    out << "2\n"
-        << f.enabled << ' ' << f.enforcement << ' ' << f.separation << ' '
+    // Keep rotation-only scenes compatible with the original constraint.
+    if (f.mode == FlockMode::Rotate &&
+        f.maxTranslation == BoneFlock{}.maxTranslation)
+      out << "2\n";
+    else
+      out << "3\n"
+          << (f.mode == FlockMode::Translate ? "translate" : "rotate") << ' '
+          << f.maxTranslation << '\n';
+    out << f.enabled << ' ' << f.enforcement << ' ' << f.separation << ' '
         << f.alignment << ' ' << f.cohesion << ' ' << f.attraction << ' '
         << f.damping << ' ' << f.spacing << ' ' << f.maxAngle << ' '
         << f.members.size() << ' ' << f.keys.size() << '\n';

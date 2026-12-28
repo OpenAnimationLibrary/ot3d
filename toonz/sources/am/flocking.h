@@ -16,9 +16,12 @@ struct Settings {
 
 struct Agent {
   Vector anchor{};   // Unconstrained position at this sample.
-  Vector heading{};  // Unit direction, or zero for undirected points.
+  Vector heading{};  // Direction or relative motion, magnitude at most one.
   double scale = 1;  // Converts a change in heading to a displacement.
   Vector offset{}, velocity{};  // Relative to the animated anchor.
+
+  // For points without a facing direction, align by their authored motion.
+  void sampleMotion(const Vector &position, double spacing, bool first);
 };
 
 // Advance one frame. Keep agents in a stable order between steps.

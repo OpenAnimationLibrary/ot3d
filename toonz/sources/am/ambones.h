@@ -19,12 +19,15 @@ struct BoneTransform {
 
 // Pairwise steering is intended for a small, explicitly chosen group.
 constexpr std::size_t MaxFlockMembers = 128;
-bool canFlock(const NativeBone &bone);
+enum class FlockMode { Rotate, Translate };
+bool canFlock(const NativeBone &bone, FlockMode mode = FlockMode::Rotate);
 
 struct BoneFlock : otflock::Settings {
   std::set<std::string> members;  // Stable bone paths in this column.
+  FlockMode mode     = FlockMode::Rotate;
   bool enabled       = true;
   double enforcement = 1, maxAngle = 30;  // Fraction and degrees.
+  double maxTranslation = 1;   // Model units from the authored pivot.
   std::map<int, double> keys;  // Enforcement by zero-based scene row.
 
   double strength(double frame) const;

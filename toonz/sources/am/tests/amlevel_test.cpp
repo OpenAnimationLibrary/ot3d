@@ -248,6 +248,21 @@ void checkNativeBones(const QTemporaryDir &temp) {
         "cloned column lost flock");
   fanClone->getLevelColumn()->setAMBones({});
 
+  // Share the model, but save one pivot-based flock alongside the tip flock.
+  check(sheet->setCell(0, 3, cell), "expose translating flock");
+  auto moving                  = std::make_shared<otam::BoneAnimation>(*group);
+  moving->flock.mode           = otam::FlockMode::Translate;
+  moving->flock.maxTranslation = 0.125;
+  sheet->getColumn(3)->getLevelColumn()->setAMBones(
+      {TXshLevelP(level), moving});
+  const auto movedView   = prepareNativeModelGeometry(sheet, 3, 0, false);
+  const auto movedRender = prepareAMLevelGeometry(sheet, 3, 0, false);
+  check(movedView && movedRender &&
+            curve(*movedView).points != curve(*rest).points &&
+            curve(*movedView).points != curve(*flockView).points &&
+            curve(*movedView).points == curve(*movedRender).points,
+        "translation flock lost or rendered as rotation");
+
   const auto savedPath = scene.getScenePath();
   scene.save(savedPath, nullptr, false);
   ToonzScene restored;
@@ -263,6 +278,13 @@ void checkNativeBones(const QTemporaryDir &temp) {
             reopenedFan.animation->flock == group->flock && flockMesh &&
             curve(*flockMesh).points == curve(*flockView).points,
         "scene did not round-trip the standalone flock");
+  const auto reopenedMoving =
+      reopened->getColumn(3)->getLevelColumn()->getAMBones();
+  const auto movedMesh = prepareNativeModelGeometry(reopened, 3, 0, false);
+  check(reopenedMoving.animation &&
+            reopenedMoving.animation->flock == moving->flock && movedMesh &&
+            curve(*movedMesh).points == curve(*movedView).points,
+        "scene did not round-trip the translating flock");
   auto reopenedRig = reopened->getColumn(0)->getLevelColumn()->getAMBones();
   check(reopenedRig.level.getPointer() == reopenedLevel &&
             reopenedRig.animation &&
