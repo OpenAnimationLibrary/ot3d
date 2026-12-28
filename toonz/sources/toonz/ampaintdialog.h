@@ -3,6 +3,7 @@
 class QColor;
 class QImage;
 class QWidget;
+class QRegion;
 class TXshAMLevel;
 namespace otam {
 struct Document;
@@ -10,6 +11,8 @@ struct Mesh;
 struct PaintLayout;
 }  // namespace otam
 
+bool commitAMPaint(TXshAMLevel *level, const QImage &pixels,
+                   const QRegion &dirty);
 void openAMPaintDialog(QWidget *parent, TXshAMLevel *level);
 
 // Inspect the model and a proposed or saved layout. Zero means no change.

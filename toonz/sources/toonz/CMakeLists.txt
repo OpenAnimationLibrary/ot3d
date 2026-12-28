@@ -171,7 +171,10 @@ endif()
 set(HEADERS
     ${MOC_HEADERS}
     amactionmenu.h
+    ampaintdelta.h
     ampaintdialog.h
+    ampaintstroke.h
+    ampaintview.h
     vectoractionmenu.h
     functioneditortracks.h
     celldata.h
@@ -230,6 +233,8 @@ set(SOURCES
     ampaintcanvas.cpp
     ampaintcommand.cpp
     ampaintdialog.cpp
+    ampaintstroke.cpp
+    ampainttool.cpp
     vectoractionmenu.cpp
     functioneditortracks.cpp
     floatingpanelcommand.cpp

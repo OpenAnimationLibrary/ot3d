@@ -257,6 +257,7 @@ void SceneViewer::onButtonPressed(FlipConsole::EGadget button) {
 void SceneViewer::tabletEvent(QTabletEvent *e) {
   if (m_freezedStatus != NO_FREEZED) return;
 
+  const double previousPressure = m_pressure;
   m_tabletEvent = true;
   m_pressure    = e->pressure();
   m_tabletMove  = false;
@@ -366,6 +367,13 @@ void SceneViewer::tabletEvent(QTabletEvent *e) {
 #endif
 
     QPointF curPos = e->posF() * getDevPixRatio();
+    // A tip can stay at one pixel while pressure changes the width and
+    // coverage of a model dab. Keep the existing 2D input filtering.
+    const auto *tool = toolHandle->getTool();
+    const bool pressureDab =
+        previousPressure != m_pressure && tool &&
+        tool->getTargetType() == TTool::AMModel && tool->isDragging() &&
+        (tool->getName() == T_Brush || tool->getName() == T_Eraser);
 #if defined(_WIN32)
     // Use the application attribute Qt::AA_CompressTabletEvents instead of the
     // delay timer
@@ -373,7 +381,7 @@ void SceneViewer::tabletEvent(QTabletEvent *e) {
     // Raster Selection Tool. So I re-introduced the delay timer to make
     // necessary interval for it. Deformation will be processed at interval of
     // 20msec. (See RasterSelectionTool::leftButtonDrag())
-    if (curPos != m_lastMousePos) {
+    if (curPos != m_lastMousePos || pressureDab) {
       TMouseEvent mouseEvent;
       initToonzEvent(mouseEvent, e, height(), m_pressure, getDevPixRatio(),
                      m_isBusyOnTabletMove);
@@ -385,7 +393,7 @@ void SceneViewer::tabletEvent(QTabletEvent *e) {
     // It seems that the tabletEvent is called more often than mouseMoveEvent.
     // So I fire the interval timer in order to limit the following process
     // to be called in 50fps in maximum.
-    if (curPos != m_lastMousePos && !m_isBusyOnTabletMove) {
+    if ((curPos != m_lastMousePos && !m_isBusyOnTabletMove) || pressureDab) {
       m_isBusyOnTabletMove = true;
       TMouseEvent mouseEvent;
       initToonzEvent(mouseEvent, e, height(), m_pressure, getDevPixRatio());

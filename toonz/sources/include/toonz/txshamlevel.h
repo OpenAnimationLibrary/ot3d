@@ -87,8 +87,12 @@ private:
   std::string m_pointGroupRevision;
   std::string m_paintRevision;
   int m_paintResolution = 0;
-  QByteArray m_paintData;  // The scene payload survives a missing or stale MDL.
+  // Until save, the immutable surface is the only copy of new paint.
+  QByteArray m_paintData;
+  mutable std::vector<QByteArray> m_paintRowDigests;
   mutable std::shared_ptr<const AMPaintSurface> m_paintSurface;
+  bool needsPaintPackingLocked() const;
+  void discardPaintCacheLocked();
   std::shared_ptr<const AMPaintSurface> paintSurfaceLocked() const;
   std::shared_ptr<const otam::Model> m_editableModel;
 

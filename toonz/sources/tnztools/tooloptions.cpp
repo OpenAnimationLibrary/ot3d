@@ -3277,6 +3277,11 @@ void ToolOptions::onToolSwitched() {
         panel = new TypeToolOptionsBox(0, tool, currPalette, currTool);
       else if (tool->getName() == T_PaintBrush)
         panel = new PaintbrushToolOptionsBox(0, tool, currPalette, currTool);
+      // The image-specific Fill and Eraser panels require 2D mode controls
+      // that the native A:M variants do not expose.
+      else if (tool->getTargetType() == TTool::AMModel &&
+               (tool->getName() == T_Fill || tool->getName() == T_Eraser))
+        panel = tool->createOptionsBox();
       else if (tool->getName() == T_Fill) {
         if (tool->getTargetType() & TTool::RasterImage)
           panel =

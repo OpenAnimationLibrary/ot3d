@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cmath>
 #include <charconv>
+#include <cstring>
 #include <set>
 #include <unordered_map>
 
@@ -90,34 +91,51 @@ QImage unpackPaint(const QByteArray &packed, int resolution) {
   return rgba.convertToFormat(QImage::Format_ARGB32_Premultiplied);
 }
 
-QByteArray paintDigest(const QImage &pixels) {
+// A short stroke on a 4K atlas usually changes only a handful of scanlines.
+// Reuse hashes of byte-identical rows. Include each painted row's index so
+// blank rows can be skipped without making a vertical move invisible.
+QByteArray paintDigest(const QImage &pixels, const QImage *previous = nullptr,
+                       std::vector<QByteArray> *cache = nullptr) {
   if (pixels.isNull()) throw std::runtime_error("Missing paint pixels.");
+  const int bytes = pixels.width() * 4;
+  const QByteArray zero(bytes, 0);
+  std::vector<QByteArray> rows(pixels.height());
+  const bool reuse = previous && cache && cache->size() == rows.size();
+  QCryptographicHash hash(QCryptographicHash::Sha256);
   bool blank = true;
   for (int y = 0; y < pixels.height(); ++y) {
-    const auto *row = reinterpret_cast<const QRgb *>(pixels.constScanLine(y));
-    for (int x = 0; x < pixels.width(); ++x) {
-      const QRgb p = row[x];
-      if (!p) continue;
-      if (std::max({qRed(p), qGreen(p), qBlue(p)}) > qAlpha(p))
-        throw std::runtime_error("Invalid premultiplied A:M paint color.");
-      blank = false;
+    const auto *line = pixels.constScanLine(y);
+    if (reuse && !std::memcmp(line, previous->constScanLine(y), bytes)) {
+      rows[y] = (*cache)[y];
+    } else if (std::memcmp(line, zero.constData(), bytes)) {
+      const auto *row = reinterpret_cast<const QRgb *>(line);
+      for (int x = 0; x < pixels.width(); ++x) {
+        const QRgb p = row[x];
+        if (std::max({qRed(p), qGreen(p), qBlue(p)}) > qAlpha(p))
+          throw std::runtime_error("Invalid premultiplied A:M paint color.");
+      }
+      rows[y] = QCryptographicHash::hash(
+          QByteArray::fromRawData(reinterpret_cast<const char *>(line), bytes),
+          QCryptographicHash::Sha256);
     }
+    if (rows[y].isEmpty()) continue;
+    hash.addData(reinterpret_cast<const char *>(&y), sizeof(y));
+    hash.addData(rows[y]);
+    blank = false;
   }
-  if (blank) return {};
-  QCryptographicHash hash(QCryptographicHash::Sha256);
-  for (int y = 0; y < pixels.height(); ++y)
-    hash.addData(reinterpret_cast<const char *>(pixels.constScanLine(y)),
-                 pixels.width() * 4);
-  return hash.result();
+  const auto digest = blank ? QByteArray{} : hash.result();
+  if (cache) *cache = std::move(rows);
+  return digest;
 }
 
 std::shared_ptr<const AMPaintSurface> makeSurface(
-    const otam::Model &model, int resolution, const QByteArray &packed = {}) {
+    const otam::Model &model, int resolution, const QByteArray &packed = {},
+    std::vector<QByteArray> *cache = nullptr) {
   auto surface    = std::make_shared<AMPaintSurface>();
   surface->layout = otam::makePaintLayout(model, resolution);
   if (!packed.isEmpty()) {
     surface->pixels = unpackPaint(packed, resolution);
-    surface->digest = paintDigest(surface->pixels);
+    surface->digest = paintDigest(surface->pixels, nullptr, cache);
     if (surface->digest.isEmpty())
       throw std::runtime_error("Unexpected empty A:M paint data.");
     return surface;
@@ -148,7 +166,7 @@ void TXshAMLevel::setPath(const TFilePath &path, bool keepCached) {
   if (m_path == path) return;
   m_path = path;
   if (keepCached) return;  // Re-encode the same physical source after Save As.
-  m_paintSurface.reset();
+  discardPaintCacheLocked();
   m_document.reset();
   m_editableModel.reset();
   m_mesh.reset();
@@ -310,6 +328,13 @@ void TXshAMLevel::loadData(TIStream &is) {
 }
 void TXshAMLevel::saveData(TOStream &os) {
   std::lock_guard<std::mutex> lock(m_mutex);
+  if (needsPaintPackingLocked()) {
+    try {
+      m_paintData = packPaint(m_paintSurface->pixels);
+    } catch (const std::exception &e) {
+      throw TException(e.what());
+    }
+  }
   os.child("name") << getName();
   os.child("path") << m_path;
   if (!m_paintData.isEmpty()) {
@@ -395,7 +420,7 @@ void TXshAMLevel::load() {
       warnings.push_back(
           "A:M source changed. Restore the original model to "
           "resume using its paint surface.");
-      m_paintSurface.reset();
+      discardPaintCacheLocked();
     }
     const bool staleEdits = !m_pointEdits.empty() && m_editRevision != revision;
     if (staleEdits) {
@@ -441,7 +466,7 @@ void TXshAMLevel::load() {
   } catch (std::exception &e) {
     std::lock_guard<std::mutex> lock(m_mutex);
     // Do not silently render stale geometry after a failed explicit reload.
-    m_paintSurface.reset();
+    discardPaintCacheLocked();
     m_document.reset();
     m_editableModel.reset();
     m_mesh.reset();
@@ -478,15 +503,28 @@ std::shared_ptr<const AMPaintSurface> TXshAMLevel::paintSurface() const {
 
 std::shared_ptr<const AMPaintSurface> TXshAMLevel::paintedSurface() const {
   std::lock_guard<std::mutex> lock(m_mutex);
-  return m_paintData.isEmpty() ? nullptr : paintSurfaceLocked();
+  if (m_paintData.isEmpty() && !needsPaintPackingLocked()) return {};
+  return paintSurfaceLocked();
+}
+
+bool TXshAMLevel::needsPaintPackingLocked() const {
+  return m_paintData.isEmpty() && m_paintSurface &&
+         !m_paintSurface->digest.isEmpty();
+}
+
+void TXshAMLevel::discardPaintCacheLocked() {
+  // A missing or changed source suspends access in paintSurfaceLocked().
+  // Keep the latest edits so saving or restoring the MDL cannot lose them.
+  if (!needsPaintPackingLocked()) m_paintSurface.reset();
+  m_paintRowDigests.clear();
 }
 
 std::shared_ptr<const AMPaintSurface> TXshAMLevel::paintSurfaceLocked() const {
   if (!m_paintResolution || !m_document || m_paintRevision != m_revision)
     return {};
   if (!m_paintSurface)
-    m_paintSurface =
-        makeSurface(m_document->models.front(), m_paintResolution, m_paintData);
+    m_paintSurface = makeSurface(m_document->models.front(), m_paintResolution,
+                                 m_paintData, &m_paintRowDigests);
   return m_paintSurface;
 }
 
@@ -502,10 +540,9 @@ bool TXshAMLevel::setPaintPixels(const QImage &pixels,
   if (!current || current->pixels == pixels) return false;
   auto next    = std::make_shared<AMPaintSurface>(*current);
   next->pixels = pixels;
-  next->digest = paintDigest(pixels);
-  // Publish the payload and immutable render snapshot only after all work
-  // succeeds.
-  m_paintData    = next->digest.isEmpty() ? QByteArray{} : packPaint(pixels);
+  next->digest = paintDigest(pixels, &current->pixels, &m_paintRowDigests);
+  // Invalidate the old payload on commit. Serialize once on the next save.
+  m_paintData.clear();
   m_paintSurface = std::move(next);
   return true;
 }
@@ -529,6 +566,7 @@ bool TXshAMLevel::removePaintSurface(const std::string &sourceRevision) {
       m_paintRevision != sourceRevision)
     return false;
   m_paintSurface.reset();
+  m_paintRowDigests.clear();
   m_paintData.clear();
   m_paintRevision.clear();
   m_paintResolution = 0;

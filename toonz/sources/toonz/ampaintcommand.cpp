@@ -1,4 +1,5 @@
 #include "ampaintdialog.h"
+#include "ampaintdelta.h"
 
 #include "historytypes.h"
 #include "hybridsceneviewer.h"
@@ -68,28 +69,45 @@ void refreshPaint() {
   app->getCurrentXsheet()->notifyXsheetChanged();
 }
 
-// One scene history entry per accepted session. The same compressed pixel
-// difference works in both directions, even for strokes on distant islands.
+// The first Viewer stroke and its automatically generated surface are
+// one undo step. A surface explicitly created in the dialog stays independent.
 class PaintUndo final : public TUndo {
   TXshAMLevelP m_level;
   ToonzScene *m_scene;
   std::string m_revision;
-  QByteArray m_delta, m_before, m_after;
+  AMPaintDelta m_delta;
+  QByteArray m_before, m_after;
+  bool m_create;
 
-  void restore(const QByteArray &expected) const {
+  bool publish(const QImage &pixels) const {
+    if (!m_create) return m_level->setPaintPixels(pixels, m_revision);
+    if (!m_level->createPaintSurface(pixels.width(), m_revision)) return false;
+    try {
+      if (m_level->setPaintPixels(pixels, m_revision)) return true;
+    } catch (...) {
+      m_level->removePaintSurface(m_revision);
+      throw;
+    }
+    m_level->removePaintSurface(m_revision);
+    return false;
+  }
+
+  void restore(bool redo) const {
     if (!m_scene ||
         TApp::instance()->getCurrentScene()->getScene() != m_scene ||
         m_level->getScene() != m_scene || m_level->revision() != m_revision)
       return;
     try {
+      if (m_create && redo) {
+        if (!m_level->hasPaintSurface() && publish(m_delta.toggle({})))
+          refreshPaint();
+        return;
+      }
       const auto surface = m_level->paintSurface();
-      if (!surface || surface->digest != expected) return;
-      QImage pixels          = surface->pixels.copy();
-      const QByteArray delta = qUncompress(m_delta);
-      if (pixels.isNull() || pixels.sizeInBytes() != delta.size()) return;
-      auto *out = pixels.bits();
-      for (int i = 0; i < delta.size(); ++i) out[i] ^= uchar(delta.at(i));
-      if (m_level->setPaintPixels(pixels, m_revision)) refreshPaint();
+      if (!surface || surface->digest != (redo ? m_before : m_after)) return;
+      if (m_create ? m_level->removePaintSurface(m_revision)
+                   : publish(m_delta.toggle(surface->pixels)))
+        refreshPaint();
     } catch (const std::exception &e) {
       QMessageBox::warning(nullptr, QObject::tr("Patch Painter"),
                            QString::fromUtf8(e.what()));
@@ -97,28 +115,21 @@ class PaintUndo final : public TUndo {
   }
 
 public:
-  PaintUndo(TXshAMLevel *level, const AMPaintSurface &before,
-            const QImage &pixels)
+  PaintUndo(TXshAMLevel *level, const AMPaintSurface *before,
+            const QImage &pixels, const QRegion &dirty)
       : m_level(level)
       , m_scene(level->getScene())
       , m_revision(level->revision())
-      , m_before(before.digest) {
-    QByteArray bytes(int(pixels.sizeInBytes()), Qt::Uninitialized);
-    auto *out       = bytes.data();
-    const auto *src = before.pixels.constBits(), *dst = pixels.constBits();
-    for (int i = 0; i < bytes.size(); ++i) out[i] = char(src[i] ^ dst[i]);
-    m_delta = qCompress(bytes, 1);
-    if (m_delta.isEmpty())
-      throw std::runtime_error("Could not store paint undo.");
-  }
+      , m_delta(before ? before->pixels : QImage(), pixels, dirty)
+      , m_before(before ? before->digest : QByteArray())
+      , m_create(!before) {}
   bool apply(const QImage &pixels) {
-    if (!m_level->setPaintPixels(pixels, m_revision)) return false;
+    if (!publish(pixels)) return false;
     m_after = m_level->paintSurface()->digest;
-    refreshPaint();
     return true;
   }
-  void undo() const override { restore(m_after); }
-  void redo() const override { restore(m_before); }
+  void undo() const override { restore(false); }
+  void redo() const override { restore(true); }
   int getSize() const override {
     return int(sizeof(*this) + m_revision.size() + m_delta.size() +
                m_before.size() + m_after.size());
@@ -142,6 +153,17 @@ QColor initialInk(const otam::Mesh &mesh) {
   return ink.lightness() < 128 ? Qt::white : Qt::black;
 }
 }  // namespace
+
+bool commitAMPaint(TXshAMLevel *level, const QImage &pixels,
+                   const QRegion &dirty) {
+  const auto before = level->paintSurface();
+  if (!before && level->hasPaintSurface()) return false;
+  auto undo = std::make_unique<PaintUndo>(level, before.get(), pixels, dirty);
+  if (!undo->apply(pixels)) return false;
+  TUndoManager::manager()->add(undo.release());
+  refreshPaint();
+  return true;
+}
 
 void openAMPaintDialog(QWidget *parent, TXshAMLevel *level) {
   const TXshAMLevelP owner(level);
@@ -210,9 +232,7 @@ void openAMPaintDialog(QWidget *parent, TXshAMLevel *level) {
                       "Reopen Patch Painter before painting."));
       return;
     }
-    auto undo = std::make_unique<PaintUndo>(level, *surface, pixels);
-    if (!undo->apply(pixels)) return;
-    TUndoManager::manager()->add(undo.release());
+    if (!commitAMPaint(level, pixels, QRegion(pixels.rect()))) return;
     if (solid && viewer) {
       viewer->set3DWireframeEnabled(false);
       if (viewer == app->getActiveViewer())
