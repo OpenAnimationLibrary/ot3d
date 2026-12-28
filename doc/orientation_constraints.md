@@ -1,13 +1,15 @@
 # Aim At and Orient Like
 
-In the **Stage Schematic**, right-click a drawing column, native model column,
-or pegbar and choose **Constraints > Aim At...** or **Orient Like...**.
+In the **Stage Schematic**, right-click a column, pegbar, camera, or the Table
+and choose **Constraints > Aim At...**. Columns and pegbars also offer
+**Orient Like...**.
 Choose a target, influence, and optional additional rotations. Edits, enabling,
 removal, and Clear All support Undo/Redo.
 
-- **Aim At** points local +X toward the target's pivot. Planar rigs aim in XY;
-  spatial rigs aim in XYZ, using world +Z as up and +Y near the vertical pole.
-  Coincident pivots retain their input orientation.
+- **Aim At** points a column, pegbar, or the Table's local +X axis toward the
+  target's pivot. Planar rigs aim in XY. Spatial rigs aim in XYZ, using world
+  +Z as up and +Y near the vertical pole. Coincident points keep the input
+  orientation.
 - **Orient Like** matches the target's world orientation without copying its
   translation, scale, or shear. It compensates for the affected object's
   existing parent rotation, including a target that is also its parent.
@@ -21,6 +23,25 @@ removal, and Clear All support Undo/Redo.
 - **Child Objects (automatic)** applies once to each direct child root; further
   descendants inherit the result normally. Keep current orientation is available
   for This Object only, since children can have different initial offsets.
+
+## Aiming a camera or the Table
+
+To track a moving model, right-click the camera, choose **Constraints > Aim At...**
+and select the model column. Use **This Object**, 100% influence and zero
+offsets to center its pivot. Scrub the scene in Preview with that camera active.
+The camera looks along local −Z with world +Y up (+Z near the poles). It turns
+at the eye, preserving keyed position and zoom. Ordinary 2D levels keep their
+planar camera framing. Preview and render cameras can have different constraints.
+
+As a target, a camera supplies its optical eye, including the 1000-unit offset
+along its parent's Z axis. This also changes older Aim At links that used the
+camera's stage pivot. To make a flat drawing's +Z face the lens, set
+**Additional rotation Y** to **90°**. The default +X aim can turn it edge-on.
+
+The Table supplies its pivot as a target. A constraint on the Table rotates its
+whole hierarchy. Choose an independent target such as an unparented camera.
+The picker omits descendants because they already move with the Table. To aim
+the camera at the Table instead, remove any reverse link first.
 
 ## Attaching a drawing to a model
 
@@ -69,7 +90,8 @@ scene editing or reparenting are skipped during evaluation.
   coincident targets, reflected scale and singular transforms.
 - Renderer regression: perspective-correct texture sampling, changing artwork
   bounds, near clipping and drawings behind the camera.
-- Existing native `amcamera_test`: live target edits, parent compensation,
+- Existing native `amcamera_test`: camera and Table tracking, optical eye
+  placement, independent preview cameras, live target edits, parent compensation,
   offset capture, planar aiming, dependency rejection, snapshot restoration,
   save/reopen, column remapping, missing/restored targets, real raster-column
   exposure changes, production render-tree expansion and recursive FX cloning.

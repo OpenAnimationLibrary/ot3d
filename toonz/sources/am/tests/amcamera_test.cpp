@@ -109,6 +109,89 @@ void viewerRoll() {
   nearlyEqual(viewer3DRoll(1081), 1);
   nearlyEqual(viewer3DRoll(-1081), -1);
 }
+void checkCameraAim(TXsheet *sheet, const otam::Vec3 &target, int frame = 0) {
+  const auto camera = amModelCamera(sheet, frame);
+  const auto view   = otam::transform(otam::inverse(camera.pose), target);
+  nearlyEqual(view[0], 0);
+  nearlyEqual(view[1], 0);
+  check(view[2] < 0, "target behind aimed camera");
+  otam::inverse(camera.imageToStage);
+}
+void cameraAndTableAim(const QString &directory) {
+  ToonzScene scene;
+  scene.setScenePath(TFilePath(directory + "/aim.tnz"));
+  auto *sheet  = scene.getXsheet();
+  auto *tree   = sheet->getStageObjectTree();
+  auto *camera = sheet->getStageObject(tree->getCurrentCameraId());
+  auto *table  = sheet->getStageObject(TStageObjectId::TableId);
+  auto *peg    = sheet->getStageObject(TStageObjectId::PegbarId(0));
+  TStageObject::Constraint at;
+  at.target = peg->getId();
+  check(!table->addConstraint(at), "Table aimed at its own descendant");
+  set(peg, TStageObject::T_X, 2);
+  set(peg, TStageObject::T_Z, 1000);
+  const auto film = camera->getPlacement(0);
+  check(camera->addConstraint(at), "camera Aim At pegbar");
+  checkCameraAim(sheet, {{2 * Stage::inch, 0, 1000}});
+  check(camera->getPlacement(0) == film, "sideways aim changed film affine");
+  set(peg, TStageObject::T_Z, 0);
+  set(peg, TStageObject::T_Y, 1, 10);
+  checkCameraAim(sheet, {{2 * Stage::inch, Stage::inch, 0}}, 10);
+  nearlyEqual(camera->getParam(TStageObject::T_RotationY)->getValue(0), 0);
+  camera->clearConstraints();
+  at.target = table->getId();
+  check(peg->addConstraint(at), "pegbar Aim At Table");
+  nearlyEqual(peg->getAMPlacement(10)[0], -2 / std::sqrt(5.0));
+  check(camera->addConstraint(at), "camera Aim At Table");
+  set(table, TStageObject::T_X, 1);
+  checkCameraAim(sheet, {{Stage::inch, 0, 0}});
+  at.target = camera->getId();
+  check(!camera->addConstraint(at), "camera self-aim");
+  check(!table->addConstraint(at), "reciprocal camera/Table aim");
+
+  // A second, independent camera can drive the Table. Its stage Z is zero,
+  // but the eye is 1000 units above it. Reparenting suspends a cyclic link.
+  auto *other = sheet->getStageObject(TStageObjectId::CameraId(1));
+  tree->setCurrentPreviewCameraId(other->getId());
+  set(other, TStageObject::T_X, 1);
+  at.target = other->getId();
+  check(table->addConstraint(at), "Table Aim At camera");
+  nearlyEqual(table->getAMPlacement(0)[8], 1);
+  other->setParent(table->getId());
+  nearlyEqual(table->getAMPlacement(0)[0], 1);
+  other->setParent(TStageObjectId::NoneId);
+  set(other, TStageObject::T_X, 2);
+  const double length = std::hypot(Stage::inch, 1000.0);
+  nearlyEqual(table->getAMPlacement(0)[0], Stage::inch / length);
+  nearlyEqual(table->getAMPlacement(0)[8], 1000.0 / length);
+  checkCameraAim(sheet, {{Stage::inch, 0, 0}});
+  matrixEqual(amModelCamera(sheet, 0, true).pose,
+              otam::translation(2 * Stage::inch, 0, 1000));
+
+  const TFilePath saved(directory + "/aim.xml");
+  {
+    TOStream out(saved);
+    out << sheet;
+  }
+  TPersist *data = nullptr;
+  {
+    TIStream in(saved);
+    in.setVersion(VersionNumber(71, 1));
+    in >> data;
+  }
+  std::unique_ptr<TPersist> owner(data);
+  auto *restored = dynamic_cast<TXsheet *>(data);
+  check(restored, "camera/Table scene reopen");
+  for (auto *source : {camera, table, peg}) {
+    auto *copy        = restored->getStageObject(source->getId());
+    const auto &links = copy->getConstraints();
+    check(links.size() == 1 && !links[0].targetIdentity.empty() &&
+              copy->getConstraintTargetId(links[0]) ==
+                  source->getConstraints()[0].target,
+          "camera/Table target lost on reopen");
+    matrixEqual(copy->getAMPlacement(0), source->getAMPlacement(0));
+  }
+}
 void orientationConstraints(const QString &directory) {
   ToonzScene scene;
   scene.setScenePath(TFilePath(directory + "/orientation.tnz"));
@@ -323,6 +406,7 @@ int main(int argc, char **argv) {
     QTemporaryDir temp;
     check(temp.isValid(), "temporary directory");
     viewerRoll();
+    cameraAndTableAim(temp.path());
     orientationConstraints(temp.path());
     const auto path = temp.filePath("model.mdl");
     {
@@ -426,6 +510,15 @@ int main(int argc, char **argv) {
     // With the model and camera moving together their relative view is stable.
     camera->setParent(modelObject->getId());
     equal(*baseline, *prepareAMLevelGeometry(sheet, 0, 0, true));
+    TStageObject::Constraint aimParent;
+    aimParent.target  = modelObject->getId();
+    const auto rigged = amModelCamera(sheet, 0).pose;
+    check(camera->addConstraint(aimParent), "camera Aim At parent model");
+    checkCameraAim(sheet, {{0, 0, 0}});
+    const auto aimed = amModelCamera(sheet, 0).pose;
+    for (int k = 0; k < 3; ++k)
+      nearlyEqual(aimed[4 * k + 3], rigged[4 * k + 3]);
+    camera->clearConstraints();
     camera->setParent(TStageObjectId::NoneId);
     set(modelObject, TStageObject::T_RotationX, 0);
     set(modelObject, TStageObject::T_RotationY, 0);

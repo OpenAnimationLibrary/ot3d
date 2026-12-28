@@ -56,6 +56,7 @@
 #include <QDoubleSpinBox>
 #include <QCheckBox>
 #include <QDialogButtonBox>
+#include <QPushButton>
 #include <QMessageBox>
 
 #include "toonzqt/stageschematicnode.h"
@@ -119,15 +120,27 @@ void editOrientationConstraint(StageSchematicScene *scene, TStageObject *object,
   QComboBox targets, scope;
   std::vector<TStageObjectId> ids;
   auto *tree = scene->getXsheet()->getStageObjectTree();
+  const auto selected = object->getConstraintTargetId(link);
+  int selectedIndex   = index < 0 ? 0 : -1;
   for (int i = 0; i < tree->getStageObjectCount(); ++i) {
     auto *candidate = tree->getStageObject(i);
-    if (candidate == object) continue;
+    // A descendant already follows this object (especially the Table).
+    if (candidate == object || candidate->isAncestor(object)) continue;
     ids.push_back(candidate->getId());
-    targets.addItem(QString::fromStdString(candidate->getFullName()));
-    if (candidate->getId() == object->getConstraintTargetId(link))
-      targets.setCurrentIndex(ids.size() - 1);
+    auto name = candidate->getFullName();
+    if (candidate->getId().isCamera() && name != candidate->getId().toString())
+      name += " (" + candidate->getId().toString() + ")";
+    targets.addItem(QString::fromStdString(name));
+    if (candidate->getId() == selected) selectedIndex = targets.count() - 1;
   }
-  if (ids.empty()) return;
+  targets.setCurrentIndex(selectedIndex);
+  if (ids.empty()) {
+    QMessageBox::information(
+        nullptr, dialog.windowTitle(),
+        QObject::tr("No independent target is available. "
+                    "Add a camera outside this hierarchy."));
+    return;
+  }
   scope.addItem(QObject::tr("This Object"));
   scope.addItem(QObject::tr("Child Objects (automatic)"));
   scope.setCurrentIndex(link.scope == Constraint::Children ? 1 : 0);
@@ -156,6 +169,13 @@ void editOrientationConstraint(StageSchematicScene *scene, TStageObject *object,
   layout.addRow(QObject::tr("Additional rotation Z:"), &rz);
   QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
   layout.addRow(&buttons);
+  if (selectedIndex < 0) {
+    targets.setPlaceholderText(QObject::tr("Choose a replacement target"));
+    auto *ok = buttons.button(QDialogButtonBox::Ok);
+    ok->setEnabled(false);
+    QObject::connect(&targets, qOverload<int>(&QComboBox::currentIndexChanged),
+                     ok, [ok](int i) { ok->setEnabled(i >= 0); });
+  }
   QObject::connect(&buttons, &QDialogButtonBox::accepted, &dialog,
                    &QDialog::accept);
   QObject::connect(&buttons, &QDialogButtonBox::rejected, &dialog,
@@ -199,6 +219,9 @@ void addConstraintMenu(QMenu &menu, StageSchematicScene *scene,
   using Constraint  = TStageObject::Constraint;
   auto *constraints = menu.addMenu(QObject::tr("Constraints"));
   for (auto type : {Constraint::AimAt, Constraint::OrientLike}) {
+    if (type == Constraint::OrientLike &&
+        (object->getId().isCamera() || object->getId().isTable()))
+      continue;
     auto *action = constraints->addAction(type == Constraint::AimAt
                                               ? QObject::tr("Aim At...")
                                               : QObject::tr("Orient Like..."));
@@ -743,6 +766,7 @@ void CameraPainter::contextMenuEvent(QGraphicsSceneContextMenuEvent *cme) {
   if (isDeactivated && cut) menu.addAction(cut);
   if (paste) menu.addAction(paste);
 
+  addConstraintMenu(menu, stageScene, m_parent->getStageObject());
   menu.exec(cme->screenPos());
 }
 
@@ -806,6 +830,7 @@ void TablePainter::paint(QPainter *painter,
 void TablePainter::contextMenuEvent(QGraphicsSceneContextMenuEvent *cme) {
   StageSchematicScene *stageScene =
       dynamic_cast<StageSchematicScene *>(scene());
+  if (!stageScene || stageScene->views().isEmpty()) return;
   QMenu menu(stageScene->views()[0]);
 
   QAction *resetCenter = new QAction(tr("&Reset Center"), &menu);
@@ -814,6 +839,7 @@ void TablePainter::contextMenuEvent(QGraphicsSceneContextMenuEvent *cme) {
           &StageSchematicScene::onResetCenterPublic);
 
   menu.addAction(resetCenter);
+  addConstraintMenu(menu, stageScene, m_parent->getStageObject());
   menu.exec(cme->screenPos());
 }
 

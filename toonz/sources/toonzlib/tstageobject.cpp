@@ -1493,6 +1493,10 @@ TAffine TStageObject::computeLocalPlacement(double frame) {
 
 TAffine TStageObject::getPlacement(double t) {
   if (hasOrientationConstraints()) {
+    // The camera's film affine must remain invertible even when looking
+    // sideways. Pitch and yaw belong exclusively to the optical pose.
+    if (m_id.isCamera())
+      return getParentPlacement(t) * computeLocalPlacement(t);
     // The editing view uses the planar part; Preview/Render projects the full
     // image plane. Never cache links against parent-only invalidation.
     const auto m = getAMPlacement(t);
@@ -2331,6 +2335,11 @@ void TStageObject::enableAMTransform(bool enabled) {
 }
 
 std::array<double, 16> TStageObject::getAMPlacement(double t) {
+  return getAMPlacement(t, CameraOrigin::Stage);
+}
+
+std::array<double, 16> TStageObject::getAMPlacement(double t,
+                                                    CameraOrigin origin) {
   // Scene files or later reparenting may introduce a cycle. Pointer keys also
   // distinguish identical column IDs in separate nested xsheets.
   static thread_local std::set<const TStageObject *> evaluating;
@@ -2386,7 +2395,19 @@ std::array<double, 16> TStageObject::getAMPlacement(double t) {
                                                       -m_amCenterZ->getValue(frame) *
                                                           Stage::inch)))));
   }
-  const auto world =
-      m_parent ? otam::multiply(m_parent->getAMPlacement(t), local) : local;
+  const auto parent = m_parent ? m_parent->getAMPlacement(t) : otam::identity();
+  const auto world  = m_parent ? otam::multiply(parent, local) : local;
+  if (m_id.isCamera() &&
+      (origin == CameraOrigin::Eye || hasOrientationConstraints())) {
+    // The historical focal offset is along the parent's +Z, independent of
+    // camera rotation and zoom. Aim from the eye, then remove the offset for
+    // objects parented to the camera's stage node.
+    auto pose = world;
+    for (int i = 0; i < 3; ++i) pose[4 * i + 3] += 1000.0 * parent[4 * i + 2];
+    pose = applyOrientationConstraints(pose, t);
+    if (origin == CameraOrigin::Stage)
+      for (int i = 0; i < 3; ++i) pose[4 * i + 3] -= 1000.0 * parent[4 * i + 2];
+    return pose;
+  }
   return applyOrientationConstraints(world, t);
 }

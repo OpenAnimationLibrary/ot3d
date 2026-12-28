@@ -66,12 +66,12 @@ std::optional<Matrix> aimOrientation(const Vec3 &source,
   if (!normalize(y)) return {};
   return basis(x, y, cross(x, y));
 }
-Matrix orientPlacement(const Matrix &m, const Matrix &desired,
-                       const Vec3 &pivot, double influence) {
-  const auto current = orientation(m), goal = orientation(desired);
-  if (!current || !goal || !std::isfinite(influence) || influence <= 0)
-    return m;
-  auto a = quaternion(*current), b = quaternion(*goal);
+namespace {
+Matrix rotatePlacement(const Matrix &m, const Matrix &current,
+                       const Matrix &goal, const Vec3 &pivot,
+                       double influence) {
+  if (!std::isfinite(influence) || influence <= 0) return m;
+  auto a = quaternion(current), b = quaternion(goal);
   double d = 0;
   for (int i = 0; i < 4; ++i) d += a[i] * b[i];
   if (d < 0) {
@@ -88,10 +88,36 @@ Matrix orientPlacement(const Matrix &m, const Matrix &desired,
   }
   Quaternion q;
   for (int i = 0; i < 4; ++i) q[i] = wa * a[i] + wb * b[i];
-  const auto delta = multiply(rotation(q), inverse(*current));
+  const auto delta = multiply(rotation(q), inverse(current));
   return multiply(
       translation(pivot[0], pivot[1], pivot[2]),
       multiply(delta,
                multiply(translation(-pivot[0], -pivot[1], -pivot[2]), m)));
+}
+}  // namespace
+Matrix orientPlacement(const Matrix &m, const Matrix &desired,
+                       const Vec3 &pivot, double influence) {
+  const auto current = orientation(m), goal = orientation(desired);
+  if (!current || !goal) return m;
+  return rotatePlacement(m, *current, *goal, pivot, influence);
+}
+Matrix aimCamera(const Matrix &pose, const Vec3 &destination,
+                 const Matrix &offset, double influence) {
+  const auto extra = orientation(offset);
+  if (!extra || !orientation(pose)) return pose;
+  const Vec3 eye{{pose[3], pose[7], pose[11]}};
+  // Use the actual optical axis even under a scaled or sheared parent.
+  Vec3 z{{pose[2], pose[6], pose[10]}};
+  Vec3 x = cross({{pose[1], pose[5], pose[9]}}, z);
+  if (!normalize(z) || !normalize(x)) return pose;
+  const auto current = basis(x, cross(z, x), z);
+  for (int i = 0; i < 3; ++i) z[i] = eye[i] - destination[i];
+  if (!normalize(z)) return pose;
+  Vec3 up{{0, 1, 0}};
+  if (std::abs(dot(z, up)) > .9999) up = {{0, 0, 1}};
+  x = cross(up, z);
+  if (!normalize(x)) return pose;
+  const auto goal = basis(x, cross(z, x), z);
+  return rotatePlacement(pose, current, multiply(goal, *extra), eye, influence);
 }
 }  // namespace otam
