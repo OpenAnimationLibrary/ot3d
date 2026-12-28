@@ -218,7 +218,7 @@ void createMotionPath(StageSchematicScene *scene, TStageObject *object,
                        otam::multiply(object->getAMPlacement(frame),
                                       otam::scaling(scale, scale, 1)));
     QMutexLocker lock(image->getMutex());
-    if (index > image->getStrokeCount() ||
+    if (index > static_cast<int>(image->getStrokeCount()) ||
         !path->setFromStroke(*image->getStroke(index - 1), placement)) {
       lock.unlock();
       QMessageBox::information(

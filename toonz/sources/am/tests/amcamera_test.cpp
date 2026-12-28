@@ -147,6 +147,9 @@ void motionPaths(const QString &directory) {
     nearlyEqual(object->getZ(0), 27);
     matrixEqual(object->getAMPlacement(0), otam::translation(22, -3, 27));
     matrixEqual(object->getAMPlacement(10), otam::translation(37, -3, 47));
+    // Off-frame sampling must leave the current guide and placement in sync.
+    nearlyEqual(object->getLocalPlacement(0).a13, 22);
+    nearlyEqual(object->getPlacement(0).a13, 22);
     nearlyEqual(object->getParam(TStageObject::T_Z)->getValue(10), 12);
     const auto orbit = projectMotionPath(sheet, object, 0, true, 1, true);
     check(orbit.center && !orbit.samples.empty() && orbit.samples.back(),

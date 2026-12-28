@@ -1471,8 +1471,8 @@ TAffine TStageObject::computeLocalPlacement(double frame) {
     if (m_parent) pos += m_parent->getHandlePos(m_parentHandle, (int)frame);
     pos = pos * Stage::inch + position;
 
-    m_localPlacement = TTranslation(pos) * makeRotation(ang) * shear *
-                       TScale(sx, sy) * TTranslation(-center);
+    return TTranslation(pos) * makeRotation(ang) * shear * TScale(sx, sy) *
+           TTranslation(-center);
   }
 
   return m_localPlacement;
@@ -1501,16 +1501,14 @@ TAffine TStageObject::getPlacement(double t) {
       findRoot(t)->invalidate();
   }
 
-  double tt = paramsTime(t);
-
-  TAffine place;
-  if (m_parent)
-    place = m_parent->getPlacement(t) * computeLocalPlacement(tt);
-  else
-    place = computeLocalPlacement(tt);
-  m_absPlacement = place;
-  time           = t;
-  return place;
+  // Only publish the local and absolute placements together. A spatial
+  // query at a different time must not replace the current frame's local
+  // transform while leaving its cache time unchanged.
+  const auto parent = getParentPlacement(t);
+  m_localPlacement  = computeLocalPlacement(t);
+  m_absPlacement    = m_parent ? parent * m_localPlacement : m_localPlacement;
+  time              = t;
+  return m_absPlacement;
 }
 
 //-----------------------------------------------------------------------------
