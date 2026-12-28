@@ -1,6 +1,9 @@
 // Native integration regression; synthetic fixtures, no A:M host or graphics
 // context.
 #include "amfixture.h"
+#include "../../toonz/ampaintview.h"
+#include "../../toonz/ampaintstroke.h"
+#include "../../toonz/ampaintdelta.h"
 #include "amaction.h"
 #include "ambones.h"
 #include "amsculpt.h"
@@ -506,6 +509,7 @@ public:
 };
 }  // namespace
 void checkPaintDialog();
+void checkViewerPaintStroke();
 
 int main(int argc, char **argv) {
   QApplication app(argc, argv);
@@ -515,6 +519,7 @@ int main(int argc, char **argv) {
     QTemporaryDir temp;
     check(temp.isValid(), "temporary directory");
     checkPaintDialog();
+    checkViewerPaintStroke();
     checkPaletteOpacity(temp);
     checkNativeBones(temp);
     const QString source =
@@ -934,6 +939,43 @@ int main(int argc, char **argv) {
               sampleFx->getAlias(sample, TRenderSettings()),
           "Plastic pose shared the unrigged render cache identity");
 
+    // Project the posed geometry from this exposure into a simulated Viewer.
+    // A pressure tap must stay on the model after switching to another pose.
+    {
+      AMPaintView view;
+      view.mesh         = rigged;
+      view.toScreen     = otam::multiply(otam::translation(320, 240, 0),
+                                         otam::scaling(4, 4, 1));
+      const auto screen = view.screenMesh();
+      check(!screen.triangles.empty(), "missing paint pose");
+      const auto &v = screen.triangles.front().vertices;
+      const QPointF point((v[0][0] + v[1][0] + v[2][0]) / 3,
+                          (v[0][1] + v[1][1] + v[2][1]) / 3);
+      const auto start = level->paintSurface();
+      QImage buffer    = start->pixels;
+      AMPaintStroke brush(screen, start->layout, false,
+                          AMPaintStroke::Tool::Brush, Qt::blue, false);
+      const auto dab = amPaintDab({2, 18}, {20, 100}, 2, true, true, .25);
+      check(dab.diameter == 12 && std::abs(dab.opacity - .4) < 1e-8 &&
+                amPaintDab({2, 18}, {20, 100}, 2, true, false, .1).diameter ==
+                    36 &&
+                amPaintDab({2, 18}, {20, 100}, 1, false, true, .1).opacity == 1,
+            "Viewer pressure range or device scale");
+      check(brush.add(buffer, point, dab.diameter, dab.opacity),
+            "Viewer missed posed model");
+      const auto dirty = brush.takeDirty();
+      const AMPaintDelta delta(start->pixels, buffer, dirty);
+      check(delta.toggle(buffer) == start->pixels &&
+                delta.toggle(start->pixels) == buffer &&
+                AMPaintDelta({}, buffer, dirty).toggle({}) == buffer,
+            "Viewer paint undo and redo");
+      check(level->setPaintPixels(buffer, revision) &&
+                prepareAMLevelGeometry(xsheet, 0, 0, false)->paint ==
+                    level->paintedSurface() &&
+                level->setPaintPixels(delta.toggle(buffer), revision) &&
+                !level->paintedSurface(),
+            "Viewer paint did not follow the level across exposures");
+    }
     // A stroke replaces the immutable snapshot. Keep the original and check
     // that an undo and a later mutation of the brush buffer cannot change it.
     const auto blank       = level->paintSurface();
@@ -1101,6 +1143,10 @@ int main(int argc, char **argv) {
         prepareAMLevelGeometry(restored, 0, 0, false)->triangles[0].vertices ==
             prepareAMLevelGeometry(xsheet, 0, 0, false)->triangles[0].vertices,
         "reopened point edits produced different placed geometry");
+    auto unsaved = restoredPaint->pixels;
+    unsaved.setPixel(23, 42, qRgb(12, 34, 56));
+    check(restoredLevel->setPaintPixels(unsaved, revision),
+          "unsaved Viewer stroke");
     auto renamed = amtest::source;
     renamed.replace(renamed.find("Name=Red"), 8, "Name=Coat");
     {
@@ -1261,7 +1307,7 @@ int main(int argc, char **argv) {
     check(restoredLevel->pointGroups() == selectionGroups,
           "restoring source did not recover point groups");
     check(restoredLevel->paintedSurface() &&
-              restoredLevel->paintedSurface()->pixels == marked->pixels,
+              restoredLevel->paintedSurface()->pixels == unsaved,
           "restoring source did not recover the paint surface");
     const auto meshBeforeSaveAs = level->mesh();
     // Preserve physical references and loaded snapshots during Save As.

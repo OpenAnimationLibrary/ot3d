@@ -41,7 +41,45 @@ world-space editing and model picking are NOT implemented; select via Xsheet.
 The existing planar handles continue to edit XY/Z and Rz. Do not interpret their
 2D outlines as the full 3D bounding box.
 
-### Draw on a model with Patch Painter
+### Paint directly in the Hybrid Viewer
+
+1. Expose [SculptPad.mdl](samples/SculptPad.mdl) or another editable A:M
+   model. Select its visible, unlocked cell in the top Xsheet. Stop playback
+   and turn Preview off.
+2. Select the usual **Brush** tool. In Tool Options choose **Paint Color...**
+   for a local color, or select a palette style to sample its main color and
+   alpha. Paint Color leaves linked group styles alone. Try a contrasting
+   color if the active style already matches the model.
+3. Enable **Pressure**. Try a **Size** range of 2 to 24 pixels and an
+   **Opacity** range of 30 to 100 percent. Drag lightly and then firmly.
+   The mouse and a pen with Pressure disabled use both maximum values.
+   Equal minimum and maximum values hold that setting constant.
+4. Start a stroke on the model. Drag across patch boundaries, or enable
+   **Lock to Patch** to confine the stroke to its first patch. Switch to
+   **Eraser** for pressure-sensitive erasure. **Fill** covers the clicked
+   patch at the chosen opacity, including any hidden parts of that patch.
+5. Press **Esc** before lifting the pen to cancel. Releasing commits one
+   undo step. Save the scene to retain the paint across sessions.
+
+The first mark creates a transparent 2048 × 2048 OT3D surface automatically.
+Very dense layouts use 4096 × 4096. For a different size, create the
+surface in **Patch Painter...** first. A missed click, canceled stroke or
+eraser on an untouched model leaves the level unchanged. Undoing the first
+mark also removes its automatically created surface.
+
+Both camera and orbit views use the selected column's current pose. The
+selected model displays solid while a paint tool is active. **View > 3D
+Wireframe** still controls its appearance after you change tools. Use
+Preview for final lighting and effects. Painting targets the selected
+model's own visible patches. It bypasses downstream 3D effect placement
+and pauses GPU Live Render. All instances of the same level share paint.
+
+Brush, Eraser and Fill have A:M-specific options under their normal toolbar
+buttons and shortcuts. Brush and Eraser use a round tip. Raster brush
+presets, vector strokes and other 2D tool modes remain specific to their
+respective level types.
+
+### Paint in the dedicated Patch Painter window
 
 Try [SculptPad.mdl](samples/SculptPad.mdl), a grid of 16 patches without a
 baked surface.
@@ -80,8 +118,9 @@ Painting uses the editable shape before rigging or stage placement. Color
 follows the patch as it moves. The dedicated window has seven fixed views,
 a 448 × 448 picking grid and an opaque round brush. It uses the current
 level style's main color when possible and offers its own color picker.
-Standard Viewer tools, pressure sensitivity and texture export are future
-work. GPU Live Render falls back to the normal Viewer for painted models.
+For pressure-sensitive drawing use the Hybrid Viewer. Texture export
+remains future work. GPU Live Render falls back to the normal Viewer for
+painted models.
 
 ### Control Point Editor
 

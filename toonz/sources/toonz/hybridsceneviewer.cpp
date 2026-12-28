@@ -219,15 +219,26 @@ void HybridSceneViewer::bindPaint(
     glDisable(GL_TEXTURE_2D);
     return;
   }
-  // Each immutable image is uploaded once per viewer context. GL_DECAL
-  // blends straight paint RGB over the palette and keeps model opacity.
+  // Only the active stroke is mutable. Upload its changed tiles between
+  // events, leaving other viewers and render snapshots untouched.
+  const bool preview = paint == m_paintView.preview.lock();
   auto &texture = m_paintTextures[paint];
   if (!texture) {
     texture = std::make_unique<QOpenGLTexture>(
         paint->pixels, QOpenGLTexture::DontGenerateMipMaps);
     texture->setMinMagFilters(QOpenGLTexture::Nearest, QOpenGLTexture::Nearest);
     texture->setWrapMode(QOpenGLTexture::ClampToEdge);
+  } else if (preview && texture->isStorageAllocated()) {
+    for (const auto &rect : m_paintView.dirty) {
+      const auto rgba =
+          paint->pixels.copy(rect).convertToFormat(QImage::Format_RGBA8888);
+      if (!rgba.isNull())
+        texture->setData(rect.x(), rect.y(), 0, rect.width(), rect.height(), 1,
+                         QOpenGLTexture::RGBA, QOpenGLTexture::UInt8,
+                         rgba.constBits());
+    }
   }
+  if (preview) m_paintView.dirty = QRegion();
   if (!texture->isStorageAllocated()) {
     glDisable(GL_TEXTURE_2D);
     reportDiagnostic(tr("Unable to upload patch paint. Use Preview."));
@@ -345,6 +356,7 @@ void HybridSceneViewer::reportDiagnostic(const QString &message) {
 
 void HybridSceneViewer::drawScene() {
   SceneViewer::drawScene();
+  if (!isScenePicking()) m_paintView.mesh.reset();
   auto *app        = TApp::instance();
   const auto *tool = app->getCurrentTool()->getTool();
   // A live FX snapshot can lag the stroke, or transform the mesh away
@@ -352,15 +364,23 @@ void HybridSceneViewer::drawScene() {
   const bool sculpting = tool && tool->isEnabled() &&
                          tool->getName() == T_AMSculpt && !isPreviewEnabled() &&
                          !app->getCurrentFrame()->isPlaying();
-  if (m_liveRender && !sculpting && !isScenePicking() && drawLive()) return;
-  if (sculpting && m_liveRender) {
+  const bool painting =
+      tool && tool->isEnabled() && !isPreviewEnabled() &&
+      !app->getCurrentFrame()->isPlaying() &&
+      tool->getTargetType() == TTool::AMModel &&
+      (tool->getName() == T_Brush || tool->getName() == T_Eraser ||
+       tool->getName() == T_Fill);
+  const bool editing = sculpting || painting;
+  if (m_liveRender && !editing && !isScenePicking() && drawLive()) return;
+  if (editing && m_liveRender) {
     if (!m_livePaused) {
       m_livePaused = true;
       invalidateLive();
     }
-    setLiveStatus(tr("Live Render paused — A:M Sculpt Tool"));
+    setLiveStatus(painting ? tr("Live Render paused — Patch Painter")
+                           : tr("Live Render paused — A:M Sculpt Tool"));
     m_liveStatus->show();
-  } else if (sculpting) {
+  } else if (editing) {
     m_liveStatus->hide();
   }
   // Preview already evaluates the final FX tree. Avoid double drawing and
@@ -413,7 +433,7 @@ void HybridSceneViewer::drawScene() {
   // their base poses. Geometry queries never evaluate raster inputs.
   std::set<int> groupedColumns;
   if (editingPoints >= 0 && !m_liveRender) m_liveStatus->hide();
-  if (editingPoints < 0 && !sculpting) {
+  if (editingPoints < 0 && !editing) {
     auto *root = app->getCurrentFx()->getFx();
     std::set<TFx *> visited;
     bool hasGroup                      = false;
@@ -598,6 +618,22 @@ void HybridSceneViewer::drawScene() {
         } else {
           items.push_back({nullptr, TAffine(), 0, opacity});
           items.back().native = snapshot;
+          if (painting && i == app->getCurrentColumn()->getColumnIndex() &&
+              cell.m_level->getAMLevel()) {
+            if (!m_paintView.preview.expired() &&
+                (m_paintView.level != cell.m_level->getAMLevel() ||
+                 m_paintView.column != i || m_paintView.row != frame ||
+                 m_paintView.previewRevision !=
+                     cell.m_level->getAMLevel()->revision())) {
+              m_paintView.preview.reset();
+              m_paintView.dirty = QRegion();
+            }
+            m_paintView.level       = cell.m_level->getAMLevel();
+            m_paintView.column      = i;
+            m_paintView.row         = frame;
+            m_paintView.perspective = !view3D;
+            m_paintView.mesh        = snapshot;
+          }
           triangles += snapshot->triangles.size();
           for (const auto &t : snapshot->triangles) {
             if (t.opacity <= 0) continue;
@@ -666,6 +702,12 @@ void HybridSceneViewer::drawScene() {
       spreadDepth ? 2000.0 / std::max(depthSpan, 1e-6) : 1;
 
   ModelDrawScope scope;
+  const std::shared_ptr<const otam::PaintTexture> preview =
+      m_paintView.preview.lock();
+  const auto paintFor = [&](const otam::Mesh &mesh)
+      -> const std::shared_ptr<const otam::PaintTexture> & {
+    return preview && &mesh == m_paintView.mesh.get() ? preview : mesh.paint;
+  };
   // The camera path has already divided by depth. Supply reciprocal depth
   // as Q so the texture stays fixed under perspective and near clipping.
   const auto texCoord = [](const std::array<double, 2> &uv, double q) {
@@ -675,10 +717,11 @@ void HybridSceneViewer::drawScene() {
                               float alpha) {
     glColor4f(t.color[0], t.color[1], t.color[2], alpha);
     std::array<std::array<double, 2>, 3> uv;
-    if (mesh.paint) uv = otam::atlasUV(mesh.paint->layout, t);
+    const auto &paint = paintFor(mesh);
+    if (paint) uv = otam::atlasUV(paint->layout, t);
     for (int i = 0; i < 3; ++i) {
       const auto &p = t.vertices[i];
-      if (mesh.paint) texCoord(uv[i], view3D ? 1.0 : p[2]);
+      if (paint) texCoord(uv[i], view3D ? 1.0 : p[2]);
       glVertex3d(p[0], p[1], (p[2] - depthCenter) * depthScale);
     }
   };
@@ -730,8 +773,16 @@ void HybridSceneViewer::drawScene() {
       glPopMatrix();
       continue;
     }
-    const bool lines =
-        m_modelWireframe || (item.geometry && item.geometry->wireframe);
+    const bool target = item.native && item.native == m_paintView.mesh;
+    if (target) {
+      GLdouble matrix[16];
+      glGetDoublev(GL_MODELVIEW_MATRIX, matrix);
+      for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 4; ++c)
+          m_paintView.toScreen[4 * r + c] = matrix[4 * c + r];
+    }
+    const bool lines = (!target && m_modelWireframe) ||
+                       (item.geometry && item.geometry->wireframe);
     glPolygonMode(GL_FRONT_AND_BACK, lines ? GL_LINE : GL_FILL);
     if (item.geometry) {
       const double units = item.geometry->stageUnitsPerModelUnit;
@@ -747,7 +798,7 @@ void HybridSceneViewer::drawScene() {
           glVertex3dv(p.data());
       }
     };
-    bindPaint(item.native ? item.native->paint : nullptr);
+    bindPaint(item.native ? paintFor(*item.native) : nullptr);
     glBegin(GL_TRIANGLES);
     if (item.native) {
       for (const auto &t : item.native->triangles)
@@ -775,13 +826,18 @@ void HybridSceneViewer::drawScene() {
   // Test against the complete opaque scene. ModelDrawScope restores the
   // depth mask, blending and matrices before any subsequent 2D drawing.
   glDepthMask(GL_FALSE);
-  glPolygonMode(GL_FRONT_AND_BACK, m_modelWireframe ? GL_LINE : GL_FILL);
   const otam::Mesh *bound = nullptr;
   for (const auto &entry : translucent) {
-    if (!bound || bound->paint != entry.mesh->paint) {
+    if (!bound || paintFor(*bound) != paintFor(*entry.mesh) ||
+        (bound == m_paintView.mesh.get()) !=
+            (entry.mesh == m_paintView.mesh.get())) {
       if (bound) glEnd();
       bound = entry.mesh;
-      bindPaint(bound->paint);
+      glPolygonMode(GL_FRONT_AND_BACK,
+                    m_modelWireframe && bound != m_paintView.mesh.get()
+                        ? GL_LINE
+                        : GL_FILL);
+      bindPaint(paintFor(*bound));
       glBegin(GL_TRIANGLES);
     }
     drawNative(*entry.face, *entry.mesh, entry.alpha);

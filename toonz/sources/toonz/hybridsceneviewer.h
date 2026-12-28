@@ -1,6 +1,7 @@
 #pragma once
 
 #include "sceneviewer.h"
+#include "ampaintview.h"
 #include <QSet>
 #include <QString>
 #include <map>
@@ -33,6 +34,7 @@ class HybridSceneViewer final : public SceneViewer {
   using PaintKey = std::weak_ptr<const otam::PaintTexture>;
   std::map<PaintKey, std::unique_ptr<QOpenGLTexture>, std::owner_less<PaintKey>>
       m_paintTextures;
+  AMPaintView m_paintView;
   void bindPaint(const std::shared_ptr<const otam::PaintTexture> &paint);
   std::shared_ptr<const otglb::LiveFrame> m_liveFrame;
   std::shared_ptr<const otglb::RenderScene> m_editGeometry;
@@ -52,6 +54,7 @@ protected:
 public:
   explicit HybridSceneViewer(ImageUtils::FullScreenWidget *parent);
   ~HybridSceneViewer() override;
+  AMPaintView &paintView() { return m_paintView; }
   bool isLiveRenderEnabled() const { return m_liveRender; }
   void setLiveRenderEnabled(bool enabled);
   bool is3DWireframeEnabled() const { return m_modelWireframe; }
