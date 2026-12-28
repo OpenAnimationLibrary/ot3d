@@ -133,6 +133,15 @@ void ToolOptionShortcutConnector::visit(TBoolProperty* p) {
                    [worker, a]() { worker->doCheck(a->isChecked()); });
 
   invoker->registerCheckProperty(m_tool, worker);
+  // Applying a Raster preset changes Pressure and Lock Alpha together
+  // without switching away from the model's Brush.
+  if (m_tool->getTargetType() == TTool::AMModel) {
+    auto* handle = TApp::instance()->getCurrentTool();
+    QObject::connect(handle, &ToolHandle::toolChanged, worker,
+                     [handle, tool = m_tool, worker] {
+                       if (handle->getTool() == tool) worker->syncActionState();
+                     });
+  }
 }
 
 //-----------------------------------------------------------------

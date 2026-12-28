@@ -5,6 +5,7 @@
 // TnzTools includes
 #include "tools/tool.h"
 #include "tools/cursors.h"
+#include "tools/rasterbrushpreset.h"
 #include "tools/toolutils.h"
 #include "tools/toolhandle.h"
 #include "tools/tooloptions.h"
@@ -51,6 +52,8 @@
 
 // Qt includes
 #include <QCoreApplication>  // Qt translation support
+#include <algorithm>
+#include <cmath>
 
 //----------------------------------------------------------------------------------
 
@@ -1234,3 +1237,27 @@ void FullColorBrushToolNotifier::onDeactivate() {
 //==========================================================================================================
 
 FullColorBrushTool fullColorPencil("T_Brush");
+
+RasterBrushPresets getRasterBrushPresets() {
+  RasterBrushPresets result;
+  for (const auto &brush : fullColorPencil.presets()) {
+    // Older presets can have a zero minimum. Bound values before converting
+    // them to integer slider values, even for a hand-edited configuration.
+    if (brush.m_name.empty() || brush.m_name == CUSTOM_WSTR ||
+        !std::isfinite(brush.m_min) || !std::isfinite(brush.m_max) ||
+        brush.m_max <= 0 || !std::isfinite(brush.m_hardness) ||
+        !std::isfinite(brush.m_opacityMin) ||
+        !std::isfinite(brush.m_opacityMax))
+      continue;
+    const double size    = std::clamp(brush.m_max, 1., 1000.);
+    const double opacity = std::clamp(brush.m_opacityMax, 0., 100.);
+    result[brush.m_name] = {
+        {int(std::clamp(brush.m_min, 1., size)), int(size)},
+        {std::clamp(brush.m_opacityMin, 0., opacity), opacity},
+        std::clamp(brush.m_hardness, 0., 100.),
+        brush.m_pressure,
+        brush.m_modifierLockAlpha,
+        brush.m_hasStyleSnapshot || brush.m_hasMyPaint || brush.m_hasTexture};
+  }
+  return result;
+}

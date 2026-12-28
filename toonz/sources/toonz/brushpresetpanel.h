@@ -238,12 +238,13 @@ private:
   QPushButton *m_viewModeButton;
   QMenu *m_viewModeMenu;
   QButtonGroup *m_presetButtonGroup;
-  
+  QList<QWidget *> m_editControls;
+
   // Application handles
   ToolHandle *m_toolHandle;
   
   // State
-  QString m_currentToolType;  // Level type only: "vector", "toonzraster", "raster", or ""
+  QString m_currentToolType;  // "vector", "toonzraster", "raster", "am", or ""
   QString m_currentPreset;
   PresetNamePopup *m_presetNamePopup;
   ViewMode m_viewMode;
@@ -275,6 +276,7 @@ public:
   void reset() override;
   
   // Page/Tab management (public for TabBar access)
+  bool isReadOnly() const;
   void addNewPage();
   void deletePage(int pageIndex);
   

@@ -19,7 +19,8 @@ class AMPaintStroke {
 public:
   enum class Tool { Brush, Eraser, Fill };
   AMPaintStroke(const otam::Mesh &screen, const otam::PaintLayout &layout,
-                bool perspective, Tool tool, QColor color, bool lock);
+                bool perspective, Tool tool, QColor color, bool lock,
+                double hardness = 1., bool lockAlpha = false);
   static bool hits(const otam::Mesh &screen, QPointF point);
   bool add(QImage &pixels, QPointF point, double diameter, double opacity);
   QRegion takeDirty();
@@ -36,6 +37,8 @@ private:
   const Tool m_tool;
   const QColor m_color;
   const bool m_lock;
+  const double m_hardness;
+  const bool m_lockAlpha;
   std::vector<std::unique_ptr<Tile>> m_tiles;
   int m_patch    = -1;
   bool m_pressed = false;

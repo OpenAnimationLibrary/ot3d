@@ -1,6 +1,7 @@
 // Native integration regression; synthetic fixtures, no A:M host or graphics
 // context.
 #include "amfixture.h"
+#include "../../toonz/ampaintbrush.h"
 #include "../../toonz/ampaintview.h"
 #include "../../toonz/ampaintstroke.h"
 #include "../../toonz/ampaintdelta.h"
@@ -54,6 +55,55 @@ void check(bool result, const char *message) {
 void nearlyEqual(double a, double b,
                  const char *message = "coordinate/parameter mismatch") {
   check(std::abs(a - b) < 1e-7, message);
+}
+void checkBrushPresets() {
+  AMPaintBrush brush;
+  brush.refresh({});
+  check(brush.preset.getCount() == 1 && !brush.rasterPressure(),
+        "empty preset library changed the default model brush");
+  brush.size.setValue({3, 24});
+  brush.changed("Size");
+
+  const std::wstring name    = L"Soft \u7b46";
+  RasterBrushPresets presets = {
+      {name, {{2, 32}, {10, 90}, 27.5, true, true, false}}};
+  brush.refresh(presets);
+  brush.preset.setValue(name);
+  brush.changed("Preset:");
+  const auto p   = brush.settings();
+  const auto dab = amPaintDab(p.size, p.opacity, 2, p.pressure, true, .5,
+                              brush.rasterPressure());
+  nearlyEqual(dab.diameter, 16, "Raster pressure should use log radius");
+  nearlyEqual(dab.opacity, .5, "Raster opacity should be linear");
+  check(p.lockAlpha && p.hardness == 27.5 && !brush.changed("LockPatch") &&
+            brush.preset.getValue() == name,
+        "model-only controls cleared a brush preset");
+  brush.preset.setValue(L"<custom>");
+  brush.changed("Preset:");
+  check(brush.size.getValue() == std::make_pair(3, 24) &&
+            !brush.lockAlpha.getValue() && !brush.rasterPressure(),
+        "custom settings lost on preset selection");
+
+  brush.preset.setValue(name);
+  brush.changed("Preset:");
+  presets[name].size     = {8, 720};
+  presets[name].pressure = false;
+  presets[L"Another"]    = {{1, 2}, {50, 100}, 100, true, false, true};
+  brush.refresh(presets);
+  check(brush.preset.getValue() == name && !brush.pressure.getValue() &&
+            brush.size.getValue().second == 720,
+        "the current brush did not follow an updated Raster preset by name");
+  brush.hardness.setValue(65);
+  check(brush.changed("Hardness:") && brush.preset.getIndex() == 0 &&
+            brush.rasterPressure() && presets[name].hardness == 27.5,
+        "editing a preset should only change model brush settings");
+  brush.preset.setValue(name);
+  brush.changed("Preset:");
+  presets.erase(name);
+  brush.refresh(presets);
+  check(
+      brush.preset.getValue() == L"<custom>" && brush.hardness.getValue() == 65,
+      "removing a preset did not restore the custom brush");
 }
 void checkPaletteOpacity(const QTemporaryDir &temp) {
   const auto path = temp.filePath("canopy.mdl");
@@ -520,6 +570,7 @@ int main(int argc, char **argv) {
     check(temp.isValid(), "temporary directory");
     checkPaintDialog();
     checkViewerPaintStroke();
+    checkBrushPresets();
     checkPaletteOpacity(temp);
     checkNativeBones(temp);
     const QString source =

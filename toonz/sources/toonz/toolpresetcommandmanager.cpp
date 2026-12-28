@@ -426,16 +426,28 @@ QList<QString> getPresetsFromTool(const QString& toolId, TTool::ToolTargetType t
 // Command handler for brush preset activation
 class BrushPresetHandler : public CommandHandlerInterface {
   QString m_toolId;
+  TTool::ToolTargetType m_targetType;
   QString m_presetName;
   
 public:
-  BrushPresetHandler(const QString& toolId, const QString& presetName)
-    : m_toolId(toolId), m_presetName(presetName) {}
-    
+  BrushPresetHandler(const BrushToolConfig& config, const QString& presetName)
+      : m_toolId(config.toolId)
+      , m_targetType(config.targetType)
+      , m_presetName(presetName) {}
+
   void execute() override {
     ToolHandle* toolHandle = TApp::instance()->getCurrentTool();
     if (!toolHandle) return;
-    
+
+    // Patch Painter shares only the full-color Raster Brush library. A
+    // same-named Vector or Toonz Raster command must not switch tools or
+    // select a different brush. Restore the action toggled by the shortcut.
+    if (m_targetType != TTool::RasterImage &&
+        TApp::instance()->getCurrentImageType() == TImage::AM_MODEL) {
+      ToolPresetCommandManager::instance()->updateCheckedStates();
+      return;
+    }
+
     // Activate the tool if not already active
     if (toolHandle->getRequestedToolName() != m_toolId) {
       toolHandle->setTool(m_toolId);
@@ -884,7 +896,7 @@ void ToolPresetCommandManager::registerToolPresetCommands() {
 
       CommandManager::instance()->setHandler(
           commandId.toStdString().c_str(),
-          new BrushPresetHandler(config.toolId, presetName));
+          new BrushPresetHandler(config, presetName));
     }
   }
   
@@ -1094,14 +1106,16 @@ void ToolPresetCommandManager::updateCheckedStates() {
     // Extract preset name from command ID
     // Format: "MI_BrushPreset_TnzVectorBrush_PresetName" -> "PresetName"
     QString presetName;
-    if (presetId.startsWith("MI_BrushPreset_TnzVectorBrush_")) {
-      presetName = presetId.mid(QString("MI_BrushPreset_TnzVectorBrush_").length());
-    } else if (presetId.startsWith("MI_BrushPreset_TnzRasterBrush_")) {
-      presetName = presetId.mid(QString("MI_BrushPreset_TnzRasterBrush_").length());
-    } else if (presetId.startsWith("MI_BrushPreset_RasterBrush_")) {
-      presetName = presetId.mid(QString("MI_BrushPreset_RasterBrush_").length());
+    for (const auto& config : BRUSH_TOOLS) {
+      if (tool->getTargetType() == TTool::AMModel &&
+          config.targetType != TTool::RasterImage)
+        continue;
+      if (presetId.startsWith(config.commandPrefix)) {
+        presetName = presetId.mid(config.commandPrefix.length());
+        break;
+      }
     }
-    
+
     // Check if this preset matches the current one
     bool shouldBeChecked = (!presetName.isEmpty() && presetName == currentPreset);
     action->setChecked(shouldBeChecked);
@@ -1111,7 +1125,9 @@ void ToolPresetCommandManager::updateCheckedStates() {
   double currentSize = -1.0;
   
   // Check if using MyPaint brush - need to convert ModifierSize to actual size
-  TMyPaintBrushStyle* mypaintStyle = getMyPaintBrushStyle();
+  TMyPaintBrushStyle* mypaintStyle = tool->getTargetType() == TTool::AMModel
+                                         ? nullptr
+                                         : getMyPaintBrushStyle();
   if (mypaintStyle) {
     // Look for ModifierSize property
     for (int i = 0; i < props->getPropertyCount(); ++i) {

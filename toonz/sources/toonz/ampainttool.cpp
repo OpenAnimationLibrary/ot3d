@@ -1,3 +1,4 @@
+#include "ampaintbrush.h"
 #include "ampaintdialog.h"
 #include "ampaintstroke.h"
 #include "hybridsceneviewer.h"
@@ -75,6 +76,8 @@ struct Gesture {
   otam::Mesh screen;
   std::unique_ptr<AMPaintStroke> stroke;
   QRegion dirty;
+  RasterBrushPreset brush;
+  bool rasterPressure;
   AMPaintDab last;
 
   bool current() const {
@@ -106,10 +109,9 @@ struct Gesture {
 class AMPaintTool final : public TTool {
   const Mode m_mode;
   TPropertyGroup m_properties;
-  TIntPairProperty m_size{"Size", 1, 512, 2, 18};
-  TDoublePairProperty m_opacity{"Opacity", 0, 100, 100, 100, true};
+  AMPaintBrush m_brush;
   TIntProperty m_fillOpacity{"Opacity", 0, 100, 100};
-  TBoolProperty m_pressure{"Pressure", true}, m_lock{"LockPatch", false};
+  TBoolProperty m_lock{"LockPatch", false};
   std::unique_ptr<Gesture> m_gesture;
   QPointer<HybridSceneViewer> m_hover;
   QPointF m_cursor;
@@ -118,11 +120,15 @@ class AMPaintTool final : public TTool {
   static QPointF point(const TMouseEvent &e) {
     return {e.m_pos.x + .5, e.m_pos.y + .5};
   }
-  AMPaintDab dab(const TMouseEvent &e) const {
+  double cursorDiameter() const {
+    return std::min(1024., double(m_brush.size.getValue().second) *
+                               m_hover->getDevPixRatio());
+  }
+  AMPaintDab dab(const Gesture &g, const TMouseEvent &e) const {
     if (m_mode == Mode::Fill) return {1, m_fillOpacity.getValue() / 100.};
-    return amPaintDab(m_size.getValue(), m_opacity.getValue(),
-                      getViewer()->getDevPixRatio(), m_pressure.getValue(),
-                      e.isTablet(), e.m_pressure);
+    return amPaintDab(g.brush.size, g.brush.opacity,
+                      getViewer()->getDevPixRatio(), g.brush.pressure,
+                      e.isTablet(), e.m_pressure, g.rasterPressure);
   }
 
   void cancel() {
@@ -158,9 +164,16 @@ class AMPaintTool final : public TTool {
       report(QObject::tr("Restore the original A:M model to resume painting."));
       return;
     }
+    // A preset change during a pen drag applies to the next stroke.
+    g->brush          = m_brush.settings();
+    g->rasterPressure = m_brush.rasterPressure();
     if (!g->before && m_mode == Mode::Eraser) return;
     g->screen = view.screenMesh();
     if (!AMPaintStroke::hits(g->screen, point(e))) return;
+    if (!g->before && g->brush.lockAlpha) {
+      report(QObject::tr("Turn off Lock Alpha to paint the first mark."));
+      return;
+    }
     if (g->before) {
       g->layer = std::make_shared<AMPaintSurface>(*g->before);
     } else {
@@ -176,10 +189,10 @@ class AMPaintTool final : public TTool {
         throw std::runtime_error("Could not allocate paint surface.");
       g->layer->pixels.fill(Qt::transparent);
     }
-    g->stroke    = std::make_unique<AMPaintStroke>(g->screen, g->layer->layout,
-                                                g->perspective, m_mode, ink(),
-                                                m_lock.getValue());
-    g->last      = dab(e);
+    g->stroke = std::make_unique<AMPaintStroke>(
+        g->screen, g->layer->layout, g->perspective, m_mode, ink(),
+        m_lock.getValue(), g->brush.hardness / 100., g->brush.lockAlpha);
+    g->last              = dab(*g, e);
     view.preview = g->layer;
     view.previewRevision = g->revision;
     m_gesture            = std::move(g);
@@ -194,7 +207,7 @@ class AMPaintTool final : public TTool {
     }
     // Some tablet drivers deliver a zero-pressure or mouse release. Keep
     // the preceding pressure so the final point doesn't jump to full size.
-    if (!release || (e.isTablet() && e.m_pressure > 0)) g.last = dab(e);
+    if (!release || (e.isTablet() && e.m_pressure > 0)) g.last = dab(g, e);
     m_hover    = g.viewer;
     m_cursor   = point(e);
     m_diameter = g.last.diameter;
@@ -225,14 +238,18 @@ class AMPaintTool final : public TTool {
   }
 
 public:
-  AMPaintTool(const char *name, Mode mode) : TTool(name), m_mode(mode) {
+  AMPaintTool(const char *name, Mode mode)
+      : TTool(name), m_mode(mode), m_brush(mode == Mode::Brush) {
     bind(AMModel);
     if (mode != Mode::Fill) {
-      m_size.setNonLinearSlider();
-      m_properties.bind(m_size);
-      m_pressure.setId("PressureSensitivity");
-      m_properties.bind(m_pressure);
-      m_properties.bind(m_opacity);
+      if (mode == Mode::Brush) m_properties.bind(m_brush.preset);
+      m_properties.bind(m_brush.size);
+      m_properties.bind(m_brush.pressure);
+      m_properties.bind(m_brush.opacity);
+      if (mode == Mode::Brush) {
+        m_properties.bind(m_brush.hardness);
+        m_properties.bind(m_brush.lockAlpha);
+      }
       m_properties.bind(m_lock);
     } else
       m_properties.bind(m_fillOpacity);
@@ -245,10 +262,13 @@ public:
   }
   void updateMatrix() override { setMatrix(TAffine()); }
   void updateTranslation() override {
-    m_size.setQStringName(QObject::tr("Size"));
-    m_pressure.setQStringName(QObject::tr("Pressure"));
+    m_brush.preset.setQStringName(QObject::tr("Preset:"));
+    m_brush.hardness.setQStringName(QObject::tr("Hardness:"));
+    m_brush.lockAlpha.setQStringName(QObject::tr("Lock Alpha"));
+    m_brush.size.setQStringName(QObject::tr("Size"));
+    m_brush.pressure.setQStringName(QObject::tr("Pressure"));
     m_lock.setQStringName(QObject::tr("Lock to Patch"));
-    m_opacity.setQStringName(QObject::tr("Opacity"));
+    m_brush.opacity.setQStringName(QObject::tr("Opacity"));
     m_fillOpacity.setQStringName(QObject::tr("Opacity"));
   }
   ToolOptionsBox *createOptionsBox() override {
@@ -299,14 +319,17 @@ public:
                      "Select a visible, unlocked A:M model in the top Xsheet.");
   }
   bool isDragging() const override { return bool(m_gesture); }
-  bool onPropertyChanged(std::string) override {
+  bool onPropertyChanged(std::string name) override {
+    if (m_mode == Mode::Brush && m_brush.changed(name))
+      TApp::instance()->getCurrentTool()->notifyToolChanged();
     if (m_hover) {
-      m_diameter = m_size.getValue().second * m_hover->getDevPixRatio();
+      m_diameter = cursorDiameter();
       m_hover->update();
     }
     return true;
   }
   void onActivate() override {
+    if (m_mode == Mode::Brush) m_brush.refresh(getRasterBrushPresets());
     // Style 1 is the ungrouped model's own diffuse color. Start with a
     // visible local ink when the entire model uses that default.
     auto *app = TApp::instance();
@@ -351,7 +374,7 @@ public:
     m_hover = dynamic_cast<HybridSceneViewer *>(getViewer());
     if (!m_hover || m_mode == Mode::Fill) return;
     m_cursor   = point(e);
-    m_diameter = m_size.getValue().second * m_hover->getDevPixRatio();
+    m_diameter = cursorDiameter();
     invalidate();
   }
   void draw() override {

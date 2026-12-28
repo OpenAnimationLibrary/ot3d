@@ -74,10 +74,31 @@ Preview for final lighting and effects. Painting targets the selected
 model's own visible patches. It bypasses downstream 3D effect placement
 and pauses GPU Live Render. All instances of the same level share paint.
 
-Brush, Eraser and Fill have A:M-specific options under their normal toolbar
-buttons and shortcuts. Brush and Eraser use a round tip. Raster brush
-presets, vector strokes and other 2D tool modes remain specific to their
-respective level types.
+### Use Raster Brush presets on a model
+
+With **Brush** active in the Hybrid Viewer, choose **Preset** in Tool
+Options, click a preset in **Brush Presets**, or use a Raster Brush preset
+shortcut. If you only see `<custom>`, save a Brush preset on a full-color
+Raster level, then switch back to the model. Manage the library and its
+pages on the Raster level.
+
+The model brush takes the preset's **Size**, **Opacity**, **Hardness**,
+**Pressure** and **Lock Alpha**. A softer tip fades toward the edge.
+Raster presets use the Raster Brush's logarithmic size response to pen
+pressure. The initial custom brush and Eraser keep their linear response.
+**Lock Alpha** recolors existing paint while preserving its opacity. Turn
+it off to paint on a blank surface.
+
+Choosing a preset keeps **Paint Color**, linked group styles and **Lock to
+Patch** unchanged. Select `<custom>` to return to your last manual
+settings. Adjusting a preset creates a local custom brush and keeps the
+preset's pressure response. Changes take effect on the next stroke.
+
+Patch Painter uses the round brush settings even when a preset includes a
+style snapshot. Tool Options marks these presets **(round tip)**. MyPaint
+dynamics, texture tips, assistants, Vector and Toonz Raster presets are
+outside this workflow. The dedicated Patch Painter window retains its own
+controls.
 
 ### Paint in the dedicated Patch Painter window
 

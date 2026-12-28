@@ -3,6 +3,7 @@
 #include "ammodel.h"
 #include <QRegion>
 #include <algorithm>
+#include <cmath>
 
 class TXshAMLevel;
 
@@ -45,9 +46,14 @@ struct AMPaintDab {
 // arrive in device pixels, so only the diameter needs this conversion.
 inline AMPaintDab amPaintDab(std::pair<int, int> size,
                              std::pair<double, double> opacity, double dpi,
-                             bool pressure, bool tablet, double force) {
+                             bool pressure, bool tablet, double force,
+                             bool rasterPressure = false) {
   const double t = pressure && tablet ? std::clamp(force, 0., 1.) : 1.;
-  return {std::clamp(dpi * (size.first + t * (size.second - size.first)), 1.,
-                     1024.),
+  // FullColorBrushTool maps pressure linearly in log radius. Preserve the
+  // original linear response for the default A:M brush and the eraser.
+  double diameter = size.first + t * (size.second - size.first);
+  if (rasterPressure && t > 0 && t < 1 && size.second > size.first)
+    diameter = size.first * std::pow(double(size.second) / size.first, t);
+  return {std::clamp(dpi * diameter, 1., 1024.),
           (opacity.first + t * (opacity.second - opacity.first)) / 100.};
 }

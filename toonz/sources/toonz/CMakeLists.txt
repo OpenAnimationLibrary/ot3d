@@ -171,6 +171,7 @@ endif()
 set(HEADERS
     ${MOC_HEADERS}
     amactionmenu.h
+    ampaintbrush.h
     ampaintdelta.h
     ampaintdialog.h
     ampaintstroke.h

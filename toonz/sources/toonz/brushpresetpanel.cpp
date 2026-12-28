@@ -47,6 +47,7 @@
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QScrollArea>
+#include <QSignalBlocker>
 #include <QGridLayout>
 #include <QPushButton>
 #include <QLabel>
@@ -131,6 +132,7 @@ const QChar kPageEntrySeparator(0x1f);
 TEnv::StringVar &brushPresetPagesEnvForToolType(const QString &toolType) {
   if (toolType == "vector") return BrushPresetPagesVector;
   if (toolType == "toonzraster") return BrushPresetPagesToonzRaster;
+  // The A:M page copy starts with the user's full-color raster layout.
   return BrushPresetPagesRaster;
 }
 
@@ -1042,11 +1044,11 @@ void BrushPresetItem::mousePressEvent(QMouseEvent *event) {
 }
 
 void BrushPresetItem::mouseMoveEvent(QMouseEvent *event) {
-  if (!(event->buttons() & Qt::LeftButton)) {
+  if (!acceptDrops() || !(event->buttons() & Qt::LeftButton)) {
     QToolButton::mouseMoveEvent(event);
     return;
   }
-  
+
   if ((event->pos() - m_dragStartPosition).manhattanLength() < QApplication::startDragDistance()) {
     QToolButton::mouseMoveEvent(event);
     return;
@@ -1173,7 +1175,8 @@ void BrushPresetTabBar::mousePressEvent(QMouseEvent *event) {
 /*! If Ctrl+Left button is pressed, allow tab reordering by emitting movePage signal
  */
 void BrushPresetTabBar::mouseMoveEvent(QMouseEvent *event) {
-  if (event->buttons() == Qt::LeftButton &&
+  if ((!m_panel || !m_panel->isReadOnly()) &&
+      event->buttons() == Qt::LeftButton &&
       event->modifiers() == Qt::ControlModifier) {
     int srcIndex = currentIndex();
     int dstIndex = tabAt(event->pos());
@@ -1192,6 +1195,7 @@ void BrushPresetTabBar::mouseMoveEvent(QMouseEvent *event) {
 /*! Set a text field with focus in event position to edit tab name
  */
 void BrushPresetTabBar::mouseDoubleClickEvent(QMouseEvent *event) {
+  if (m_panel && m_panel->isReadOnly()) return;
   int index = tabAt(event->pos());
   if (index < 0) return;
   
@@ -1224,6 +1228,7 @@ void BrushPresetTabBar::updateTabName() {
 /*! Show context menu for page operations (like Level Palette)
  */
 void BrushPresetTabBar::contextMenuEvent(QContextMenuEvent *event) {
+  if (m_panel && m_panel->isReadOnly()) return;
   if (!m_panel) {
     QTabBar::contextMenuEvent(event);
     return;
@@ -1435,7 +1440,17 @@ void BrushPresetPanel::initializeUI() {
   buttonLayout->addWidget(m_plainColorButton);
   buttonLayout->addStretch();
   buttonLayout->addWidget(m_viewModeButton);
-  
+
+  m_editControls = {newPageButton,
+                    separator1,
+                    m_removePresetButton,
+                    m_addPresetButton,
+                    separator2,
+                    separator3,
+                    m_nonDestructiveToggle,
+                    m_selectivePresetToggle,
+                    m_plainColorButton};
+
   mainLayout->addLayout(buttonLayout);
   
   // Tab bar container with top+bottom separator (like PaletteViewer).
@@ -1604,44 +1619,29 @@ void BrushPresetPanel::reset() {
 // Tool detection
 //-----------------------------------------------------------------------------
 
+bool BrushPresetPanel::isReadOnly() const {
+  TTool *tool = m_toolHandle ? m_toolHandle->getTool() : nullptr;
+  return tool && tool->getTargetType() == TTool::AMModel;
+}
+
 QString BrushPresetPanel::detectCurrentToolType() {
   TTool *tool = getCurrentBrushTool();
   if (!tool) return "";
-  
-  std::string toolName = tool->getName();
-  int targetType = tool->getTargetType();
-  
-  // CRITICAL: Return ONLY the LEVEL type, NOT the style/engine type.
-  // Pages are organized per level type (vector, toonzraster, raster).
-  // The active style (MyPaint, Texture, Generated, etc.) only affects
-  // the display label, NOT the page key. This ensures pages remain
-  // stable when the user changes styles on the same level.
-  if (toolName == T_Brush || toolName == T_PaintBrush || toolName == T_Eraser) {
-    if (targetType & TTool::VectorImage) {
-      return "vector";
-    } else if (targetType & TTool::ToonzImage) {
-      return "toonzraster";
-    } else if (targetType & TTool::RasterImage) {
-      return "raster";
-    }
-  }
-  
+
+  const int target = tool->getTargetType();
+  // Use a separate page key for the read-only view of raster presets.
+  if (target == TTool::AMModel) return "am";
+  if (target & TTool::VectorImage) return "vector";
+  if (target & TTool::ToonzImage) return "toonzraster";
+  if (target & TTool::RasterImage) return "raster";
   return "";
 }
 
-TTool* BrushPresetPanel::getCurrentBrushTool() {
-  if (!m_toolHandle) return nullptr;
-  
-  TTool *tool = m_toolHandle->getTool();
-  if (!tool) return nullptr;
-  
-  // Check if it's a brush tool
-  std::string toolName = tool->getName();
-  if (toolName == T_Brush || toolName == T_PaintBrush || toolName == T_Eraser) {
-    return tool;
-  }
-  
-  return nullptr;
+TTool *BrushPresetPanel::getCurrentBrushTool() {
+  // Eraser and Paint Brush have no preset list. Reconciling a saved page
+  // against either tool's empty list would drop its assignments.
+  TTool *tool = m_toolHandle ? m_toolHandle->getTool() : nullptr;
+  return tool && tool->getName() == T_Brush ? tool : nullptr;
 }
 
 //-----------------------------------------------------------------------------
@@ -1725,8 +1725,16 @@ QList<QString> BrushPresetPanel::loadPresetsForTool(const QString &toolType) {
 }
 
 void BrushPresetPanel::refreshPresetList() {
+  // An activating tool can emit a list change before toolSwitched updates
+  // the page key. Never reconcile a 2D page against the model's preset list.
+  if (!m_currentToolType.isEmpty() &&
+      m_currentToolType != detectCurrentToolType())
+    return;
   clearPresetList();
-  
+
+  const bool readOnly = isReadOnly();
+  for (auto *control : m_editControls) control->setVisible(!readOnly);
+
   // Delete old button group and create a new one
   if (m_presetButtonGroup) {
     delete m_presetButtonGroup;
@@ -1749,14 +1757,17 @@ void BrushPresetPanel::refreshPresetList() {
   }
   
   m_currentToolType = toolType;
-  
+  if (toolType == "am") toolType = "raster";
+
   // Update label: detect the active STYLE sub-type for display only.
   // This does NOT affect page storage (pages are keyed by level type only).
   QString toolDisplayName;
   TApplication *labelApp = TApp::instance();
   TColorStyle *activeStyle = labelApp ? labelApp->getCurrentLevelStyle() : nullptr;
-  
-  if (toolType == "vector") {
+
+  if (readOnly) {
+    toolDisplayName = tr("Patch Painter (Raster Brush)");
+  } else if (toolType == "vector") {
     if (dynamic_cast<TVectorBrushStyle*>(activeStyle)) {
       toolDisplayName = tr("Custom Vector Brush");
     } else if (dynamic_cast<TTextureStyle*>(activeStyle)) {
@@ -1791,10 +1802,9 @@ void BrushPresetPanel::refreshPresetList() {
   }
   m_toolLabel->setText(toolDisplayName);
   
-  // Only T_Brush tool has add/remove preset; T_PaintBrush and T_Eraser do not
   TTool *tool = getCurrentBrushTool();
-  m_addPresetButton->setEnabled(tool && tool->getName() == T_Brush);
-  
+  m_addPresetButton->setEnabled(tool && !readOnly);
+
   // Get current page
   BrushPresetPage *currentPage = getCurrentPage();
   QList<QString> presets;
@@ -1806,7 +1816,16 @@ void BrushPresetPanel::refreshPresetList() {
   
   // Load all physically existing presets
   QList<QString> allPresets = loadPresetsForTool(toolType);
-  
+  if (readOnly && allPresets.isEmpty()) {
+    auto *hint = new QLabel(tr("Save a Brush preset on a Raster level to use "
+                               "it here. You can also paint with the custom "
+                               "settings in Tool Options."),
+                            m_presetContainer);
+    hint->setWordWrap(true);
+    m_presetLayout->addWidget(hint, 0, 0);
+    return;
+  }
+
   // Show presets that belong to the current page.
   // Take a COPY of the names list since removePreset() modifies the
   // underlying QStringList and would invalidate the range-based iterator.
@@ -1951,9 +1970,10 @@ void BrushPresetPanel::refreshPresetList() {
     item->setShowBorders(m_showBorders);
     item->setShowBackgrounds(m_showBackgrounds);
     item->setSmallMode(isSmallMode);
-    item->setCheckboxVisible(m_checkboxMode);
-    item->setMultiSelected(m_selectedPresets.contains(presetName));
-    
+    item->setAcceptDrops(!readOnly);
+    item->setCheckboxVisible(!readOnly && m_checkboxMode);
+    item->setMultiSelected(!readOnly && m_selectedPresets.contains(presetName));
+
     // Add to button group to manage exclusivity
     m_presetButtonGroup->addButton(item);
     
@@ -2020,7 +2040,8 @@ void BrushPresetPanel::applyPreset(const QString &presetName) {
     if (prop->getName() == "Preset:") {
       TEnumProperty *presetProp = dynamic_cast<TEnumProperty*>(prop);
       if (presetProp) {
-        // Change preset value
+        // A page can remember a preset that was removed on a Raster level.
+        if (!presetProp->isValue(presetName.toStdWString())) return;
         presetProp->setValue(presetName.toStdWString());
         m_currentPreset = presetName;
         
@@ -2056,6 +2077,7 @@ void BrushPresetPanel::applyPreset(const QString &presetName) {
 }
 
 void BrushPresetPanel::addNewPreset() {
+  if (isReadOnly()) return;
   TTool *tool = getCurrentBrushTool();
   if (!tool) return;
   
@@ -2099,6 +2121,7 @@ void BrushPresetPanel::addNewPreset() {
 }
 
 void BrushPresetPanel::removeCurrentPreset() {
+  if (isReadOnly()) return;
   if (m_currentPreset.isEmpty()) return;
   
   TTool *tool = getCurrentBrushTool();
@@ -2305,25 +2328,20 @@ void BrushPresetPanel::updateCheckedStates() {
       TEnumProperty *presetProp = dynamic_cast<TEnumProperty*>(prop);
       if (presetProp) {
         QString newPreset = QString::fromStdWString(presetProp->getValue());
-        if (newPreset != m_currentPreset) {
-          m_currentPreset = newPreset;
-          // Update remove button state
-          if (newPreset == QString::fromStdWString(L"<custom>")) {
-            m_removePresetButton->setEnabled(false);
-          } else {
-            m_removePresetButton->setEnabled(true);
-          }
-        }
-        
-        // Always update visual selection (even if m_currentPreset hasn't changed)
-        // because another panel may have changed the preset
+        m_currentPreset   = newPreset;
+
+        // Always update visual selection (even if m_currentPreset hasn't
+        // changed) because another panel may have changed the preset Allow
+        // clearing the last checked button when a slider selects <custom>.
+        if (m_presetButtonGroup) m_presetButtonGroup->setExclusive(false);
         for (int j = 0; j < m_presetLayout->count(); ++j) {
           QLayoutItem *item = m_presetLayout->itemAt(j);
           if (BrushPresetItem *presetItem = dynamic_cast<BrushPresetItem*>(item->widget())) {
             presetItem->setChecked(presetItem->getPresetName() == newPreset);
           }
         }
-        
+        if (m_presetButtonGroup) m_presetButtonGroup->setExclusive(true);
+
         // Enable/disable remove button
         if (newPreset.isEmpty() || newPreset == QString::fromStdWString(L"<custom>")) {
           m_removePresetButton->setEnabled(false);
@@ -2338,11 +2356,11 @@ void BrushPresetPanel::updateCheckedStates() {
 
 void BrushPresetPanel::onPresetItemClicked(const QString &presetName, const QString &toolType) {
   // In checkbox mode: toggle multi-selection instead of applying
-  if (m_checkboxMode) {
+  if (m_checkboxMode && !isReadOnly()) {
     togglePresetSelection(presetName);
     return;
   }
-  
+
   applyPreset(presetName);
   
   // Save this selection as the last selected preset for the current page
@@ -2378,6 +2396,9 @@ void BrushPresetPanel::onSelectivePresetToggled(bool checked) {
 }
 
 void BrushPresetPanel::onPlainColorClicked() {
+  if (isReadOnly() ||
+      TApp::instance()->getCurrentImageType() == TImage::AM_MODEL)
+    return;
   TApplication *app = TApp::instance();
   if (!app) return;
   TPaletteHandle *ph =
@@ -2542,7 +2563,8 @@ void BrushPresetPanel::createViewModeMenu() {
   addShowHideContextMenu(m_viewModeMenu);
   
   // Connect button to show menu manually (no triangle indicator)
-  connect(m_viewModeButton, &QPushButton::clicked, [this]() {
+  connect(m_viewModeButton, &QPushButton::clicked, [this, checkboxAction]() {
+    checkboxAction->setVisible(!isReadOnly());
     QPoint pos = m_viewModeButton->mapToGlobal(QPoint(0, m_viewModeButton->height()));
     m_viewModeMenu->exec(pos);
   });
@@ -2617,6 +2639,7 @@ void BrushPresetPanel::onViewModeChanged(ViewMode mode) {
 //-----------------------------------------------------------------------------
 
 void BrushPresetPanel::contextMenuEvent(QContextMenuEvent *event) {
+  if (isReadOnly()) return;
   QMenu *menu = new QMenu(this);
   
   // Paste action (available when clipboard has content, even on empty page)
@@ -2817,6 +2840,7 @@ void BrushPresetPanel::updateCheckboxVisibility() {
 //-----------------------------------------------------------------------------
 
 void BrushPresetPanel::showPresetContextMenu(const QPoint &globalPos, const QString &presetName) {
+  if (isReadOnly()) return;
   QMenu menu(this);
   
   // Determine the effective selection (if multi-select or single)
@@ -3201,18 +3225,19 @@ void BrushPresetPanel::deleteSelectedPresets() {
 //-----------------------------------------------------------------------------
 
 void BrushPresetPanel::initializeTabs() {
+  // The new tool may be on <custom> with no corresponding preset button.
+  // Don't carry the previous tool's selection into its page configuration.
+  m_currentPreset.clear();
   if (!m_tabBar) return;
-  if (m_currentToolType.isEmpty()) return;
-  
-  // Block signals to avoid triggering onTabChanged during rebuild
-  m_tabBar->blockSignals(true);
-  
+  const QSignalBlocker blocker(m_tabBar);
+
   // Remove all existing tabs
   int tabCount = m_tabBar->count();
   for (int i = tabCount - 1; i >= 0; i--) {
     m_tabBar->removeTab(i);
   }
-  
+
+  if (m_currentToolType.isEmpty()) return;
   // Load page configuration for current tool type from TEnv
   // This populates m_pages[m_currentToolType]
   loadPageConfiguration();
@@ -3237,8 +3262,6 @@ void BrushPresetPanel::initializeTabs() {
   }
   m_tabBar->setCurrentIndex(m_currentPageIndex);
   
-  // Unblock signals
-  m_tabBar->blockSignals(false);
 }
 
 void BrushPresetPanel::updateTabBar() {
@@ -3294,8 +3317,8 @@ void BrushPresetPanel::switchToPage(int pageIndex) {
 }
 
 void BrushPresetPanel::addNewPage() {
-  if (m_currentToolType.isEmpty()) return;
-  
+  if (isReadOnly() || m_currentToolType.isEmpty()) return;
+
   // Generate new page name
   int pageNum = m_tabBar->count() + 1;
   QString newPageName = tr("Page %1").arg(pageNum);
@@ -3317,6 +3340,7 @@ void BrushPresetPanel::addNewPage() {
 }
 
 void BrushPresetPanel::deletePage(int pageIndex) {
+  if (isReadOnly()) return;
   if (pageIndex < 0 || pageIndex >= m_tabBar->count()) return;
   if (m_currentToolType.isEmpty()) return;
   
@@ -3442,7 +3466,9 @@ void BrushPresetPanel::movePageTab(int srcIndex, int dstIndex) {
 }
 
 void BrushPresetPanel::savePageConfiguration() {
-  if (m_currentToolType.isEmpty()) return;
+  // During toolSwitched the active tool is already the destination. Check
+  // the page key so leaving A:M cannot overwrite a 2D page or its selection.
+  if (m_currentToolType.isEmpty() || m_currentToolType == "am") return;
 
   const QList<BrushPresetPage *> pages = m_pages.value(m_currentToolType);
   for (int i = 0; i < pages.size(); ++i) {
