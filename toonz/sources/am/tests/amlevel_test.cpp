@@ -228,6 +228,26 @@ void checkNativeBones(const QTemporaryDir &temp) {
         "source mismatch applied or discarded sculpt keys");
   column->setAMSculpt(binding);
 
+  // A third instance has a constrained parent and child but no bone keys.
+  check(sheet->setCell(0, 2, cell), "expose flock instance");
+  auto group = std::make_shared<otam::BoneAnimation>();
+  for (const auto &bone : level->editableModel()->bones)
+    group->flock.members.insert(bone.path);
+  group->flock.keys = {{0, 1}, {10, 0}};
+  auto *fan         = sheet->getColumn(2)->getLevelColumn();
+  fan->setAMBones({TXshLevelP(level), group});
+  const auto flockView   = prepareNativeModelGeometry(sheet, 2, 0, false);
+  const auto flockRender = prepareAMLevelGeometry(sheet, 2, 0, false);
+  check(flockView && flockRender &&
+            curve(*flockView).points != curve(*rest).points &&
+            curve(*flockView).points == curve(*flockRender).points &&
+            !sheet->getColumn(1)->getLevelColumn()->getAMBones().animation,
+        "flock without bone keys lost from Viewer, render or column");
+  const TXshColumnP fanClone(fan->clone());
+  check(fanClone->getLevelColumn()->getAMBones().animation == group,
+        "cloned column lost flock");
+  fanClone->getLevelColumn()->setAMBones({});
+
   const auto savedPath = scene.getScenePath();
   scene.save(savedPath, nullptr, false);
   ToonzScene restored;
@@ -236,6 +256,13 @@ void checkNativeBones(const QTemporaryDir &temp) {
   auto *reopenedLevel = reopened->getCell(0, 0).m_level->getAMLevel();
   check(reopenedLevel, "native bone level did not reopen");
   reopenedLevel->load();
+  const auto reopenedFan =
+      reopened->getColumn(2)->getLevelColumn()->getAMBones();
+  const auto flockMesh = prepareNativeModelGeometry(reopened, 2, 0, false);
+  check(reopenedFan.animation && reopenedFan.animation->tracks.empty() &&
+            reopenedFan.animation->flock == group->flock && flockMesh &&
+            curve(*flockMesh).points == curve(*flockView).points,
+        "scene did not round-trip the standalone flock");
   auto reopenedRig = reopened->getColumn(0)->getLevelColumn()->getAMBones();
   check(reopenedRig.level.getPointer() == reopenedLevel &&
             reopenedRig.animation &&

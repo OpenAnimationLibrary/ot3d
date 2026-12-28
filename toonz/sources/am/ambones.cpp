@@ -121,30 +121,144 @@ void translateBone(BoneTransform &pose, int axis, double distance) {
                    -MaxTranslation, MaxTranslation);
 }
 
+bool canFlock(const NativeBone &bone) {
+  return std::hypot(bone.tip[0], bone.tip[1], bone.tip[2]) > 1e-9;
+}
+
+bool BoneFlock::operator==(const BoneFlock &b) const {
+  return enabled == b.enabled && enforcement == b.enforcement &&
+         separation == b.separation && alignment == b.alignment &&
+         cohesion == b.cohesion && attraction == b.attraction &&
+         damping == b.damping && spacing == b.spacing &&
+         maxAngle == b.maxAngle && keys == b.keys && members == b.members;
+}
+
+double BoneFlock::strength(double frame) const {
+  if (keys.empty() || !std::isfinite(frame)) return enforcement;
+  if (frame <= keys.begin()->first) return keys.begin()->second;
+  if (frame >= keys.rbegin()->first) return keys.rbegin()->second;
+  const auto next = keys.upper_bound(int(std::floor(frame)));
+  const auto prev = std::prev(next);
+  const double t  = (frame - prev->first) / (next->first - prev->first);
+  return (1 - t) * prev->second + t * next->second;
+}
+
+namespace {
+double length(const Vec3 &v) { return std::hypot(v[0], v[1], v[2]); }
+
+// A swing about the pivot, with no twist. The imported tip need not be +Z.
+Quaternion swing(const Vec3 &tip, const Matrix &base, const Vec3 &offset,
+                 double limit, double strength) {
+  Vec3 target = tip;
+  // Invert only the rigid basis. A displacement has no translation.
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) target[i] += base[4 * j + i] * offset[j];
+  const Vec3 axis{tip[1] * target[2] - tip[2] * target[1],
+                  tip[2] * target[0] - tip[0] * target[2],
+                  tip[0] * target[1] - tip[1] * target[0]};
+  const double sine = length(axis);
+  if (sine <= 1e-12 * length(tip) * length(target)) return {0, 0, 0, 1};
+  const double cosine =
+      tip[0] * target[0] + tip[1] * target[1] + tip[2] * target[2];
+  const double half =
+      0.5 * strength * std::min(limit, std::atan2(sine, cosine));
+  const double factor = std::sin(half) / sine;
+  return {axis[0] * factor, axis[1] * factor, axis[2] * factor, std::cos(half)};
+}
+
+PosedBone localPose(const NativeBone &bone, const BoneAnimation *animation,
+                    double frame) {
+  const auto key =
+      animation ? sampleBone(*animation, bone.path, frame) : BoneTransform{};
+  if (key == BoneTransform{}) return {bone.restLocal, false};
+  const auto &t = key.translation;
+  return {multiply(bone.restLocal, multiply(translation(t[0], t[1], t[2]),
+                                            rotation(key.rotation))),
+          true};
+}
+
+// Rebuild a short history from authored poses, never from the last rendered
+// frame. Seeking, subframes and parallel render requests then agree. Only
+// the selected bones and their ancestors need historical transforms.
+void applyFlock(const Model &model, const BoneAnimation &animation,
+                double frame, std::vector<PosedBone> &poses) {
+  const auto &flock     = animation.flock;
+  const double strength = flock.strength(frame);
+  if (!flock.enabled || flock.members.size() < 2 ||
+      flock.members.size() > MaxFlockMembers || !std::isfinite(frame) ||
+      strength <= 0 || flock.maxAngle <= 0)
+    return;
+  std::vector<int> members;
+  // Native bones are ordered parent first. Keep history separate from the
+  // current local poses so that a parent and child can both be members.
+  std::map<int, Matrix> hierarchy;
+  for (int i = 0; i < int(model.bones.size()); ++i) {
+    const auto &bone = model.bones[i];
+    if (!flock.members.count(bone.path)) continue;
+    if (!canFlock(bone)) return;
+    members.push_back(i);
+    for (int j = i; j >= 0; j = model.bones[j].parent)
+      if (!hierarchy.try_emplace(j).second) break;
+  }
+  // A replacement model may no longer contain the entire group.
+  if (members.size() != flock.members.size()) return;
+
+  std::vector<otflock::Agent> agents(members.size());
+  constexpr int history = 8;
+  for (int back = history - 1; back >= 0; --back) {
+    for (auto &[i, basis] : hierarchy) {
+      const auto &bone = model.bones[i];
+      basis            = back ? localPose(bone, &animation, frame - back).frame
+                              : poses[i].frame;
+      if (bone.parent >= 0) basis = multiply(hierarchy.at(bone.parent), basis);
+    }
+    for (std::size_t j = 0; j < members.size(); ++j) {
+      const int i       = members[j];
+      auto &agent       = agents[j];
+      const auto &basis = hierarchy.at(i);
+      const auto &tip   = model.bones[i].tip;
+      agent.anchor      = transform(basis, tip);
+      agent.scale       = length(tip);
+      for (int k = 0; k < 3; ++k)
+        agent.heading[k] = (agent.anchor[k] - basis[4 * k + 3]) / agent.scale;
+    }
+    otflock::step(agents, flock);
+  }
+
+  const double limit = flock.maxAngle * std::acos(-1.) / 180;
+  for (std::size_t j = 0; j < members.size(); ++j) {
+    const int i      = members[j];
+    const auto &bone = model.bones[i];
+    const auto q =
+        swing(bone.tip, hierarchy.at(i), agents[j].offset, limit, strength);
+    if (q != Quaternion{0, 0, 0, 1}) {
+      poses[i].frame    = multiply(poses[i].frame, rotation(q));
+      poses[i].animated = true;
+    }
+  }
+}
+}  // namespace
+
 std::vector<PosedBone> poseBones(const Model &model,
                                  const BoneAnimation *animation, double frame) {
   std::vector<PosedBone> result;
   result.reserve(model.bones.size());
-  for (const auto &bone : model.bones) {
-    const auto key =
-        animation ? sampleBone(*animation, bone.path, frame) : BoneTransform{};
-    const bool moves = !(key == BoneTransform{});
-    auto local       = bone.restLocal;
-    if (moves)
-      local = multiply(
-          local, multiply(translation(key.translation[0], key.translation[1],
-                                      key.translation[2]),
-                          rotation(key.rotation)));
-    const PosedBone *parent = bone.parent < 0 ? nullptr : &result[bone.parent];
-    result.push_back({parent ? multiply(parent->frame, local) : local,
-                      moves || (parent && parent->animated)});
+  for (const auto &bone : model.bones)
+    result.push_back(localPose(bone, animation, frame));
+  if (animation && !animation->flock.members.empty())
+    applyFlock(model, *animation, frame, result);
+  for (std::size_t i = 0; i < result.size(); ++i) {
+    const int parent = model.bones[i].parent;
+    if (parent < 0) continue;
+    result[i].frame = multiply(result[parent].frame, result[i].frame);
+    result[i].animated |= result[parent].animated;
   }
   return result;
 }
 
 bool applyBoneAnimation(Model &model, const BoneAnimation &animation,
                         double frame) {
-  if (model.bones.empty() || animation.tracks.empty()) return false;
+  if (model.bones.empty() || animation.empty()) return false;
   const auto bones = poseBones(model, &animation, frame);
   std::vector<Matrix> skin;
   skin.reserve(bones.size());
@@ -164,6 +278,42 @@ bool applyBoneAnimation(Model &model, const BoneAnimation &animation,
   return moved;
 }
 
+namespace {
+bool fraction(double v) { return v >= 0 && v <= 1; }
+
+void checkFlock(const BoneFlock &f, std::size_t count, std::size_t keys) {
+  if (count < 2 || count > MaxFlockMembers || keys > Limits{}.records ||
+      !fraction(f.enforcement) || !fraction(f.separation) ||
+      !fraction(f.alignment) || !fraction(f.cohesion) ||
+      !fraction(f.attraction) || !fraction(f.damping) ||
+      !(f.spacing >= 0.0001 && f.spacing <= 1e6) ||
+      !(f.maxAngle >= 0 && f.maxAngle <= 180))
+    throw std::runtime_error("A:M: invalid bone flock settings");
+}
+
+void readFlock(std::istream &in, BoneFlock &f) {
+  std::size_t count, keys;
+  if (!(in >> f.enabled >> f.enforcement >> f.separation >> f.alignment >>
+        f.cohesion >> f.attraction >> f.damping >> f.spacing >> f.maxAngle >>
+        count >> keys))
+    throw std::runtime_error("A:M: invalid bone flock header");
+  checkFlock(f, count, keys);
+  for (std::size_t i = 0; i < count; ++i) {
+    std::string path;
+    if (!(in >> std::quoted(path)) || path.empty() ||
+        !f.members.insert(path).second)
+      throw std::runtime_error("A:M: invalid or duplicate bone flock member");
+  }
+  for (std::size_t i = 0; i < keys; ++i) {
+    int row;
+    double value;
+    if (!(in >> row >> value) || row < 0 || !fraction(value) ||
+        !f.keys.emplace(row, value).second)
+      throw std::runtime_error("A:M: invalid or duplicate bone flock key");
+  }
+}
+}  // namespace
+
 BoneAnimation readBoneAnimation(const std::string &source) {
   if (source.size() > Limits().bytes)
     throw std::runtime_error("A:M: bone animation exceeds size limit");
@@ -171,10 +321,11 @@ BoneAnimation readBoneAnimation(const std::string &source) {
   in.imbue(std::locale::classic());
 
   int version;
-  if (!(in >> version) || version != 1)
+  if (!(in >> version) || (version != 1 && version != 2))
     throw std::runtime_error("A:M: unsupported bone animation version");
 
   BoneAnimation result;
+  if (version == 2) readFlock(in, result.flock);
   std::size_t entries = 0;
   while (in >> std::ws && in.peek() != std::char_traits<char>::eof()) {
     std::string path;
@@ -190,15 +341,27 @@ BoneAnimation readBoneAnimation(const std::string &source) {
     if (!result.tracks[path].emplace(row, key).second)
       throw std::runtime_error("A:M: duplicate bone animation key");
   }
-  if (result.tracks.empty())
-    throw std::runtime_error("A:M: empty bone animation");
+  if (result.empty()) throw std::runtime_error("A:M: empty bone animation");
   return result;
 }
 
 std::string writeBoneAnimation(const BoneAnimation &animation) {
   std::ostringstream out;
   out.imbue(std::locale::classic());
-  out << "1\n" << std::setprecision(std::numeric_limits<double>::max_digits10);
+  out << std::setprecision(std::numeric_limits<double>::max_digits10);
+  const auto &f = animation.flock;
+  if (f.members.empty()) {
+    out << "1\n";
+  } else {
+    checkFlock(f, f.members.size(), f.keys.size());
+    out << "2\n"
+        << f.enabled << ' ' << f.enforcement << ' ' << f.separation << ' '
+        << f.alignment << ' ' << f.cohesion << ' ' << f.attraction << ' '
+        << f.damping << ' ' << f.spacing << ' ' << f.maxAngle << ' '
+        << f.members.size() << ' ' << f.keys.size() << '\n';
+    for (const auto &path : f.members) out << std::quoted(path) << '\n';
+    for (const auto &[row, value] : f.keys) out << row << ' ' << value << '\n';
+  }
   for (const auto &[path, keys] : animation.tracks)
     for (const auto &[row, key] : keys) {
       out << std::quoted(path) << ' ' << row;

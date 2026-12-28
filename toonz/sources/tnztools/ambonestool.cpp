@@ -15,15 +15,30 @@
 #include "tproperty.h"
 #include "tundo.h"
 
+#include <QApplication>
+#include <QByteArray>
+#include <QCheckBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QDoubleSpinBox>
 #include <QElapsedTimer>
+#include <QFormLayout>
+#include <QHBoxLayout>
 #include <QKeyEvent>
+#include <QLabel>
+#include <QListWidget>
 #include <QMenu>
 #include <QOpenGLContext>
+#include <QPushButton>
+#include <QSignalBlocker>
+#include <QVBoxLayout>
+#include <QVariant>
 
 #include <algorithm>
 #include <cmath>
 #include <exception>
 #include <optional>
+#include <set>
 #include <utility>
 
 namespace {
@@ -71,9 +86,10 @@ void notifyBoneChange() {
   app->getCurrentXsheet()->notifyXsheetChanged();
 }
 
-class UndoBoneKey final : public TUndo {
+class UndoBoneEdit final : public TUndo {
   TXshLevelColumnP m_column;
   AMBoneBinding m_before, m_after;
+  QString m_description;
 
   void apply(const AMBoneBinding &expected,
              const AMBoneBinding &replacement) const {
@@ -88,25 +104,178 @@ class UndoBoneKey final : public TUndo {
   }
 
 public:
-  UndoBoneKey(const TXshLevelColumnP &column, const AMBoneBinding &before,
-              const AMBoneBinding &after)
-      : m_column(column), m_before(before), m_after(after) {}
+  UndoBoneEdit(const TXshLevelColumnP &column, const AMBoneBinding &before,
+               const AMBoneBinding &after,
+               QString description = QObject::tr("Edit A:M Bone Key"))
+      : m_column(column)
+      , m_before(before)
+      , m_after(after)
+      , m_description(std::move(description)) {}
 
   void undo() const override { apply(m_after, m_before); }
   void redo() const override { apply(m_before, m_after); }
   int getSize() const override {
     std::size_t size = sizeof(*this);
-    for (const auto *binding : {&m_before, &m_after})
-      if (binding->animation)
-        for (const auto &[name, keys] : binding->animation->tracks)
-          size += name.size() +
-                  keys.size() * (sizeof(int) + sizeof(otam::BoneTransform));
+    for (const auto *binding : {&m_before, &m_after}) {
+      if (!binding->animation) continue;
+      for (const auto &[name, keys] : binding->animation->tracks)
+        size += name.size() +
+                keys.size() * (sizeof(int) + sizeof(otam::BoneTransform));
+      const auto &flock = binding->animation->flock;
+      for (const auto &path : flock.members) size += path.size();
+      size += flock.keys.size() * sizeof(std::pair<const int, double>);
+    }
     return int(size);
   }
-  QString getHistoryString() override {
-    return QObject::tr("Edit A:M Bone Key");
-  }
+  QString getHistoryString() override { return m_description; }
 };
+
+std::optional<otam::BoneFlock> flockDialog(const otam::Model &model,
+                                           otam::BoneFlock flock, int row,
+                                           const std::string &selected) {
+  QDialog dialog(QApplication::activeWindow());
+  dialog.setWindowTitle(QObject::tr("Bone Flocking Constraint"));
+  auto *layout = new QVBoxLayout(&dialog);
+  auto *body   = new QHBoxLayout;
+  layout->addLayout(body);
+  auto *left = new QVBoxLayout;
+  body->addLayout(left, 1);
+  auto *count = new QLabel;
+  count->setWordWrap(true);
+  auto *list = new QListWidget;
+  list->setMinimumWidth(list->sizeHint().width());
+  list->setTextElideMode(Qt::ElideLeft);
+  list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  left->addWidget(count);
+  left->addWidget(list);
+
+  const bool editing = !flock.members.empty();
+  auto missing       = flock.members;
+  std::set<std::string> unavailable;
+  auto addBone = [&](const QString &name, const std::string &path) {
+    auto *item = new QListWidgetItem(name, list);
+    item->setToolTip(name);
+    item->setData(Qt::UserRole, QByteArray::fromStdString(path));
+    item->setCheckState(flock.members.count(path) ? Qt::Checked
+                                                  : Qt::Unchecked);
+    if (path == selected) list->setCurrentItem(item);
+  };
+  for (const auto &bone : model.bones) {
+    QString name = QString::fromStdString(bone.name);
+    for (int i = bone.parent; i >= 0; i = model.bones[i].parent)
+      name.prepend(QString::fromStdString(model.bones[i].name) + " / ");
+    if (!otam::canFlock(bone)) {
+      name = QObject::tr("%1 (zero length)").arg(name);
+      unavailable.insert(bone.path);
+    } else if (!editing && bone.path == selected) {
+      flock.members.insert(selected);
+    }
+    addBone(name, bone.path);
+    missing.erase(bone.path);
+  }
+  unavailable.insert(missing.begin(), missing.end());
+  for (const auto &path : missing)
+    addBone(QObject::tr("Missing bone (%1)").arg(QString::fromStdString(path)),
+            path);
+
+  auto *form = new QFormLayout;
+  body->addLayout(form);
+  auto *enabled = new QCheckBox(QObject::tr("Enable flocking"));
+  enabled->setChecked(flock.enabled);
+  form->addRow(enabled);
+  auto field = [&](const QString &label, double &value, double factor = 100,
+                   double low = 0, double high = 100) {
+    auto *box = new QDoubleSpinBox;
+    box->setDecimals(factor == 100 ? 2 : 4);
+    box->setRange(low, high);
+    if (factor == 100) box->setSuffix("%");
+    box->setValue(value * factor);
+    form->addRow(label, box);
+    QObject::connect(box, qOverload<double>(&QDoubleSpinBox::valueChanged),
+                     &dialog,
+                     [&value, factor](double v) { value = v / factor; });
+    return box;
+  };
+
+  double strength   = flock.strength(row);
+  const bool hasKey = flock.keys.erase(row) != 0;
+  std::optional<double> savedKey;
+  auto *enforcement = field(QObject::tr("Enforcement"), strength);
+  auto *key =
+      new QCheckBox(QObject::tr("Key enforcement at frame %1").arg(row + 1));
+  key->setChecked(hasKey);
+  form->addRow(key);
+  // Between keys the curve controls the value. Unchecking an existing key
+  // reveals the result of removing it before the edit is committed.
+  enforcement->setEnabled(hasKey || flock.keys.empty());
+  QObject::connect(key, &QCheckBox::toggled, &dialog, [&](bool checked) {
+    if (!checked) {
+      savedKey = strength;
+      strength = flock.strength(row);
+    } else if (savedKey && strength == flock.strength(row)) {
+      strength = *savedKey;
+    }
+    const QSignalBlocker blocker(enforcement);
+    enforcement->setValue(100 * strength);
+    enforcement->setEnabled(checked || flock.keys.empty());
+  });
+  field(QObject::tr("Tip spacing (model units)"), flock.spacing, 1, 0.0001, 1e6)
+      ->setSingleStep(0.1);
+  field(QObject::tr("Separation"), flock.separation);
+  field(QObject::tr("Alignment"), flock.alignment);
+  field(QObject::tr("Cohesion"), flock.cohesion);
+  field(QObject::tr("Pose attraction"), flock.attraction);
+  field(QObject::tr("Damping"), flock.damping);
+  field(QObject::tr("Max rotation (degrees)"), flock.maxAngle, 1, 0, 180);
+
+  auto *buttons =
+      new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+  layout->addWidget(buttons);
+  QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog,
+                   &QDialog::accept);
+  QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog,
+                   &QDialog::reject);
+  auto updateCount = [&] {
+    const int n      = int(flock.members.size());
+    const bool valid = std::none_of(
+        flock.members.begin(), flock.members.end(),
+        [&](const std::string &path) { return unavailable.count(path); });
+    count->setText(valid
+                       ? QObject::tr("%1 tips selected (2 to %2)")
+                             .arg(n)
+                             .arg(int(otam::MaxFlockMembers))
+                       : QObject::tr("Uncheck missing or zero-length bones."));
+    buttons->button(QDialogButtonBox::Ok)
+        ->setEnabled(valid && n >= 2 && n <= int(otam::MaxFlockMembers));
+  };
+  updateCount();
+  QObject::connect(
+      list, &QListWidget::itemChanged, &dialog, [&](QListWidgetItem *item) {
+        const auto path = item->data(Qt::UserRole).toByteArray().toStdString();
+        if (item->checkState() == Qt::Checked)
+          flock.members.insert(path);
+        else
+          flock.members.erase(path);
+        updateCount();
+      });
+  constexpr int Remove = QDialog::Accepted + 1;
+  if (editing) {
+    auto *remove = buttons->addButton(QObject::tr("Remove Constraint"),
+                                      QDialogButtonBox::DestructiveRole);
+    remove->setAutoDefault(false);
+    QObject::connect(remove, &QPushButton::clicked, &dialog,
+                     [&] { dialog.done(Remove); });
+  }
+  const int result = dialog.exec();
+  if (result == Remove) return otam::BoneFlock{};
+  if (result != QDialog::Accepted) return std::nullopt;
+  flock.enabled = enabled->isChecked();
+  if (key->isChecked())
+    flock.keys[row] = strength;
+  else if (flock.keys.empty())
+    flock.enforcement = strength;
+  return flock;
+}
 
 struct Segment {
   TPointD from, to;
@@ -180,7 +349,7 @@ class AMBonesTool final : public TTool {
 
   Target target(int row, int index) const {
     auto *app = getApplication();
-    if (index < 0 || app->getCurrentFrame()->isEditingLevel() ||
+    if (row < 0 || index < 0 || app->getCurrentFrame()->isEditingLevel() ||
         app->getCurrentFrame()->isPlaying() ||
         CameraTestCheck::instance()->isEnabled())
       return {};
@@ -228,7 +397,7 @@ class AMBonesTool final : public TTool {
         return before;
       if (track->second.empty()) animation->tracks.erase(track);
     }
-    if (animation->tracks.empty()) return {};
+    if (animation->empty()) return {};
     return {TXshLevelP(active.level.getPointer()), std::move(animation)};
   }
 
@@ -243,7 +412,40 @@ class AMBonesTool final : public TTool {
                                    clear ? std::nullopt : std::optional(key));
     if (sameBinding(before, after)) return;
     active.column->setAMBones(after);
-    TUndoManager::manager()->add(new UndoBoneKey(active.column, before, after));
+    TUndoManager::manager()->add(
+        new UndoBoneEdit(active.column, before, after));
+    notifyBoneChange();
+    invalidate();
+  }
+
+  void editFlock() {
+    const auto active = currentTarget();
+    if (m_drag || !isLive(active)) return;
+    const auto model = active.level->editableModel();
+    if (!model) return;
+    const auto revision = m_revision;
+    const auto before   = active.column->getAMBones();
+    const otam::BoneFlock empty;
+    const auto &original = before.animation ? before.animation->flock : empty;
+    auto result = flockDialog(*model, original, active.row, m_selected);
+    if (!result || *result == original || m_drag ||
+        !(active == currentTarget()) || !isLive(active) ||
+        revision != m_revision ||
+        !sameBinding(before, active.column->getAMBones()))
+      return;
+
+    auto animation =
+        before.animation
+            ? std::make_shared<otam::BoneAnimation>(*before.animation)
+            : std::make_shared<otam::BoneAnimation>();
+    animation->flock = std::move(*result);
+    AMBoneBinding after;
+    if (!animation->empty())
+      after = {TXshLevelP(active.level.getPointer()), std::move(animation)};
+    active.column->setAMBones(after);
+    TUndoManager::manager()->add(
+        new UndoBoneEdit(active.column, before, after,
+                         QObject::tr("Edit Bone Flocking Constraint")));
     notifyBoneChange();
     invalidate();
   }
@@ -257,7 +459,7 @@ class AMBonesTool final : public TTool {
       return;
     if (commit) {
       TUndoManager::manager()->add(
-          new UndoBoneKey(drag.target.column, drag.before, drag.after));
+          new UndoBoneEdit(drag.target.column, drag.before, drag.after));
       notifyBoneChange();
     } else {
       drag.target.column->setAMBones(drag.before);
@@ -570,7 +772,10 @@ public:
   }
 
   void addContextMenuItems(QMenu *menu) override {
-    if (m_drag || m_selected.empty() || !isLive(currentTarget())) return;
+    if (m_drag || !isLive(currentTarget())) return;
+    menu->addAction(QObject::tr("Bone Flocking Constraint..."), menu,
+                    [this] { editFlock(); });
+    if (m_selected.empty()) return;
     menu->addAction(QObject::tr("Set Bone Key"), menu,
                     [this] { editKey(false); });
     menu->addAction(QObject::tr("Set Bone Key at Rest Pose"), menu,
