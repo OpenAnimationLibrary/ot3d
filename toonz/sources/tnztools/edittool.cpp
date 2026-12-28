@@ -2,6 +2,7 @@
 
 #include "edittool.h"
 #include "tools/tool.h"
+#include "tools/motionpathprojection.h"
 #include "tools/cursors.h"
 #include "tproperty.h"
 #include "toonz/stageobjectutil.h"
@@ -35,6 +36,7 @@
 #include <QApplication>
 #include <QDesktopWidget>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 
 //=============================================================================
@@ -398,6 +400,83 @@ else return 0.0;
     double len = tcrop(getLengthAtPos(pos) + m_offset, 0.0, m_splineLength);
     snapLengthToControlPoint(len);
     setValue(lengthToParamValue(len));
+  }
+};
+
+// Freeze a projected polyline on press. Screen deltas avoid inverting a
+// foreshortened drawing plane or a camera that moves during the drag.
+class DragSpatialPathTool final : public DragChannelTool {
+  struct Sample {
+    std::optional<TPointD> screen;
+    double percent;
+  };
+  std::vector<Sample> m_samples;
+  TPointD m_origin;
+  double m_percent;
+
+public:
+  DragSpatialPathTool(TXsheet *sheet, TStageObject *object, int frame,
+                      TToolViewer *viewer, bool globalKeyframes)
+      : DragChannelTool(TStageObject::T_Path, globalKeyframes)
+      , m_percent(
+            object->getParam(TStageObject::T_Path, object->paramsTime(frame))) {
+    const auto path =
+        projectMotionPath(sheet, object, frame, viewer->is3DView(),
+                          viewer->getPixelSize(), false);
+    if (!path.center) return;
+    const auto view     = viewer->get3dViewMatrix();
+    m_origin            = TPointD(view * T4DPointD(*path.center, 1));
+    const auto *stroke  = object->getSpline()->getStroke();
+    const double length = stroke->getLength();
+    const int steps     = int(path.samples.size()) - 1;
+    m_samples.reserve(steps + 1);
+    double span2 = 0;
+    for (int i = 0; i <= steps; ++i) {
+      const auto &point = path.samples[i];
+      std::optional<TPointD> screen;
+      if (point) {
+        screen = TPointD(view * T4DPointD(*point, 1));
+        span2  = std::max(span2, norm2(*screen - m_origin));
+      }
+      m_samples.push_back(
+          {screen, 100.0 * stroke->getLength(double(i) / steps) / length});
+    }
+    // A path seen almost exactly end-on cannot be picked reliably.
+    if (span2 < 4.0) m_samples.clear();
+  }
+
+  void leftButtonDown(const TPointD &, const TMouseEvent &e) override {
+    m_firstPos = e.m_pos;
+  }
+
+  void leftButtonDrag(const TPointD &, const TMouseEvent &e) override {
+    const TPointD target = m_origin + (e.m_pos - m_firstPos);
+    double best          = std::numeric_limits<double>::infinity();
+    double percent       = m_percent;
+    for (size_t i = 1; i < m_samples.size(); ++i) {
+      const auto &a = m_samples[i - 1], &b = m_samples[i];
+      if (!a.screen || !b.screen) continue;
+      const TPointD v = *b.screen - *a.screen;
+      const double d  = norm2(v);
+      if (d < 1e-12) continue;
+      const double u     = std::clamp((target - *a.screen) * v / d, 0.0, 1.0);
+      const double value = a.percent + u * (b.percent - a.percent);
+      // Prefer the current branch when two segments cross on screen.
+      const double bias  = 0.04 * (value - m_percent);
+      const double score = norm2(target - (*a.screen + v * u)) + bias * bias;
+      if (score < best) {
+        best    = score;
+        percent = value;
+      }
+    }
+    if (std::abs(percent - m_percent) < 1e-8) return;
+    if (!m_isStarted) start();
+    m_percent = percent;
+    setValue(percent);
+  }
+
+  void leftButtonUp(const TPointD &, const TMouseEvent &) override {
+    DragChannelTool::leftButtonUp();
   }
 };
 
@@ -895,17 +974,6 @@ bool EditTool::transformEnabled() const {
 
 //-----------------------------------------------------------------------------
 
-const TStroke *EditTool::getSpline() const {
-  TTool::Application *app    = TTool::getApplication();
-  TXsheet *xsh               = app->getCurrentXsheet()->getXsheet();
-  TStageObjectId objId       = app->getCurrentObject()->getObjectId();
-  TStageObject *pegbar       = xsh->getStageObject(objId);
-  TStageObjectSpline *spline = pegbar ? pegbar->getSpline() : 0;
-  return spline ? spline->getStroke() : 0;
-}
-
-//-----------------------------------------------------------------------------
-
 void EditTool::mouseMove(const TPointD &, const TMouseEvent &e) {
   /*-- return while left dragging --*/
   if (e.isLeftButtonPressed()) return;
@@ -996,15 +1064,23 @@ void EditTool::leftButtonDown(const TPointD &ppos, const TMouseEvent &e) {
                                       m_lockCenterY.getValue());
       break;
 
-    case Translation:
-      if (const TStroke *spline = getSpline())
+    case Translation: {
+      auto *object     = getXsheet()->getStageObject(getObjectId());
+      const auto *path = object ? object->getSpline() : nullptr;
+      if (path && path->getStroke() && path->isSpatial() &&
+          !getApplication()->getCurrentObject()->isSpline())
+        m_dragTool =
+            new DragSpatialPathTool(getXsheet(), object, getFrame(), m_viewer,
+                                    m_globalKeyframes.getValue());
+      else if (path && path->getStroke())
         m_dragTool = new DragSplinePositionTool(
-            spline, m_globalKeyframes.getValue(), getPixelSize());
+            path->getStroke(), m_globalKeyframes.getValue(), getPixelSize());
       else
         m_dragTool = new DragPositionTool(m_lockPositionX.getValue(),
                                           m_lockPositionY.getValue(),
                                           m_globalKeyframes.getValue());
       break;
+    }
 
     case Rotation:
       m_dragTool = new DragRotationTool(m_lockRotation.getValue(),

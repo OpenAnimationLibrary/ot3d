@@ -550,6 +550,14 @@ void TStageObjectTree::setCurrentPreviewCameraId(const TStageObjectId &id) {
 
 //-----------------------------------------------------------------------------
 
+void TStageObjectTree::invalidateSpline(const TStageObjectSpline *spline) {
+  if (!spline) return;
+  for (const auto &entry : m_imp->m_pegbarTable)
+    if (entry.second->getSpline() == spline) entry.second->invalidate();
+}
+
+//-----------------------------------------------------------------------------
+
 void TStageObjectTree::invalidateAll() {
   std::map<TStageObjectId, TStageObject *>::iterator it;
   for (it = m_imp->m_pegbarTable.begin(); it != m_imp->m_pegbarTable.end();

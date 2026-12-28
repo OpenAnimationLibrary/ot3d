@@ -25,6 +25,7 @@
 #include "toonz/toonzimageutils.h"
 #include "toonz/levelproperties.h"
 #include "toonz/tstageobjectspline.h"
+#include "toonz/tstageobjecttree.h"
 #include "toonz/tobjecthandle.h"
 #include "toonz/tstageobject.h"
 #include "toonz/trasterimageutils.h"
@@ -1333,13 +1334,15 @@ void ToolUtils::UndoPath::undo() const {
   stroke->reshape(&m_before[0], m_before.size());
   stroke->setSelfLoop(m_selfLoopBefore);
   m_spline->setStroke(stroke);
+  app->getCurrentXsheet()->getXsheet()->getStageObjectTree()->invalidateSpline(
+      m_spline);
 
   if (!app->getCurrentObject()->isSpline()) return;
 
   TStageObjectId currentObjectId = app->getCurrentObject()->getObjectId();
   TStageObject *stageObject =
       app->getCurrentXsheet()->getXsheet()->getStageObject(currentObjectId);
-  if (stageObject->getSpline()->getId() == m_spline->getId())
+  if (stageObject->getSpline() == m_spline)
     app->getCurrentObject()->setSplineObject(m_spline);
 
   app->getCurrentTool()->getTool()->notifyImageChanged();
@@ -1356,13 +1359,15 @@ void ToolUtils::UndoPath::redo() const {
   stroke->reshape(&m_after[0], m_after.size());
   stroke->setSelfLoop(m_selfLoopBefore);
   m_spline->setStroke(stroke);
+  app->getCurrentXsheet()->getXsheet()->getStageObjectTree()->invalidateSpline(
+      m_spline);
 
   if (!app->getCurrentObject()->isSpline()) return;
 
   TStageObjectId currentObjectId = app->getCurrentObject()->getObjectId();
   TStageObject *stageObject =
       app->getCurrentXsheet()->getXsheet()->getStageObject(currentObjectId);
-  if (stageObject->getSpline()->getId() == m_spline->getId())
+  if (stageObject->getSpline() == m_spline)
     app->getCurrentObject()->setSplineObject(m_spline);
 
   app->getCurrentTool()->getTool()->notifyImageChanged();

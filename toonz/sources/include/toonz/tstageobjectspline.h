@@ -7,6 +7,7 @@
 #include "tgeometry.h"
 #include "tpersist.h"
 #include <QObject>
+#include <array>
 
 #undef DVAPI
 #undef DVVAR
@@ -55,6 +56,10 @@ class DVAPI TStageObjectSpline final : public TSmartObject, public TPersist {
   int m_width;
 
 public:
+  struct Plane {
+    double rotationX = 0, rotationY = 0, zOffset = 0;
+  };
+
   TStageObjectSpline();
   ~TStageObjectSpline();
 
@@ -70,6 +75,19 @@ Set spline stroke to \b stroke.
 \sa getStroke()
 */
   void setStroke(TStroke *stroke);  //! keeps ownership
+
+  // Rotate the editable XY stroke about its first point. Distances and
+  // position keys stay in the stroke's original arc length.
+  Plane getPlane() const { return m_plane; }
+  void setPlane(double rotationX, double rotationY, double zOffset);
+  bool isSpatial() const {
+    return m_plane.rotationX || m_plane.rotationY || m_plane.zOffset;
+  }
+  T3DPointD mapPoint(const TPointD &source) const;
+  T3DPointD sample(double percent, double *aimAngle = nullptr) const;
+  bool setFromStroke(const TStroke &source,
+                     const std::array<double, 16> &placement);
+  void saveMotionPath(TOStream &os) const;
 
   TPointD getDagNodePos() const { return m_dagNodePos; }
   void setDagNodePos(const TPointD &pos) { m_dagNodePos = pos; }
@@ -93,6 +111,9 @@ Set spline stroke to \b stroke.
   void removeParam(TDoubleParam *param);
 
 private:
+  Plane m_plane;
+  T3DPointD m_axisX{1, 0, 0}, m_axisY{0, 1, 0};
+
   // not implemented: can't copy a TStageObjectSpline
   TStageObjectSpline &operator=(const TStageObjectSpline &);
   TStageObjectSpline(const TStageObjectSpline &);

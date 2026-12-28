@@ -28,6 +28,7 @@
 #include "toonz/txsheethandle.h"
 #include "toonz/txshlevelhandle.h"
 #include "toonz/tstageobject.h"
+#include "toonz/tstageobjecttree.h"
 #include "toonz/tobjecthandle.h"
 #include "toonz/tonionskinmaskhandle.h"
 #include "toonz/tfxhandle.h"
@@ -598,8 +599,7 @@ void TApp::onSplineChanged() {
     TXsheet *xsh = m_currentXsheet->getXsheet();
     TStageObject *currentObject =
         xsh->getStageObject(m_currentObject->getObjectId());
-    currentObject->setOffset(
-        currentObject->getOffset());  // invalidate currentObject
+    xsh->getStageObjectTree()->invalidateSpline(currentObject->getSpline());
   }
 }
 

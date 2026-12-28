@@ -104,8 +104,6 @@ public:
   void saveOldValues();
   bool transformEnabled() const;
 
-  const TStroke* getSpline() const;
-
   void rotate();
   void move();
   void moveCenter();

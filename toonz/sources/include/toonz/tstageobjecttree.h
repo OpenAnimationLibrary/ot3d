@@ -181,6 +181,7 @@ Returns the numbers of the objects in the tree.
   */
 
   void invalidateAll();
+  void invalidateSpline(const TStageObjectSpline *spline);
 
   /*!
           Sets the handle manager to be \b \e hm.
