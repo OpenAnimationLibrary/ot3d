@@ -84,7 +84,9 @@ public:
     // supply compatible depth. Shared 2D/3D occlusion is a separate gate.
     glClear(GL_DEPTH_BUFFER_BIT);
     glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    m_functions->glBlendEquation(GL_FUNC_ADD);
+    m_functions->glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA,
+                                     GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
   }
   ~ModelDrawScope() {
     glPopMatrix();
@@ -356,7 +358,14 @@ void HybridSceneViewer::drawScene() {
     const otglb::RenderScene *source = nullptr;
     std::array<float, 4> colorScale{{0, 0, 0, 1}};
     std::size_t sourceStride = 1;
+    std::shared_ptr<const otam::Mesh> native;
   };
+  struct Translucent {
+    const otam::Triangle *face;
+    float alpha;
+    double depth = 0;
+  };
+  std::vector<Translucent> translucent;
   std::vector<Item> items;
   std::size_t triangles = 0;
   double farDepth       = std::numeric_limits<double>::infinity();
@@ -531,28 +540,35 @@ void HybridSceneViewer::drawScene() {
         if (!snapshot) continue;
         for (const auto &warning : snapshot->warnings)
           reportDiagnostic(QString::fromStdString(warning));
-        std::shared_ptr<otglb::ViewerGeometry> geometry;
+        // Native vertices are already placed. Keep the snapshot alive for
+        // the second pass instead of discarding surface alpha in a GLB copy.
+        const auto includeDepth = [&](const auto &triangle) {
+          if (view3D) return;
+          for (const auto &p : triangle.vertices) {
+            farDepth  = std::min(farDepth, p[2]);
+            nearDepth = std::max(nearDepth, p[2]);
+          }
+        };
+        const double opacity = column->getOpacity() / 255.0;
         if (triangles >= 1000000 ||
             snapshot->triangles.size() > 1000000 - triangles) {
-          geometry = viewerBounds(*snapshot);
+          auto box = viewerBounds(*snapshot);
+          triangles += box->triangles.size();
+          for (const auto &t : box->triangles) includeDepth(t);
+          items.push_back({box, TAffine(), 0, opacity});
           reportDiagnostic(
               tr("Large 3D scene: extra models use wireframe bounds."));
         } else {
-          geometry = std::make_shared<otglb::ViewerGeometry>();
-          geometry->stageUnitsPerModelUnit = 1;
-          for (const auto &triangle : snapshot->triangles)
-            geometry->triangles.push_back({triangle.vertices, triangle.color});
+          items.push_back({nullptr, TAffine(), 0, opacity});
+          items.back().native = snapshot;
+          triangles += snapshot->triangles.size();
+          for (const auto &t : snapshot->triangles) {
+            if (t.opacity <= 0) continue;
+            if (t.opacity < 1)
+              translucent.push_back({&t, float(t.opacity * opacity)});
+            includeDepth(t);
+          }
         }
-        if (!view3D)
-          for (const auto &triangle : geometry->triangles)
-            for (const auto &p : triangle.vertices) {
-              farDepth  = std::min(farDepth, p[2]);
-              nearDepth = std::max(nearDepth, p[2]);
-            }
-        triangles += geometry->triangles.size();
-        // These vertices are already placed. Never apply the stage transform
-        // twice.
-        items.push_back({geometry, TAffine(), 0, column->getOpacity() / 255.0});
       } catch (const std::exception &error) {
         reportDiagnostic(QString::fromUtf8(error.what()));
       }
@@ -649,13 +665,14 @@ void HybridSceneViewer::drawScene() {
       glPopMatrix();
       continue;
     }
-    const double units = item.geometry->stageUnitsPerModelUnit;
-    glScaled(units, units, units);
-    glPolygonMode(
-        GL_FRONT_AND_BACK,
-        (m_modelWireframe || item.geometry->wireframe) ? GL_LINE : GL_FILL);
-    glBegin(GL_TRIANGLES);
-    for (const auto &triangle : item.geometry->triangles) {
+    const bool lines =
+        m_modelWireframe || (item.geometry && item.geometry->wireframe);
+    glPolygonMode(GL_FRONT_AND_BACK, lines ? GL_LINE : GL_FILL);
+    if (item.geometry) {
+      const double units = item.geometry->stageUnitsPerModelUnit;
+      glScaled(units, units, units);
+    }
+    const auto drawFace = [&](const auto &triangle) {
       glColor4f(triangle.color[0], triangle.color[1], triangle.color[2],
                 float(item.opacity));
       for (const auto &p : triangle.vertices) {
@@ -664,10 +681,43 @@ void HybridSceneViewer::drawScene() {
         else
           glVertex3dv(p.data());
       }
+    };
+    glBegin(GL_TRIANGLES);
+    if (item.native) {
+      for (const auto &t : item.native->triangles)
+        if (t.opacity >= 1) drawFace(t);
+    } else {
+      for (const auto &t : item.geometry->triangles) drawFace(t);
     }
     glEnd();
     glPopMatrix();
   }
+  if (translucent.empty()) return;
+
+  // Camera meshes already use reciprocal distance. In the orbiting Viewer
+  // use eye-space Z instead. Larger values are nearer in either case.
+  if (!view3D) tglMultMatrix(getViewMatrix());
+  GLdouble view[16];
+  glGetDoublev(GL_MODELVIEW_MATRIX, view);
+  for (auto &entry : translucent)
+    for (const auto &p : entry.face->vertices)
+      entry.depth += view[2] * p[0] + view[6] * p[1] + view[10] * p[2];
+  std::stable_sort(translucent.begin(), translucent.end(),
+                   [](const Translucent &a, const Translucent &b) {
+                     return a.depth < b.depth;
+                   });
+  // Test against the complete opaque scene. ModelDrawScope restores the
+  // depth mask, blending and matrices before any subsequent 2D drawing.
+  glDepthMask(GL_FALSE);
+  glPolygonMode(GL_FRONT_AND_BACK, m_modelWireframe ? GL_LINE : GL_FILL);
+  glBegin(GL_TRIANGLES);
+  for (const auto &entry : translucent) {
+    const auto &t = *entry.face;
+    glColor4f(t.color[0], t.color[1], t.color[2], entry.alpha);
+    for (const auto &p : t.vertices)
+      glVertex3d(p[0], p[1], (p[2] - depthCenter) * depthScale);
+  }
+  glEnd();
 }
 
 namespace {
