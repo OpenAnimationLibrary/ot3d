@@ -3,3 +3,7 @@
 
 # Ensure .bat files use CRLF line endings
 *.bat text eol=crlf
+
+# A:M paint is bound to the exact model bytes, including line endings.
+stuff/library/3d/**/*.mdl binary
+stuff/library/3d/**/*.tlv binary

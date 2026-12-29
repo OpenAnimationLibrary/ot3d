@@ -10,7 +10,9 @@
 #include "toonz/stage.h"
 #include "toonz/tcolumnhandle.h"
 #include "toonz/tframehandle.h"
+#include "toonz/toonzfolders.h"
 #include "toonz/toonzscene.h"
+#include "toonz/tproject.h"
 #include "toonz/tscenehandle.h"
 #include "toonz/txsheet.h"
 #include "toonz/txsheethandle.h"
@@ -22,9 +24,11 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QLabel>
-#include <QListWidget>
 #include <QMimeData>
+#include <QPushButton>
+#include <QTemporaryDir>
 #include <QTemporaryFile>
+#include <QTreeWidget>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -45,27 +49,141 @@ QString translate(const char *text) {
   return QCoreApplication::translate("PrimitiveLibrary", text);
 }
 
-class PrimitiveList final : public QListWidget {
+// The list is built into the application. Only the listed assets are copied
+// from the installed library, and an incomplete install fails before loading.
+bool copyExample(const QDir &source, const QDir &destination) {
+  QFile files(":/3dlibrary/" + source.dirName() + ".txt");
+  if (!files.open(QIODevice::ReadOnly) || !destination.mkdir("outputs"))
+    return false;
+  while (!files.atEnd()) {
+    const auto name   = QString::fromUtf8(files.readLine()).trimmed();
+    const auto target = destination.filePath(name);
+    if (QFileInfo(source.filePath(name)).size() <= 0 ||
+        !destination.mkpath(QFileInfo(name).path()) ||
+        !QFile::copy(source.filePath(name), target) ||
+        !QFile::setPermissions(
+            target, QFile::permissions(target) | QFileDevice::WriteOwner))
+      return false;
+  }
+  return files.error() == QFileDevice::NoError &&
+         destination.exists(source.dirName() + ".tnz");
+}
+
+void openExample(const QString &folder) {
+  if (TApp::instance()->getCurrentFrame()->isPlaying()) {
+    DVGui::warning(translate("Stop playback before opening a scene."));
+    return;
+  }
+  try {
+    auto *manager     = TProjectManager::instance();
+    const auto scenes = manager->getCurrentProject()->getScenesPath();
+    const QDir source((ToonzFolder::getLibraryFolder() + "3d" +
+                       TFilePath(folder.toStdWString()))
+                          .getQString());
+    const QString name = source.dirName();
+    QTemporaryDir copy(QDir(scenes.getQString()).filePath(name + "-XXXXXX"));
+    if (!copy.isValid() || !copyExample(source, QDir(copy.path()))) {
+      DVGui::error(translate("Could not copy the example from %1 to %2. "
+                             "Check the library files and project permissions.")
+                       .arg(source.path(), scenes.getQString()));
+      return;
+    }
+
+    const TFilePath path(copy.filePath(name + ".tnz").toStdWString());
+    auto project = manager->loadSceneProject(path);
+    if (!project || !project->isCurrent()) {
+      DVGui::error(
+          translate("The scenes folder does not belong to the current "
+                    "project. Check the project settings."));
+      return;
+    }
+    // loadScene handles unsaved work. Discard only our new copy on Cancel.
+    if (IoCmd::loadScene(path)) copy.setAutoRemove(false);
+  } catch (const TException &error) {
+    DVGui::error(QString::fromStdWString(error.getMessage()));
+  } catch (const std::exception &error) {
+    DVGui::error(QString::fromUtf8(error.what()));
+  }
+}
+
+class LibraryTree final : public QTreeWidget {
+  enum { Primitive = QTreeWidgetItem::UserType, Scene };
   QCheckBox *m_snap;
 
+  QTreeWidgetItem *addSection(const QString &label) {
+    auto *section = new QTreeWidgetItem(this, {label});
+    auto font     = section->font(0);
+    font.setBold(true);
+    section->setFont(0, font);
+    section->setFlags(Qt::ItemIsEnabled);
+    return section;
+  }
+
+  void addEmptySection(const QString &label) {
+    auto *empty =
+        new QTreeWidgetItem(addSection(label), {translate("No items yet")});
+    empty->setFlags(Qt::NoItemFlags);
+  }
+
 public:
-  PrimitiveList(QCheckBox *snap, QWidget *parent)
-      : QListWidget(parent), m_snap(snap) {
+  LibraryTree(QCheckBox *snap, QLabel *hint, QPushButton *open, QWidget *parent)
+      : QTreeWidget(parent), m_snap(snap) {
+    setHeaderHidden(true);
+    setIndentation(16);
     setDragEnabled(true);
     setDragDropMode(QAbstractItemView::DragOnly);
+    auto *primitives = addSection(translate("Primitives"));
+    const auto icon  = createQIcon("3dview");
     for (const auto *shape : Shapes) {
-      auto *item = new QListWidgetItem(translate(shape), this);
-      item->setData(Qt::UserRole, QString::fromLatin1(shape));
+      auto *item =
+          new QTreeWidgetItem(primitives, {translate(shape)}, Primitive);
+      item->setIcon(0, icon);
+      item->setData(0, Qt::UserRole, QString::fromLatin1(shape));
     }
+    primitives->setExpanded(true);
+    addEmptySection(translate("Models"));
+    addEmptySection(translate("Character"));
+    auto *sets = addSection(translate("Sets"));
+    auto *tank = new QTreeWidgetItem(sets, {translate("Badger Tank")}, Scene);
+    tank->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+    tank->setIcon(0, createQIcon("clapboard"));
+    tank->setData(0, Qt::UserRole, "Sets/BadgerTank");
+    tank->setToolTip(
+        0, translate("A:M animation with 2D effects.\n42 frames at 24 fps."));
+    sets->setExpanded(true);
+    addEmptySection(translate("Props"));
+
+    connect(this, &QTreeWidget::currentItemChanged, this,
+            [=](QTreeWidgetItem *item) {
+              const bool scene     = item && item->type() == Scene;
+              const bool primitive = item && item->type() == Primitive;
+              snap->setVisible(primitive);
+              open->setVisible(scene);
+              hint->setVisible(primitive || scene);
+              hint->setText(scene
+                                ? item->toolTip(0)
+                                : translate("Drag into the Viewer. Hold Shift "
+                                            "to bypass snapping."));
+            });
+    connect(this, &QTreeWidget::itemActivated, this,
+            [=](QTreeWidgetItem *item) {
+              if (item->type() == Scene) open->click();
+            });
+    connect(open, &QPushButton::clicked, this, [this] {
+      auto *item = currentItem();
+      if (item && item->type() == Scene)
+        openExample(item->data(0, Qt::UserRole).toString());
+    });
+    setCurrentItem(primitives->child(0));
   }
 
 protected:
   void startDrag(Qt::DropActions) override {
     auto *item = currentItem();
-    if (!item) return;
+    if (!item || item->type() != Primitive) return;
     auto *mime = new QMimeData;
     mime->setData(PrimitiveMime,
-                  item->data(Qt::UserRole).toString().toLatin1());
+                  item->data(0, Qt::UserRole).toString().toLatin1());
     if (m_snap->isChecked()) mime->setData(SnapMime, "1");
     auto *drag = new QDrag(this);
     drag->setMimeData(mime);
@@ -74,30 +192,33 @@ protected:
   }
 };
 
-class PrimitiveLibraryFactory final : public TPanelFactory {
+// Keep the internal panel type and command ID for existing rooms and shortcuts.
+class LibraryFactory final : public TPanelFactory {
 public:
-  PrimitiveLibraryFactory() : TPanelFactory("PrimitiveLibrary") {}
+  LibraryFactory() : TPanelFactory("PrimitiveLibrary") {}
   void initialize(TPanel *panel) override {
     auto *widget = new QWidget(panel);
     auto *layout = new QVBoxLayout(widget);
-    auto *hint   = new QLabel(translate("Drag a model into the scene Viewer. "
-                                          "Hold Shift to bypass snapping."),
-                              widget);
+    layout->setContentsMargins(6, 6, 6, 6);
+    auto *hint = new QLabel(widget);
     hint->setWordWrap(true);
     auto *snap = new QCheckBox(translate("Snap to model surfaces"), widget);
     snap->setChecked(true);
+    auto *open = new QPushButton(translate("Open Scene Copy"), widget);
+    open->setToolTip(
+        translate("Open a fresh copy in this project's scenes folder."));
+    layout->addWidget(new LibraryTree(snap, hint, open, widget));
     layout->addWidget(hint);
-    layout->addWidget(new PrimitiveList(snap, widget));
     layout->addWidget(snap);
+    layout->addWidget(open);
     panel->setWidget(widget);
-    panel->setWindowTitle(translate("Primitive Library"));
+    panel->setWindowTitle(translate("3D Library"));
     panel->allowMultipleInstances(false);
   }
-} primitiveLibraryFactory;
+} libraryFactory;
 
-OpenFloatingPanel openPrimitiveLibrary(MI_OpenPrimitiveLibrary,
-                                       "PrimitiveLibrary",
-                                       translate("Primitive Library"));
+OpenFloatingPanel openLibrary(MI_OpenPrimitiveLibrary, "PrimitiveLibrary",
+                              translate("3D Library"));
 
 // Publish the project copy atomically without replacing an existing model.
 bool materialize(const QString &target, const QByteArray &bytes) {

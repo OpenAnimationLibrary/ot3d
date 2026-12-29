@@ -59,6 +59,19 @@ pitch/yaw that tilts a plane through depth (Rx/Ry) is planned for a later milest
 
 See the [roadmap](doc/ot3d/ROADMAP.md) for ordered milestones and explicit non-goals.
 
+## 3D Library
+
+Open **Windows → 3D Library** or use the Viewer context menu. Expand
+**Primitives** and drag a cube, sphere, cylinder or cone into the Viewer.
+Hold Shift while dropping to bypass surface snapping.
+
+Select **Sets → Badger Tank** and choose **Open Scene Copy** to explore a
+42-frame shot combining an animated, painted A:M model with 2D drawings,
+mist and dirt impact. Each copy lives in its own folder under the current
+project’s scenes folder. Use **File → Open Recent Scene File**
+to return to your edits. The sample includes the effects frames used in
+the shot. **Models**, **Character** and **Props** are empty for now.
+
 ## Project documents
 
 - [OT3D and Animation:Master SDK guide for artists, developers and AI assistants](doc/ot3d/AM_SDK_GUIDE.md)
