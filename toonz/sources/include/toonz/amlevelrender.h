@@ -53,6 +53,22 @@ DVAPI bool isNativeModelColumn(TFx *fx);
 DVAPI std::shared_ptr<const otam::Mesh> prepareNativeModelGeometry(
     TXsheet *xsheet, int column, double frame, bool projectToCamera,
     bool applyPlastic = true, bool applyNativeBones = true);
+
+// Source dependencies of one camera-view proxy at a fixed column and row.
+// Weak ownership keeps an evicted model or paint atlas out of the cache.
+struct NativeModelProxyKey {
+  std::weak_ptr<const void> geometry, paint, action, animation, sculpt;
+  otam::Matrix placement{};
+  AMModelCamera camera;
+  double actionTime = 0;
+  std::vector<otam::PlasticBone> plasticBones;
+
+  DVAPI bool operator==(const NativeModelProxyKey &other) const;
+};
+// UI thread. An empty geometry handle denotes a blank or unavailable source.
+DVAPI NativeModelProxyKey nativeModelProxyKey(TXsheet *sheet, int column,
+                                              int frame);
+
 // Convert a camera-image point to a new model's position in table space.
 DVAPI otam::Vec3 nativeModelDropPosition(TXsheet *xsheet, int frame,
                                          const TPointD &imagePoint, bool snap,

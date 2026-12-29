@@ -224,6 +224,19 @@ public:
   std::vector<TXshColumn *> m_ancestors;
 
   const ImagePainter::VisualSettings *m_vs;
+  const VisitArgs *m_proxyArgs = nullptr;
+
+  const ModelProxy *modelProxy(TXsheet *xsh, int row, int col) const {
+    if (!m_proxyArgs || xsh != m_proxyArgs->m_xsh || row != m_proxyArgs->m_row)
+      return nullptr;
+    const auto &proxies = *m_proxyArgs->m_modelProxies;
+    const auto it       = proxies.find(col);
+    if (it == proxies.end() || !it->second.image) return nullptr;
+    const auto &cell = xsh->getCell(row, col);
+    return !cell.isEmpty() && isNativeModelLevel(cell.m_level->getType())
+               ? &it->second
+               : nullptr;
+  }
 
 #if defined(x64)
   TRasterImageP m_liveViewImage;
@@ -415,14 +428,17 @@ void StageBuilder::addCell(PlayerSet &players, ToonzScene *scene, TXsheet *xsh,
       columnZaff, cameraPlacement.m_aff, cameraPlacement.m_z, columnAff,
       columnZ, columnNoScaleZ);
 
-  if (!columnBehindCamera) return;
+  // A model can cross the near plane even when its origin is behind the
+  // camera. A captured proxy has already been clipped triangle by triangle.
+  const auto *proxy = modelProxy(xsh, row, col);
+  if (!columnBehindCamera && !proxy) return;
 
   TXshSimpleLevel *sl = xl->getSimpleLevel();
 
-  bool storePlayer =
-      sl || (xl->getChildLevel() &&
-             locals::applyPlasticDeform(column.getPointer(), m_vs) &&
-             locals::isMeshDeformed(xsh, pegbar, m_vs));
+  bool storePlayer = sl || proxy ||
+                     (xl->getChildLevel() &&
+                      locals::applyPlasticDeform(column.getPointer(), m_vs) &&
+                      locals::isMeshDeformed(xsh, pegbar, m_vs));
 
   if (storePlayer) {
     // Build and store a player
@@ -462,7 +478,13 @@ void StageBuilder::addCell(PlayerSet &players, ToonzScene *scene, TXsheet *xsh,
     player.m_filterColor =
         scene->getProperties()->getColorFilterColor(column->getColorFilterId());
 
-    if (m_subXSheetStack.empty()) {
+    if (proxy) {
+      // Use the original column's stacking order, visibility and opacity.
+      // Its transform and the model's pose are already in the raster.
+      player.m_z                 = columnZ;
+      player.m_placement         = proxy->pixelToStage;
+      player.m_onionSkinDistance = c_noOnionSkin;
+    } else if (m_subXSheetStack.empty()) {
       player.m_z         = columnZ;
       player.m_placement = m_camera3d ? columnAff : columnZaff;
     } else {
@@ -912,6 +934,14 @@ void StageBuilder::visit(PlayerSet &players, Visitor &visitor, bool isPlaying) {
     }
     player.m_isPlaying = isPlaying;
 
+    if (!player.m_sl) {
+      if (const auto *proxy =
+              modelProxy(player.m_xsh, player.m_frame, player.m_column)) {
+        visitor.onRasterImage(proxy->image.getPointer(), player);
+        continue;
+      }
+    }
+
 #if defined(x64)
     if (m_liveViewImage && player.m_sl == m_liveViewPlayer.m_sl) {
       if (m_lineupImage) {
@@ -965,6 +995,7 @@ void Stage::visit(Visitor &visitor, const VisitArgs &args) {
 
   StageBuilder sb;
   sb.m_vs                     = &visitor.m_vs;
+  if (!camera3d && !xsheetLevel && args.m_modelProxies) sb.m_proxyArgs = &args;
   TStageObjectId cameraId     = xsh->getStageObjectTree()->getCurrentCameraId();
   TStageObject *camera        = xsh->getStageObject(cameraId);
   TAffine cameraAff           = camera->getPlacement(row);

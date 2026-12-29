@@ -88,6 +88,52 @@ namespace {
 void require(bool condition, const char *message) {
   if (!condition) throw std::runtime_error(message);
 }
+
+void testModelProxy(TXsheet *sheet, const QString &path) {
+  auto *column          = sheet->getColumn(0)->getLevelColumn();
+  const auto visibility = [](const TXshColumn *c) {
+    return std::make_pair(c->isCamstandVisible(), c->isPreviewVisible());
+  };
+  const auto status = visibility(column);
+  const auto cell   = sheet->getCell(0, 0);
+  require(!column->modelProxyId(), "model proxy must be opt-in");
+  column->setModelProxyEnabled(true);
+  const auto id = column->modelProxyId();
+  require(id && visibility(column) == status && sheet->getCell(0, 0) == cell,
+          "model proxy changed column visibility or exposure");
+  column->setModelProxyEnabled(false);
+  require(!column->modelProxyId(), "live model did not resume");
+  column->setModelProxyEnabled(true);
+  require(column->modelProxyId() == id, "switching discarded the proxy cache");
+  column->refreshModelProxy();
+  const auto refreshed = column->modelProxyId();
+  require(refreshed && refreshed != id, "refresh kept stale proxy frames");
+
+  TXshColumnP copy(column->clone());
+  auto *clone = copy->getLevelColumn();
+  require(!clone->modelProxyId(), "cloned column inherited a proxy");
+  clone->setModelProxyEnabled(true);
+  require(clone->modelProxyId() && clone->modelProxyId() != refreshed,
+          "two columns shared a proxy identity");
+  {
+    TOStream out{TFilePath(path)};
+    out << sheet;
+  }
+  TPersist *persist = nullptr;
+  {
+    TIStream in{TFilePath(path)};
+    in >> persist;
+  }
+  const std::unique_ptr<TPersist> owner(persist);
+  auto *restored = dynamic_cast<TXsheet *>(persist);
+  require(restored && restored->getColumn(0), "reopen model sheet");
+  auto *reopened = restored->getColumn(0)->getLevelColumn();
+  require(
+      reopened && !reopened->modelProxyId() && visibility(reopened) == status,
+      "loading a column retained a Viewer proxy or changed its visibility");
+  column->setModelProxyEnabled(false);
+}
+
 void set(TFx &fx, const char *name, double value) {
   auto *parameter =
       dynamic_cast<TDoubleParam *>(fx.getParams()->getParam(name));
@@ -1773,6 +1819,7 @@ int main(int argc, char **argv) {
             "expose model");
     auto *column = xsheet->getColumn(0)->getFx();
     require(isAMModelColumn(column), "native column classification");
+    testModelProxy(xsheet, temp.filePath("model-proxy.xml"));
     testPatchPaint(xsheet, *level->getAMLevel());
     TRasterFxP environmentSnapshot = makeAMLevelRenderFx(xsheet, 0, 0);
     testGeneratedEnvironment(column);

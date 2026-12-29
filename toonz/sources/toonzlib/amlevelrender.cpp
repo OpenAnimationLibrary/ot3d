@@ -278,6 +278,58 @@ std::shared_ptr<const otam::Mesh> prepareNativeModelGeometry(
                                   true, applyPlastic, applyNativeBones);
 }
 
+bool NativeModelProxyKey::operator==(const NativeModelProxyKey &other) const {
+  // An expired binding still differs from a detached one. Comparing lock()
+  // results would mistake both for null after the last owner goes away.
+  const auto same = [](const auto &a, const auto &b) {
+    return !a.owner_before(b) && !b.owner_before(a);
+  };
+  return same(geometry, other.geometry) && same(paint, other.paint) &&
+         same(action, other.action) && same(animation, other.animation) &&
+         same(sculpt, other.sculpt) && actionTime == other.actionTime &&
+         placement == other.placement && camera.pose == other.camera.pose &&
+         camera.imageToStage == other.camera.imageToStage &&
+         plasticBones == other.plasticBones;
+}
+
+NativeModelProxyKey nativeModelProxyKey(TXsheet *sheet, int column, int frame) {
+  if (!sheet || column < 0 || frame < 0) return {};
+  const auto &cell = sheet->getCell(frame, column);
+  if (cell.isEmpty()) return {};
+  NativeModelProxyKey key;
+  if (auto *am = cell.m_level->getAMLevel()) {
+    // Sample palette animation on the rest mesh. Posing, tessellation and
+    // projection are only needed when the Viewer has to fill the cache.
+    key.geometry = am->renderMesh(frame);
+    if (key.geometry.expired()) return {};
+    key.placement      = amModelPlacement(sheet, column, frame);
+    key.paint          = am->paintedSurface();
+    key.plasticBones   = amPlasticBones(sheet, column, frame);
+    const auto binding = matchingAction(sheet, column, cell.m_level);
+    if (binding.action) {
+      key.action     = binding.action;
+      key.actionTime = amActionTime(sheet, binding.startRow, frame);
+    }
+    if (auto *track = sheet->getColumn(column)->getLevelColumn()) {
+      const auto rig = track->getAMBones();
+      if (rig.level == cell.m_level) key.animation = rig.animation;
+      const auto sculpt = track->getAMSculpt();
+      if (sculpt.level == cell.m_level && sculpt.revision == am->revision())
+        key.sculpt = sculpt.action;
+    }
+  } else if (auto *glb = cell.m_level->getGlbLevel()) {
+    const auto geometry = glb->geometry();
+    if (!geometry) return {};
+    key.geometry = geometry;
+    key.placement =
+        modelPlacement(sheet, column, frame, geometry->stageUnitsPerModelUnit);
+  } else {
+    return {};
+  }
+  key.camera = amModelCamera(sheet, frame);
+  return key;
+}
+
 namespace {
 QVector3D toVector(const otam::Vec3 &point) {
   return {float(point[0]), float(point[1]), float(point[2])};

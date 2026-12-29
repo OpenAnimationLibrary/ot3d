@@ -1,8 +1,13 @@
 // Spatial camera acceptance through native levels, FX, keys and persistence.
 #include "../../stdfx/transform3dfx.cpp"
 #include "../../stdfx/threepointlightfx.cpp"
+#include "../../glb/tests/glbfixture.h"
+#include "../../toonz/modelproxy.h"
+#include "amaction.h"
+#include "ambones.h"
 #include "amfixture.h"
 #include "amorientation.h"
+#include "amsculpt.h"
 #include "tools/viewer3drotation.h"
 #include "tools/motionpathprojection.h"
 #include "toonz/txshsimplelevel.h"
@@ -10,7 +15,9 @@
 #include "toonz/txshleveltypes.h"
 #include "trasterimage.h"
 #include "liverender.h"
+#include "toonz/amlevelrender.h"
 #include "toonz/txshamlevel.h"
+#include "toonz/txshlevelcolumn.h"
 #include "toonz/toonzscene.h"
 #include "toonz/txsheet.h"
 #include "toonz/txshcell.h"
@@ -92,6 +99,122 @@ public:
 };
 void matrixEqual(const otam::Matrix &a, const otam::Matrix &b) {
   for (int i = 0; i < 16; ++i) nearlyEqual(a[i], b[i]);
+}
+void checkProxyCache(const NativeModelProxyKey &source) {
+  // Room for one RGBA frame. Count captures without a graphics context.
+  ModelProxyCache cache(3 * 1024 * 1024);
+  TCamera camera;
+  camera.setSize(TDimensionD(16, 9));
+  camera.setRes(TDimension(1920, 1080));
+  const auto aff   = TTranslation(73, -26) * TRotation(15);
+  int captures     = 0;
+  bool fail        = false;
+  const auto frame = [&](int row, const NativeModelProxyKey &key) {
+    return cache.frame(
+        7, row, key, camera, aff, [&](QSize size, const TAffine &stageToPixel) {
+          ++captures;
+          check(size == QSize(1024, 576), "proxy lost camera aspect ratio");
+          const auto center = stageToPixel * TPointD(73, -26);
+          nearlyEqual(center.x, 0);
+          nearlyEqual(center.y, 0);
+          if (fail) return TRasterImageP();
+          TRaster32P pixels(size.width(), size.height());
+          return TRasterImageP(pixels);
+        });
+  };
+  const auto first    = frame(0, source);
+  const auto edge     = first.pixelToStage * TPointD(512, 288);
+  const auto expected = aff * TPointD(8 * Stage::inch, 4.5 * Stage::inch);
+  nearlyEqual(edge.x, expected.x);
+  nearlyEqual(edge.y, expected.y);
+  check(first.image && frame(0, source).image == first.image && captures == 1,
+        "ordinary redraw recaptured a proxy");
+  check(frame(1, source).image && frame(0, source).image && captures == 3,
+        "proxy cache ignored frame identity or memory budget");
+  auto edited = source;
+  edited.placement[3] += 10;
+  check(frame(0, edited).image && captures == 4,
+        "proxy cache ignored a same-row model edit");
+  cache.clear();
+  fail = true;
+  check(!frame(0, edited).image && captures == 5, "proxy clear or fallback");
+  fail = false;
+  check(frame(0, edited).image && captures == 6, "failed proxy was cached");
+}
+void modelProxyKeys(const QTemporaryDir &temp) {
+  ToonzScene scene;
+  scene.setScenePath(TFilePath(temp.filePath("proxy.tnz")));
+  auto *sheet     = scene.getXsheet();
+  const auto load = [&](const QString &name, const auto &bytes, int col) {
+    QFile f(temp.filePath(name));
+    check(f.open(QIODevice::WriteOnly) &&
+              f.write(reinterpret_cast<const char *>(bytes.data()),
+                      qint64(bytes.size())) == qint64(bytes.size()),
+          "write proxy fixture");
+    f.close();
+    auto *level = scene.loadLevel(TFilePath(f.fileName()));
+    check(level && sheet->setCell(0, col, TXshCell(level, TFrameId(1))),
+          "expose proxy fixture");
+    return level;
+  };
+  auto *level = load("rig.mdl", amtest::rigidBoneSource(), 0)->getAMLevel();
+  check(
+      level && level->editableModel() && !level->editableModel()->bones.empty(),
+      "missing proxy rig");
+  const auto key  = [&] { return nativeModelProxyKey(sheet, 0, 0); };
+  const auto base = key();
+  check(!base.geometry.expired() && base == key() &&
+            nativeModelProxyKey(sheet, 0, 1).geometry.expired(),
+        "proxy identity or blank exposure");
+  checkProxyCache(base);
+
+  load("triangle.glb", triangleGlb(), 1);
+  const auto glb = nativeModelProxyKey(sheet, 1, 0);
+  set(sheet->getStageObject(TStageObjectId::ColumnId(1)),
+      TStageObject::T_RotationY, 35);
+  check(!glb.geometry.expired() && !(glb == nativeModelProxyKey(sheet, 1, 0)) &&
+            base == key(),
+        "model placement invalidated the wrong proxy");
+
+  auto *column = sheet->getColumn(0)->getLevelColumn();
+  auto rig     = std::make_shared<otam::BoneAnimation>();
+  rig->tracks[level->editableModel()->bones.front().path][0].translation[0] = 1;
+  column->setAMBones({TXshLevelP(level), rig});
+  check(!(base == key()), "rig edit kept a stale proxy");
+  column->setAMBones({});
+  auto action                 = std::make_shared<otam::Action>();
+  action->channels[1].keys[0] = {{1, 0, 0}};
+  column->setAMAction({TXshLevelP(level), TFilePath(), 0, action});
+  const auto started = key();
+  column->setAMAction({TXshLevelP(level), TFilePath(), 1, action});
+  check(!(base == started) && !(started == key()), "Action timing ignored");
+  column->setAMAction({});
+  const auto revision        = level->revision();
+  auto sculpt                = std::make_shared<otam::SculptAction>();
+  sculpt->keys[0].offsets[1] = {1, 0, 0};
+  column->setAMSculpt({TXshLevelP(level), revision, sculpt});
+  check(!(base == key()), "sculpt edit kept a stale proxy");
+  column->setAMSculpt({});
+
+  check(level->createPaintSurface(1024, revision), "proxy paint surface");
+  QImage pixels = level->paintSurface()->pixels;
+  pixels.setPixel(5, 6, qRgb(20, 40, 60));
+  check(level->setPaintPixels(pixels, revision), "proxy paint edit");
+  const auto painted = key();
+  check(!(base == painted) && level->removePaintSurface(revision) &&
+            painted.paint.expired() && !(painted == key()) && base == key(),
+        "proxy retained an erased paint layer");
+  auto *style = level->getPalette()->getStyle(2);
+  check(style && style->getMainColor() == TPixel32::Red, "missing red patch");
+  style->setMainColor(TPixel32::Blue);
+  check(level->updatePaletteColors() && !(base == key()),
+        "recolored patch kept a stale proxy");
+  style->setMainColor(TPixel32::Red);
+  check(level->updatePaletteColors() && base == key(),
+        "restoring the palette changed rest geometry");
+  set(sheet->getStageObject(sheet->getStageObjectTree()->getCurrentCameraId()),
+      TStageObject::T_RotationY, 5);
+  check(!(base == key()), "optical camera edit kept a stale proxy");
 }
 void viewerRoll() {
   for (double phi : {-90., -35., 0., 70., 90.})
@@ -530,6 +653,7 @@ int main(int argc, char **argv) {
   try {
     QTemporaryDir temp;
     check(temp.isValid(), "temporary directory");
+    modelProxyKeys(temp);
     viewerRoll();
     motionPaths(temp.path());
     cameraAndTableAim(temp.path());

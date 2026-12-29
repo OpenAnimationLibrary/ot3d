@@ -6,7 +6,9 @@
 // TnzCore includes
 #include "timage.h"
 #include "trastercm.h"
+#include "trasterimage.h"
 #include "tgl.h"
+#include <map>
 #include <string>
 
 // TnzExt includes
@@ -118,6 +120,14 @@ public:
 //    Visitation  functions
 //**********************************************************************************************
 
+// Viewer-only substitutes for model columns on the visited row. The transform
+// maps centered raster pixels to the stage, including the camera placement.
+struct ModelProxy {
+  TRasterImageP image;
+  TAffine pixelToStage;
+};
+using ModelProxies = std::map<int, ModelProxy>;
+
 // This class (sadly?) disappears from Stage::Visitor's visibility - it's just a
 // visit() option.
 
@@ -138,6 +148,7 @@ struct DVAPI VisitArgs {
   int m_isGuidedDrawingEnabled;
   int m_guidedFrontStroke;
   int m_guidedBackStroke;
+  const ModelProxies *m_modelProxies = nullptr;
 #if defined(x64)
   TRasterImageP m_liveViewImage = 0;
   TRasterImageP m_lineupImage   = 0;

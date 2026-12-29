@@ -1120,7 +1120,7 @@ void RasterPainter::onRasterImage(TRasterImage *ri,
   }
 
   bool ignoreAlpha =
-      (Preferences::instance()->isIgnoreAlphaonColumn1Enabled() &&
+      (sl && Preferences::instance()->isIgnoreAlphaonColumn1Enabled() &&
        player.m_column == 0 &&
        isSubsheetChainOnColumn0(sl->getScene()->getTopXsheet(), player.m_xsh,
                                 player.m_frame));

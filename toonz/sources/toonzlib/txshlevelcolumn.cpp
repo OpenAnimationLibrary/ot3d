@@ -76,6 +76,21 @@ TXshLevelColumn::~TXshLevelColumn() {
 
 //-----------------------------------------------------------------------------
 
+void TXshLevelColumn::setModelProxyEnabled(bool enabled) {
+  m_modelProxyEnabled = enabled;
+  if (enabled && !m_modelProxyId) refreshModelProxy();
+}
+
+void TXshLevelColumn::refreshModelProxy() {
+  // Cache identities follow the column across moves and distinguish columns
+  // exposing the same model with different animation.
+  static std::uint64_t nextId = 1;
+  m_modelProxyId              = nextId++;
+  if (!nextId) ++nextId;
+}
+
+//-----------------------------------------------------------------------------
+
 TXshColumn::ColumnType TXshLevelColumn::getColumnType() const {
   return ColumnType::eLevelType;
 }
@@ -346,6 +361,8 @@ TXshColumn *TXshLevelColumn::clone() const {
 //-----------------------------------------------------------------------------
 
 void TXshLevelColumn::loadData(TIStream &is) {
+  m_modelProxyEnabled = false;
+  m_modelProxyId      = 0;
   VectorActionBinding stack;
   std::string tagName;
   while (is.openChild(tagName)) {

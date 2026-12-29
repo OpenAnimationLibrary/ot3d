@@ -2133,7 +2133,9 @@ void SceneViewer::paintGL() {
 
 //-----------------------------------------------------------------------------
 
-void SceneViewer::drawScene() {
+void SceneViewer::drawScene() { drawSceneWithProxies({}); }
+
+void SceneViewer::drawSceneWithProxies(const Stage::ModelProxies &proxies) {
   TApp *app         = TApp::instance();
   ToonzScene *scene = app->getCurrentScene()->getScene();
   int frame         = app->getCurrentFrame()->getFrame();
@@ -2308,6 +2310,8 @@ void SceneViewer::drawScene() {
         }
       }
 #endif  // x64
+      if (!proxies.empty() && !xsheetLevel && xr.first == xsh)
+        args.m_modelProxies = &proxies;
       Stage::visit(painter, args);
     }
 

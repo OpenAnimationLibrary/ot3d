@@ -4,6 +4,7 @@
 #define STAGEPLAYER_H
 
 // TnzCore includes
+#include "tfilepath.h"
 #include "timage.h"
 #include "trastercm.h"
 #include "tgl.h"

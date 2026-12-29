@@ -24,6 +24,8 @@
 #include "toonz/tstageobject.h"
 #include "toonz/stage.h"
 #include "toonz/stageplayer.h"
+#include "toonz/stagevisitor.h"
+#include "toonz/onionskinmask.h"
 #include "toonz/tcolumnfx.h"
 #include "toonz/vectoraction.h"
 #include "tregion.h"
@@ -56,6 +58,88 @@ void nearlyEqual(double a, double b,
                  const char *message = "coordinate/parameter mismatch") {
   check(std::abs(a - b) < 1e-7, message);
 }
+
+void checkModelProxyVisit() {
+  // Exercise the actual Viewer traversal without a GL context. A drawing in
+  // the middle must remain editable and respect the model's stacking order.
+  struct Recorder final : Stage::Visitor {
+    std::vector<int> order;
+    explicit Recorder(const ImagePainter::VisualSettings &vs) : Visitor(vs) {}
+    void onImage(const Stage::Player &p) override {
+      check(p.m_column == 1 && p.m_sl && p.m_isCurrentColumn,
+            "proxy displaced the current drawing");
+      order.push_back(p.m_column);
+    }
+    void onRasterImage(TRasterImage *image, const Stage::Player &p) override {
+      check(image && !p.m_sl && p.m_frame == 0 && !p.m_isCurrentColumn &&
+                p.m_onionSkinDistance == c_noOnionSkin,
+            "proxy leaked into a ghost or drawing");
+      if (p.m_column == 0)
+        check(p.m_opacity == 137 && p.m_placement * p.m_dpiAff ==
+                                        TTranslation(23, -15) * TScale(2),
+              "proxy lost opacity or applied the column transform twice");
+      order.push_back(p.m_column);
+    }
+    void beginMask() override {}
+    void endMask() override {}
+    void enableMask() override {}
+    void disableMask() override {}
+  };
+  ToonzScene scene;
+  auto *sheet              = scene.getXsheet();
+  TXshSimpleLevelP drawing = new TXshSimpleLevel;
+  drawing->setType(PLI_XSHLEVEL);
+  const TXshCell model(new TXshAMLevel, TFrameId(1));
+  check(sheet->setCell(0, 0, model) &&
+            sheet->setCell(1, 0, TXshCell(new TXshAMLevel, TFrameId(1))) &&
+            sheet->setCell(0, 1, TXshCell(drawing.getPointer(), TFrameId(1))) &&
+            sheet->setCell(0, 2, TXshCell(new TXshGlbLevel, TFrameId(1))),
+        "expose proxy fixtures");
+  auto *column = sheet->getColumn(0);
+  column->setOpacity(137);
+  column->setPreviewVisible(false);
+  auto *object = sheet->getStageObject(TStageObjectId::ColumnId(0));
+  object->getParam(TStageObject::T_X)->setValue(0, 5);
+  TRaster32P raster(4, 2);
+  const TRasterImageP image(raster);
+  // Include a stale entry for a column now containing a drawing.
+  const Stage::ModelProxies proxies = {
+      {0, {image, TTranslation(23, -15) * TScale(2)}},
+      {1, {image, TAffine()}},
+      {2, {image, TAffine()}}};
+  ImagePainter::VisualSettings vs;
+  OnionSkinMask mask;
+  mask.clear();
+  mask.setIsWholeScene(true);
+  mask.setMos(1, true);
+  mask.enable(true);
+  Stage::VisitArgs args;
+  args.m_scene = &scene;
+  args.m_xsh   = sheet;
+  args.m_col   = 1;
+  args.m_osm   = &mask;
+  auto visit   = [&]() {
+    Recorder visitor(vs);
+    Stage::visit(visitor, args);
+    return visitor.order;
+  };
+  args.m_modelProxies = &proxies;
+  check(visit() == std::vector<int>{0, 1, 2},
+        "proxy column order or visibility");
+  object->getParam(TStageObject::T_SO)->setValue(0, 1);
+  check(visit() == std::vector<int>{1, 2, 0}, "proxy ignored stacking order");
+  column->setCamstandVisible(false);
+  check(visit() == std::vector<int>{1, 2}, "hidden proxy was drawn");
+  column->setCamstandVisible(true);
+  args.m_camera3d = true;
+  check(visit() == std::vector<int>{1}, "proxy escaped into orbit view");
+  args.m_camera3d     = false;
+  args.m_modelProxies = nullptr;
+  check(visit() == std::vector<int>{1} && sheet->getCell(0, 0) == model &&
+            !column->isPreviewVisible() && sheet->getColumnCount() == 3,
+        "proxy changed the scene or survived turning it off");
+}
+
 void checkBrushPresets() {
   AMPaintBrush brush;
   brush.refresh({});
@@ -571,6 +655,7 @@ int main(int argc, char **argv) {
     checkPaintDialog();
     checkViewerPaintStroke();
     checkBrushPresets();
+    checkModelProxyVisit();
     checkPaletteOpacity(temp);
     checkNativeBones(temp);
     const QString source =
