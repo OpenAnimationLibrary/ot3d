@@ -18,6 +18,7 @@
 #include "amsculpt.h"
 #include "../../glb/liverender.h"
 #include "../../toonz/liverendercontroller.h"
+#include "../../toonz/modelpreview.h"
 #include <QElapsedTimer>
 #include <QThread>
 #include "toonz/txshamlevel.h"
@@ -1897,6 +1898,29 @@ int main(int argc, char **argv) {
             "native model was lost while building the render tree");
     require(level->getAMLevel()->mesh() == original,
             "FX modified the authoritative preview mesh");
+    {
+      using namespace modelpreview;
+      const auto alias               = renderRoot->getAlias(0, info);
+      const std::string drawingAlias = "Toonz_columnFx[Drawing.tlv]";
+      require(action(*xsheet, 0, alias, Update::Refresh) == Action::Keep &&
+                  action(*xsheet, 0, alias, Update::Scene) == Action::Discard,
+              "preview refreshed a queued model or reused it after an edit");
+      require(action(*xsheet, 0, alias, Update::Level, "Other.tlv") ==
+                      Action::Keep &&
+                  action(*xsheet, 0, alias + drawingAlias, Update::Level,
+                         "Drawing.tlv") == Action::Discard,
+              "mixed previews must only invalidate matching drawings");
+
+      xsheet->getColumn(0)->setPreviewVisible(false);
+      require(action(*xsheet, 0, alias, Update::Scene) == Action::Discard &&
+                  action(*xsheet, 0, drawingAlias, Update::Scene) ==
+                      Action::Compare,
+              "a hidden model should only retire its previous preview");
+      xsheet->getColumn(0)->setPreviewVisible(true);
+      require(
+          action(*xsheet, 0, drawingAlias, Update::Scene) == Action::Discard,
+          "revealing a model rebuilt geometry to compare a 2D alias");
+    }
     // A mixed native/GLB group retains both source contracts for shared light.
     const auto glbPath = temp.filePath("model.glb");
     {
@@ -1971,11 +1995,34 @@ int main(int argc, char **argv) {
           point.get3DRenderScene(0, nullptr, nullptr, nullptr, &info);
       require(drawn->triangles.size() > lit->triangles.size(),
               "visible Point Light lost native camera geometry");
+      // Each A:M snapshot retains its rest model for cage deformation. Adding
+      // a second port for the same column should retain just one such pose.
+      const auto rest = level->getAMLevel()->editableModel();
+      long singlePortOwners;
+      {
+        const TFxP single =
+            buildSceneFx(&scene, 0, xsheet, pointOwner, BSFX_NO_TR);
+        require(single && single->getInputPort(0)->getFx(),
+                "native Point Light source missing");
+        singlePortOwners = rest.use_count();
+      }
       point.getInputPort(1)->setFx(column);
       const TFxP built =
           buildSceneFx(&scene, 0, xsheet, pointOwner, BSFX_NO_TR);
       require(dynamic_cast<PointLightFx *>(built.getPointer()),
               "native Target expansion flattened Point Light");
+      require(rest.use_count() == singlePortOwners,
+              "Point Light duplicated the source pose for its target");
+      auto *source = dynamic_cast<TRasterFx *>(built->getInputPort(0)->getFx());
+      auto *target = dynamic_cast<TRasterFx *>(built->getInputPort(1)->getFx());
+      require(source && target && source != target &&
+                  source->getAlias(0, info) == target->getAlias(0, info),
+              "Point Light ports need independent FX for the same snapshot");
+      const auto alias = source->getAlias(0, info);
+      require(setAMLevelColorFilter(target, TPixel32(15, 32, 117, 129)) &&
+                  source->getAlias(0, info) == alias &&
+                  target->getAlias(0, info) != alias,
+              "Point Light target filter leaked into its source");
     }
     testRenderModes(scene, level, temp.filePath("render-settings.xml"));
     std::cout << "A:M native FX connections, transforms, lighting, filters and "

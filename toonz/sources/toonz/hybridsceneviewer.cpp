@@ -39,6 +39,7 @@
 #include "toonz/stage.h"
 #include "tundo.h"
 #include "amframing.h"
+#include "amrigidview.h"
 
 #include <QDebug>
 #include <QOpenGLContext>
@@ -135,6 +136,62 @@ std::shared_ptr<otglb::ViewerGeometry> viewerBounds(const Mesh &mesh,
 }
 }  // namespace
 
+// Compile the same opaque faces once per visible instance. Only the bone and
+// camera matrices change during playback. A 2D stroke does not touch this data.
+struct HybridSceneViewer::RigidDraw {
+  std::weak_ptr<const otam::Mesh> source;
+  std::shared_ptr<const otam::PaintTexture> paint;
+  std::vector<otam::RigidPart> parts;
+  GLuint first = 0;
+
+  ~RigidDraw() {
+    if (first) glDeleteLists(first, GLsizei(parts.size()));
+  }
+
+  void compile(const otam::Mesh &mesh) {
+    if (parts.empty()) return;
+    first = glGenLists(GLsizei(parts.size()));
+    if (!first) return;
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+      glNewList(first + GLuint(i), GL_COMPILE);
+      glBegin(GL_TRIANGLES);
+      for (auto j = parts[i].begin; j < parts[i].end; ++j) {
+        const auto &face = mesh.triangles[j];
+        glColor3f(face.color[0], face.color[1], face.color[2]);
+        std::array<std::array<double, 2>, 3> uv;
+        if (paint) uv = otam::atlasUV(paint->layout, face);
+        for (int k = 0; k < 3; ++k) {
+          if (paint) glTexCoord2d(uv[k][0], uv[k][1]);
+          glVertex3dv(face.vertices[k].data());
+        }
+      }
+      glEnd();
+      glEndList();
+      if (!glIsList(first + GLuint(i)) || glGetError() != GL_NO_ERROR) {
+        glDeleteLists(first, GLsizei(parts.size()));
+        first = 0;
+        return;
+      }
+    }
+  }
+
+  void draw(const otam::RigidView &view, double center, double scale) const {
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+      auto m = view.transforms[i];
+      // Spread reciprocal depth before converting to GL's column-major
+      // matrix. Keep the perspective divide for hardware UV interpolation.
+      for (int k = 0; k < 4; ++k)
+        m[8 + k] = (m[8 + k] - center * m[12 + k]) * scale;
+      for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < r; ++c) std::swap(m[4 * r + c], m[4 * c + r]);
+      glPushMatrix();
+      glMultMatrixd(m.data());
+      glCallList(first + GLuint(i));
+      glPopMatrix();
+    }
+  }
+};
+
 HybridSceneViewer::HybridSceneViewer(ImageUtils::FullScreenWidget *parent)
     : SceneViewer(parent) {
   setProperty("ot3dHybridViewer", true);
@@ -209,6 +266,7 @@ HybridSceneViewer::~HybridSceneViewer() {
 void HybridSceneViewer::releaseLiveGpu() {
   if (!context()) return;
   makeCurrent();
+  m_rigidDraws.clear();
   m_paintTextures.clear();
   m_liveGpu->release();
   doneCurrent();
@@ -415,6 +473,8 @@ void HybridSceneViewer::drawScene() {
     std::array<float, 4> colorScale{{0, 0, 0, 1}};
     std::size_t sourceStride = 1;
     std::shared_ptr<const otam::Mesh> native;
+    const RigidDraw *rigid = nullptr;
+    otam::RigidView view;
   };
   struct Translucent {
     const otam::Triangle *face;
@@ -574,6 +634,10 @@ void HybridSceneViewer::drawScene() {
       reportDiagnostic(QString::fromUtf8(error.what()));
     }
   }
+  // Only this draw's visible columns retain display lists. Discard hidden
+  // and replaced instances here, while the Viewer's context is current.
+  auto previous = std::move(m_rigidDraws);
+  m_rigidDraws.clear();
   for (int i = 0; i < xsheet->getColumnCount(); ++i) {
     if (groupedColumns.count(i)) continue;
     auto *column = xsheet->getColumn(i);
@@ -592,6 +656,56 @@ void HybridSceneViewer::drawScene() {
         const bool applyNativeBones =
             sculptColumn ||
             (i != editingPoints && plastic.m_showOriginalColumn != column);
+        auto *level = cell.m_level->getAMLevel();
+        auto *track = column->getLevelColumn();
+        // Keep the exact clipped mesh for paint hit tests and deformers.
+        // Orbit, semi-transparent surfaces and near-plane crossings also use
+        // the original path, including its sorted second pass.
+        if (level && track && !view3D && !editing && editingPoints != i &&
+            column->getOpacity() == 255 && !track->getAMAction().action &&
+            !track->getAMSculpt().action &&
+            !xsheet->getStageObject(TStageObjectId::ColumnId(i))
+                 ->getPlasticSkeletonDeformation()) {
+          const auto model = level->editableModel();
+          const auto mesh  = level->renderMesh(frame);
+          if (model && mesh && triangles < 1000000 &&
+              mesh->triangles.size() >= 4096 &&
+              mesh->triangles.size() <= 1000000 - triangles) {
+            const auto paint = level->paintedSurface();
+            auto &batch      = m_rigidDraws[i];
+            batch            = std::move(previous[i]);
+            if (!batch || batch->source.lock() != mesh ||
+                batch->paint != paint) {
+              batch         = std::make_unique<RigidDraw>();
+              batch->source = mesh;
+              batch->paint  = paint;
+              batch->parts  = otam::rigidParts(*mesh, *model);
+              batch->compile(*mesh);
+            }
+            if (batch->first) {
+              const auto rig    = track->getAMBones();
+              const auto camera = amModelCamera(xsheet, frame);
+              auto view =
+                  otam::rigidView(batch->parts, *model,
+                                  applyNativeBones && rig.level == cell.m_level
+                                      ? rig.animation.get()
+                                      : nullptr,
+                                  frame, amModelPlacement(xsheet, i, frame),
+                                  camera.pose, camera.imageToStage);
+              if (!view.transforms.empty()) {
+                for (const auto &warning : mesh->warnings)
+                  reportDiagnostic(QString::fromStdString(warning));
+                triangles += mesh->triangles.size();
+                farDepth   = std::min(farDepth, view.farDepth);
+                nearDepth  = std::max(nearDepth, view.nearDepth);
+                auto &item = items.emplace_back();
+                item.rigid = batch.get();
+                item.view  = std::move(view);
+                continue;
+              }
+            }
+          }
+        }
         auto snapshot = prepareNativeModelGeometry(
             xsheet, i, frame, !view3D, applyPlastic, applyNativeBones);
         if (!snapshot) continue;
@@ -730,6 +844,13 @@ void HybridSceneViewer::drawScene() {
     if (!view3D) tglMultMatrix(getViewMatrix());
     if (view3D) glTranslated(0, 0, item.z);
     tglMultMatrix(item.placement);
+    if (item.rigid) {
+      glPolygonMode(GL_FRONT_AND_BACK, m_modelWireframe ? GL_LINE : GL_FILL);
+      bindPaint(item.rigid->paint);
+      item.rigid->draw(item.view, depthCenter, depthScale);
+      glPopMatrix();
+      continue;
+    }
     if (item.source) {
       const auto &source = *item.source;
       // Group placement is a screen affine; apply it at the original depth

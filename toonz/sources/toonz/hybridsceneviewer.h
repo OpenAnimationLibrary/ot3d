@@ -34,6 +34,8 @@ class HybridSceneViewer final : public SceneViewer {
   using PaintKey = std::weak_ptr<const otam::PaintTexture>;
   std::map<PaintKey, std::unique_ptr<QOpenGLTexture>, std::owner_less<PaintKey>>
       m_paintTextures;
+  struct RigidDraw;
+  std::map<int, std::unique_ptr<RigidDraw>> m_rigidDraws;
   AMPaintView m_paintView;
   void bindPaint(const std::shared_ptr<const otam::PaintTexture> &paint);
   std::shared_ptr<const otglb::LiveFrame> m_liveFrame;
