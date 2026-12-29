@@ -1,5 +1,6 @@
 
 #include "xshcolumnviewer.h"
+#include "modelproxybake.h"
 
 // Tnz6 includes
 #include "xsheetviewer.h"
@@ -3029,14 +3030,20 @@ void ColumnArea::contextMenuEvent(QContextMenuEvent *event) {
         auto *refresh = toggle->isChecked()
                             ? menu.addAction(tr("Refresh Model Proxy"))
                             : nullptr;
+        auto *bake    = menu.addAction(tr("Bake Model Proxy to Level..."));
         connect(
             &menu, &QMenu::triggered, this,
-            [this, col, target, toggle, refresh](QAction *action) {
-              if (action != toggle && action != refresh) return;
+            [this, col, target, toggle, refresh, bake](QAction *action) {
+              if (action != toggle && action != refresh && action != bake)
+                return;
               auto *sheet = m_viewer->getXsheet();
               if (!sheet || nativeModelTrack(sheet->getColumn(col)) !=
                                 target.getPointer())
                 return;
+              if (action == bake) {
+                bakeModelProxyToLevel(this, col);
+                return;
+              }
               if (action == refresh)
                 target->refreshModelProxy();
               else

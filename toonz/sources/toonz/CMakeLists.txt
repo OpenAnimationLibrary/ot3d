@@ -174,6 +174,7 @@ set(HEADERS
     ampaintbrush.h
     ampaintdelta.h
     ampaintdialog.h
+    modelproxybake.h
     ampaintstroke.h
     ampaintview.h
     vectoractionmenu.h
@@ -234,6 +235,8 @@ set(SOURCES
     ampaintcanvas.cpp
     ampaintcommand.cpp
     ampaintdialog.cpp
+    modelproxybake.cpp
+    bakemodelproxy.cpp
     ampaintstroke.cpp
     ampainttool.cpp
     vectoractionmenu.cpp

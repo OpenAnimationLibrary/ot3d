@@ -31,6 +31,33 @@ the proxy. Live Render keeps its geometry. Preview and final output have
 independent [Use Model Proxies settings](RENDER_MODES.md#use-model-proxies)
 and respect the render visibility switch.
 
+## Bake Model Proxy to Level
+
+Right-click the name of an A:M or GLB model column in the Xsheet or Timeline
+and choose **Bake Model Proxy to Level...**. You can bake even when both
+visibility switches are off or the playhead is over a gap.
+
+1. Choose full, half or quarter camera dimensions, or enter a custom width
+   and height in pixels. The maximum is 8192 pixels per side and 33,554,432
+   pixels total. Preview Shrink and the Viewer cache do not affect this size.
+2. Leave **Show baked level and hide model in Camstand and Preview** checked
+   to work with the new drawings immediately. Uncheck it to create a hidden
+   level and leave both model visibility switches unchanged.
+3. Click **Bake**. The new raster column sits beside the model. Each exposed
+   row receives its own transparent PNG, numbered by scene frame. Gaps stay
+   empty. The sequence goes in a new folder in the project's raster level
+   location. Repeating the command creates another level.
+
+The drawings cover the main camera frame, including the model's animation
+and paint before downstream effects. The new column follows the camera and
+retains the source opacity and color filter. The images are flat snapshots.
+After changing the model or camera, bake again to update the drawings.
+To switch back, hide the raster column and show the model in each view.
+
+**Cancel** finishes the current frame and removes the incomplete sequence.
+**Undo** removes the new column and cast entry and restores the original
+visibility. Completed PNGs stay on disk so you can redo or reuse them.
+
 ## Implemented slice
 
 `HybridSceneViewer` derives from the existing `SceneViewer` and replaces it
