@@ -73,14 +73,7 @@
 //=============================================================================
 
 namespace {
-TXshLevelColumn *nativeModelTrack(TXshColumn *column) {
-  auto *track = column ? column->getLevelColumn() : nullptr;
-  // The playhead can be in a gap. All exposures share a column kind.
-  int first, last;
-  if (!track || !track->getRange(first, last)) return nullptr;
-  const auto &level = track->getCell(first).m_level;
-  return level && isNativeModelLevel(level->getType()) ? track : nullptr;
-}
+using ModelProxyBake::nativeModelTrack;
 
 const QSet<TXshLevel *> getLevels(TXshColumn *column) {
   QSet<TXshLevel *> levels;
@@ -2424,6 +2417,12 @@ void ColumnArea::mousePressEvent(QMouseEvent *event) {
                                                          // becomes dragbar
            && (o->rect(PredefinedRect::LAYER_NUMBER).contains(mouseInCell) ||
                o->rect(PredefinedRect::LAYER_NAME).contains(mouseInCell)))) {
+        // A Timeline name can double as a drag handle. Keep the selected
+        // columns intact when opening a model's context menu.
+        if (event->button() == Qt::RightButton &&
+            m_viewer->getColumnSelection()->isColumnSelected(m_col) &&
+            nativeModelTrack(column))
+          return;
         setDragTool(XsheetGUI::DragTool::makeColumnMoveTool(m_viewer));
       }
       // lock button
@@ -3031,17 +3030,36 @@ void ColumnArea::contextMenuEvent(QContextMenuEvent *event) {
                             ? menu.addAction(tr("Refresh Model Proxy"))
                             : nullptr;
         auto *bake    = menu.addAction(tr("Bake Model Proxy to Level..."));
+        auto *bakeSelected =
+            menu.addAction(tr("Bake Selected Model Proxies to Levels..."));
+        auto *bakeAll =
+            menu.addAction(tr("Bake All Model Proxies to Levels..."));
+        bakeSelected->setEnabled(
+            m_viewer->getColumnSelection()->isColumnSelected(col));
         connect(
             &menu, &QMenu::triggered, this,
-            [this, col, target, toggle, refresh, bake](QAction *action) {
-              if (action != toggle && action != refresh && action != bake)
+            [this, xsh, col, target, toggle, refresh, bake, bakeSelected,
+             bakeAll](QAction *action) {
+              if (action != toggle && action != refresh && action != bake &&
+                  action != bakeSelected && action != bakeAll)
                 return;
               auto *sheet = m_viewer->getXsheet();
-              if (!sheet || nativeModelTrack(sheet->getColumn(col)) !=
-                                target.getPointer())
+              if (!sheet || sheet != xsh ||
+                  nativeModelTrack(sheet->getColumn(col)) !=
+                      target.getPointer())
                 return;
               if (action == bake) {
-                bakeModelProxyToLevel(this, col);
+                bakeModelProxiesToLevels(this, {col});
+                return;
+              }
+              if (action == bakeSelected || action == bakeAll) {
+                const auto &selection =
+                    m_viewer->getColumnSelection()->getIndices();
+                if (action == bakeSelected && !selection.count(col)) return;
+                bakeModelProxiesToLevels(
+                    this,
+                    ModelProxyBake::modelColumns(
+                        sheet, action == bakeSelected ? &selection : nullptr));
                 return;
               }
               if (action == refresh)

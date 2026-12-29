@@ -5,16 +5,22 @@
 #include "toonz/txshsimplelevel.h"
 #include "traster.h"
 #include <QStringList>
+#include <set>
 #include <vector>
 
 class QWidget;
 class TLevelSet;
 class TXsheet;
 
-void bakeModelProxyToLevel(QWidget *parent, int column);
+void bakeModelProxiesToLevels(QWidget *parent, const std::vector<int> &columns);
 
 namespace ModelProxyBake {
 
+TXshLevelColumn *nativeModelTrack(TXshColumn *column);
+// A null selection means all model columns in this sheet. An empty selection
+// never expands to all, and neither the playhead nor visibility filters it.
+std::vector<int> modelColumns(TXsheet *sheet,
+                              const std::set<int> *selection = nullptr);
 std::vector<int> exposedRows(const TXshLevelColumn &source);
 
 // Reserve a fresh level directory. A canceled or failed bake removes only the
@@ -38,6 +44,8 @@ public:
 // An ordinary raster column, with a drawing for each exposed scene row.
 // No model transform, rig or other source binding is copied to the drawing.
 class Column {
+  friend class Batch;
+  TXshSimpleLevelP m_level;
   struct Sample {
     int row;
     double depth, order;
@@ -54,6 +62,21 @@ public:
          const std::vector<int> &rows, const TPointD &dpi, bool show);
   void insert(TXsheet *sheet) const;
   void remove(TXsheet *sheet) const;
+};
+
+// Capture every source in the original sheet before inserting any drawings.
+class Batch {
+  std::vector<Column> m_columns;
+
+public:
+  void add(TXsheet *sheet, int index, TXshSimpleLevel *level,
+           const std::vector<int> &rows, const TPointD &dpi, bool show);
+  void insert(TXsheet *sheet, TLevelSet &cast) const;
+  void remove(TXsheet *sheet, TLevelSet &cast) const;
+  int remap(int index, bool inserting) const;
+  bool contains(TXshLevel *level) const;
+  int size() const { return int(m_columns.size()); }
+  int memorySize() const;
 };
 
 }  // namespace ModelProxyBake

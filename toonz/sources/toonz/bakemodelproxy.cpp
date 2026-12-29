@@ -1,5 +1,6 @@
 #include "modelproxybake.h"
 
+#include "columnselection.h"
 #include "tapp.h"
 #include "texception.h"
 #include "tundo.h"
@@ -7,6 +8,7 @@
 #include "toonz/levelproperties.h"
 #include "toonz/levelset.h"
 #include "toonz/tcamera.h"
+#include "toonz/tcolumnhandle.h"
 #include "toonz/toonzscene.h"
 #include "toonz/tscenehandle.h"
 #include "toonz/tstageobjecttree.h"
@@ -15,6 +17,7 @@
 #include "toonz/txsheethandle.h"
 #include "toonz/txshlevelhandle.h"
 #include "toonz/txshleveltypes.h"
+#include "toonzqt/tselectionhandle.h"
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
@@ -29,21 +32,31 @@
 #include <QThread>
 #include <algorithm>
 #include <exception>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 
 namespace {
 QString tr(const char *message) { return QObject::tr(message); }
 
-bool chooseResolution(QWidget *parent, const TDimension &camera, int count,
-                      TDimension &size, bool &show) {
+QString bakeTitle(int columns) {
+  return columns == 1 ? tr("Bake Model Proxy to Level")
+                      : tr("Bake Model Proxies to Levels");
+}
+
+bool chooseResolution(QWidget *parent, const TDimension &camera, int columns,
+                      int count, TDimension &size, bool &show) {
   QDialog dialog(parent);
-  dialog.setWindowTitle(tr("Bake Model Proxy to Level"));
+  dialog.setWindowTitle(bakeTitle(columns));
   auto *form = new QFormLayout(&dialog);
   form->addRow(
-      new QLabel(tr("Bake the main camera view to transparent PNGs.\n"
-                    "The new raster level excludes downstream effects.")));
-  form->addRow(tr("Exposed frames"), new QLabel(QString::number(count)));
+      new QLabel(tr("Bake the main camera view to transparent PNGs before "
+                    "downstream effects.\n"
+                    "Each model column gets its own raster level at the chosen "
+                    "resolution.")));
+  if (columns > 1)
+    form->addRow(tr("Model columns"), new QLabel(QString::number(columns)));
+  form->addRow(tr("Total drawings"), new QLabel(QString::number(count)));
   auto *presets = new QComboBox;
   presets->addItems({tr("Full camera"), tr("Half camera"), tr("Quarter camera"),
                      tr("Custom")});
@@ -62,11 +75,13 @@ bool chooseResolution(QWidget *parent, const TDimension &camera, int count,
                      .arg(NativeModelProxyMaxPixels));
   form->addRow(warning);
   auto *swap = new QCheckBox(
-      tr("Show baked level and hide model in Camstand and Preview"));
+      columns == 1
+          ? tr("Show baked level and hide model in Camstand and Preview")
+          : tr("Show baked levels and hide models in Camstand and Preview"));
   swap->setChecked(true);
   swap->setToolTip(
-      tr("Uncheck to create a hidden column and keep the "
-         "model visibility unchanged."));
+      tr("Uncheck to hide the new drawings and keep each model's visibility "
+         "unchanged."));
   form->addRow(swap);
   auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel);
   auto *start   = buttons->addButton(tr("Bake"), QDialogButtonBox::AcceptRole);
@@ -111,23 +126,33 @@ bool chooseResolution(QWidget *parent, const TDimension &camera, int count,
 // Keep the scene modal until the in-flight frame has finished, even after
 // Escape or Cancel. Worker jobs own immutable snapshots and never touch Qt UI.
 class Progress final : public QDialog {
+  QLabel *m_status;
   QProgressBar *m_bar;
   QPushButton *m_cancel;
   bool m_canceled = false;
 
 public:
   Progress(QWidget *parent, int count) : QDialog(parent) {
-    setWindowTitle(tr("Baking Model Proxy"));
+    setWindowTitle(tr("Baking Model Proxies"));
     setWindowModality(Qt::ApplicationModal);
     auto *form = new QFormLayout(this);
+    m_status   = new QLabel;
+    form->addRow(m_status);
     m_bar      = new QProgressBar;
     m_bar->setRange(0, count);
     m_bar->setValue(0);
-    m_bar->setFormat(tr("%v of %m frames"));
+    m_bar->setFormat(tr("%v of %m drawings"));
     form->addRow(m_bar);
     m_cancel = new QPushButton(tr("Cancel"));
     form->addRow(m_cancel);
     connect(m_cancel, &QPushButton::clicked, this, &Progress::reject);
+  }
+
+  void setSource(int number, int total, int column) {
+    m_status->setText(tr("Model %1 of %2 (column %3)")
+                          .arg(number)
+                          .arg(total)
+                          .arg(column + 1));
   }
 
   void reject() override {
@@ -159,133 +184,161 @@ public:
 };
 
 class BakeUndo final : public TUndo {
-  TXshSimpleLevelP m_level;
-  ModelProxyBake::Column m_column;
+  ModelProxyBake::Batch m_batch;
 
-  static void notify(TApp *app) {
+  void notify(TApp *app, bool inserting) const {
+    auto *current = app->getCurrentColumn();
+    current->setColumnIndex(
+        m_batch.remap(current->getColumnIndex(), inserting));
+    auto *handle = app->getCurrentSelection();
+    if (auto *selected =
+            dynamic_cast<TColumnSelection *>(handle->getSelection())) {
+      const auto indices = selected->getIndices();
+      selected->selectNone();
+      for (int index : indices)
+        selected->selectColumn(m_batch.remap(index, inserting));
+      handle->notifySelectionChanged();
+    }
     app->getCurrentXsheet()->notifyXsheetChanged();
     app->getCurrentScene()->notifyCastChange();
     app->getCurrentScene()->notifySceneChanged();
   }
 
 public:
-  BakeUndo(TXsheet *sheet, int index, TXshSimpleLevel *level,
-           const std::vector<int> &rows, const TPointD &dpi, bool show)
-      : m_level(level), m_column(sheet, index, level, rows, dpi, show) {}
+  explicit BakeUndo(ModelProxyBake::Batch &&batch)
+      : m_batch(std::move(batch)) {}
 
   int getSize() const override {
-    return int(sizeof(*this) +
-               m_level->getFrameCount() *
-                   (sizeof(TXshCell) + sizeof(int) + 2 * sizeof(double)));
+    return int(sizeof(*this)) + m_batch.memorySize();
   }
-  QString getHistoryString() override {
-    return tr("Bake Model Proxy to Level");
-  }
+  QString getHistoryString() override { return bakeTitle(m_batch.size()); }
 
   void undo() const override {
     auto *app = TApp::instance();
-    m_column.remove(app->getCurrentXsheet()->getXsheet());
-    if (app->getCurrentLevel()->getLevel() == m_level.getPointer())
+    if (m_batch.contains(app->getCurrentLevel()->getLevel()))
       app->getCurrentLevel()->setLevel(nullptr);
-    app->getCurrentScene()->getScene()->getLevelSet()->removeLevel(
-        m_level.getPointer());
-    notify(app);
+    m_batch.remove(app->getCurrentXsheet()->getXsheet(),
+                   *app->getCurrentScene()->getScene()->getLevelSet());
+    notify(app, false);
   }
 
   void redo() const override {
     auto *app = TApp::instance();
-    app->getCurrentScene()->getScene()->getLevelSet()->insertLevel(
-        m_level.getPointer());
-    m_column.insert(app->getCurrentXsheet()->getXsheet());
-    notify(app);
+    m_batch.insert(app->getCurrentXsheet()->getXsheet(),
+                   *app->getCurrentScene()->getScene()->getLevelSet());
+    notify(app, true);
   }
 };
 
-void bake(QWidget *parent, int index) {
-  auto *app    = TApp::instance();
-  auto *scene  = app->getCurrentScene()->getScene();
-  auto *sheet  = app->getCurrentXsheet()->getXsheet();
-  auto *column = sheet ? sheet->getColumn(index) : nullptr;
-  if (!scene || !column || !column->getLevelColumn()) return;
-  TXshLevelColumnP source(column->getLevelColumn());
-  const auto rows = ModelProxyBake::exposedRows(*source);
-  if (rows.empty()) return;
-  const auto validate = [&] {
-    if (app->getCurrentScene()->getScene() != scene ||
-        app->getCurrentXsheet()->getXsheet() != sheet ||
-        sheet->getColumn(index) != source.getPointer())
-      throw std::runtime_error("The source column changed during baking.");
-  };
+struct Source {
+  int index;
+  TXshLevelColumnP column;
+  std::vector<int> rows;
+  std::unique_ptr<ModelProxyBake::Sequence> files;
+};
+
+void bake(QWidget *parent, const std::vector<int> &indices) {
+  auto *app   = TApp::instance();
+  auto *scene = app->getCurrentScene()->getScene();
+  auto *sheet = app->getCurrentXsheet()->getXsheet();
+  if (!scene || !sheet || indices.empty()) return;
+
+  std::vector<Source> sources;
+  int count = 0;
+  for (int index : indices) {
+    auto *column = ModelProxyBake::nativeModelTrack(sheet->getColumn(index));
+    if (!column) throw std::runtime_error("The model column is unavailable.");
+    auto rows = ModelProxyBake::exposedRows(*column);
+    if (rows.size() > size_t(std::numeric_limits<int>::max() - count))
+      throw std::runtime_error("Too many drawings in one bake.");
+    count += int(rows.size());
+    sources.push_back(
+        {index, TXshLevelColumnP(column), std::move(rows), nullptr});
+  }
   const auto *camera = sheet->getStageObjectTree()->getCurrentCamera();
   if (!camera) throw std::runtime_error("No scene camera is available.");
   const auto inches = camera->getSize();
+  const auto resolution = camera->getRes();
+  const auto validate   = [&](const Source &source) {
+    if (app->getCurrentScene()->getScene() != scene ||
+        app->getCurrentXsheet()->getXsheet() != sheet ||
+        sheet->getColumn(source.index) != source.column.getPointer() ||
+        sheet->getStageObjectTree()->getCurrentCamera() != camera ||
+        camera->getSize() != inches || camera->getRes() != resolution)
+      throw std::runtime_error(
+            "The source column or camera changed during baking.");
+  };
   TDimension size;
   bool show;
-  if (!chooseResolution(parent, camera->getRes(), int(rows.size()), size, show))
+  if (!chooseResolution(parent, resolution, int(sources.size()), count, size,
+                        show))
     return;
-  validate();
+  validate(sources.front());
   const TPointD dpi(size.lx / inches.lx, size.ly / inches.ly);
   const auto folder =
       scene->decodeFilePath(scene->getDefaultLevelPath(OVL_XSHLEVEL, L"Proxy"))
           .getParentDir();
-  ModelProxyBake::Sequence files(
-      folder.getQString(),
-      QString::fromStdWString(source->getCell(rows.front()).m_level->getName()),
-      *scene->getLevelSet());
-  Progress progress(parent, int(rows.size()));
-  progress.show();
-  for (int row : rows) {
-    validate();
-    auto job = prepareNativeModelProxy(sheet, index, row, false, size);
-    if (!progress.writeFrame(files, row, job, dpi)) return;
+  auto &cast = *scene->getLevelSet();
+  Progress progress(parent, count);
+  int number = 0;
+  // Keep every sequence pending until the whole batch succeeds. Rendering
+  // one frame at a time keeps peak working memory independent of model count.
+  for (auto &source : sources) {
+    validate(source);
+    const auto &cell = source.column->getCell(source.rows.front());
+    source.files     = std::make_unique<ModelProxyBake::Sequence>(
+        folder.getQString(), QString::fromStdWString(cell.m_level->getName()),
+        cast);
+    progress.setSource(++number, int(sources.size()), source.index);
+    if (number == 1) progress.show();
+    for (int row : source.rows) {
+      validate(source);
+      auto job = prepareNativeModelProxy(sheet, source.index, row, false, size);
+      if (!progress.writeFrame(*source.files, row, job, dpi)) return;
+    }
   }
-  validate();
-  // PNG physical resolution is rounded. Use the exact horizontal DPI and
-  // compensate non-square pixels via the column's Y scale.
+
+  // PNG physical resolution is rounded. Use exact horizontal DPI and let
+  // each column compensate for non-square pixels via its Y scale.
   LevelOptions options;
-  options.m_dpiPolicy           = LevelOptions::DP_CustomDpi;
-  options.m_dpi                 = dpi.x;
-  const auto path               = files.path();
-  const int previousColumnCount = sheet->getColumnCount();
-  const bool camstand           = source->isCamstandVisible();
-  const bool preview            = source->isPreviewVisible();
-  auto *loaded = scene->loadLevel(path, &options, path.getWideName());
-  try {
+  options.m_dpiPolicy = LevelOptions::DP_CustomDpi;
+  options.m_dpi       = dpi.x;
+  ModelProxyBake::Batch batch;
+  for (const auto &source : sources) {
+    validate(source);
+    const auto path = source.files->path();
+    // loadLevel registers the level immediately. Pin it locally and defer
+    // cast membership until all sequences have passed validation.
+    TXshLevelP loaded(scene->loadLevel(path, &options, path.getWideName()));
+    if (loaded) cast.removeLevel(loaded.getPointer());
     auto *level = loaded ? loaded->getSimpleLevel() : nullptr;
     if (!level || level->getType() != OVL_XSHLEVEL ||
-        level->getFrameCount() != int(rows.size()))
+        level->getFrameCount() != int(source.rows.size()))
       throw std::runtime_error("Could not load the complete PNG sequence.");
-    for (int row : rows)
+    for (int row : source.rows)
       if (!level->isFid(TFrameId(row + 1)))
         throw std::runtime_error("Unexpected drawing numbers in PNG sequence.");
-    auto command =
-        std::make_unique<BakeUndo>(sheet, index, level, rows, dpi, show);
-    command->redo();
-    TUndoManager::manager()->add(command.release());
-    files.keep();
-  } catch (...) {
-    if (sheet->getColumnCount() > previousColumnCount) {
-      sheet->removeColumn(index + 1);
-      source->setCamstandVisible(camstand);
-      source->setPreviewVisible(preview);
-    }
-    if (loaded) scene->getLevelSet()->removeLevel(loaded);
-    throw;
+    batch.add(sheet, source.index, level, source.rows, dpi, show);
   }
+  auto command = std::make_unique<BakeUndo>(std::move(batch));
+  command->redo();
+  TUndoManager::manager()->add(command.release());
+  for (auto &source : sources) source.files->keep();
 }
 }  // namespace
 
-void bakeModelProxyToLevel(QWidget *parent, int column) {
+void bakeModelProxiesToLevels(QWidget *parent,
+                              const std::vector<int> &columns) {
   try {
-    bake(parent, column);
+    bake(parent, columns);
   } catch (const TException &e) {
-    QMessageBox::warning(parent, QObject::tr("Bake Model Proxy to Level"),
+    QMessageBox::warning(parent, bakeTitle(int(columns.size())),
                          QString::fromStdWString(e.getMessage()));
   } catch (const std::exception &e) {
-    QMessageBox::warning(parent, QObject::tr("Bake Model Proxy to Level"),
+    QMessageBox::warning(parent, bakeTitle(int(columns.size())),
                          QString::fromUtf8(e.what()));
   } catch (...) {
-    QMessageBox::warning(parent, QObject::tr("Bake Model Proxy to Level"),
-                         QObject::tr("Could not bake the model column."));
+    QMessageBox::warning(parent, bakeTitle(int(columns.size())),
+                         QObject::tr("Could not bake the model columns."));
   }
 }

@@ -52,6 +52,7 @@
 #include <cmath>
 #include <iostream>
 #include <memory>
+#include <set>
 #include <stdexcept>
 namespace {
 void check(bool result, const char *message) {
@@ -75,7 +76,7 @@ void checkBakeModelProxy(const QTemporaryDir &temp) {
   pixels->clear();
   pixels->pixels(0)[1] = TPixel32(128, 0, 0, 128);
   const TPointD dpi(72., 36.);
-  QString saved, canceled;
+  QString saved, canceled, sibling;
   {
     ModelProxyBake::Sequence files(temp.path(), "Tank", *scene.getLevelSet());
     check(files.path().getWideName() == L"TankProxy2",
@@ -89,6 +90,13 @@ void checkBakeModelProxy(const QTemporaryDir &temp) {
     canceled = files.path().withFrame(3).getQString();
     check(canceled != saved, "bake reused an existing folder");
     files.write(2, pixels, dpi);
+    // A second column exposing the same model is staged before either
+    // sequence enters the cast. Cancel must discard both pending sequences.
+    ModelProxyBake::Sequence other(temp.path(), "Tank", *scene.getLevelSet());
+    sibling = other.path().withFrame(3).getQString();
+    check(sibling != canceled && sibling != saved,
+          "batch reused a pending level");
+    other.write(2, pixels, dpi);
     bool rejected = false;
     try {
       files.write(2, pixels, dpi);
@@ -98,7 +106,8 @@ void checkBakeModelProxy(const QTemporaryDir &temp) {
     check(rejected, "bake overwrote an existing file");
   }
   QImage png(saved);
-  check(!QFile::exists(canceled) && png.size() == QSize(3, 2) &&
+  check(!QFile::exists(canceled) && !QFile::exists(sibling) &&
+            png.size() == QSize(3, 2) &&
             png.pixel(1, 1) == qRgba(255, 0, 0, 128) &&
             qAlpha(png.pixel(1, 0)) == 0 &&
             png.dotsPerMeterX() == qRound(dpi.x / 0.0254) &&
@@ -173,6 +182,124 @@ void checkBakeModelProxy(const QTemporaryDir &temp) {
             !sheet->getColumn(1)->isCamstandVisible(),
         "hidden bake changed model visibility or exposed both versions");
   hidden.remove(sheet);
+}
+
+void checkBatchModelProxies() {
+  ToonzScene scene;
+  auto *sheet       = scene.getXsheet();
+  auto &cast        = *scene.getLevelSet();
+  const auto raster = [](const std::wstring &name) {
+    TXshSimpleLevelP level = new TXshSimpleLevel(name);
+    level->setType(OVL_XSHLEVEL);
+    return level;
+  };
+  // Three instances of one hangar asset and a separate ship.
+  const TXshCell hangar(new TXshAMLevel(L"Hangar"), TFrameId(1));
+  const TXshCell ship(new TXshGlbLevel(L"Ship"), TFrameId(1));
+  const TXshCell drawing(raster(L"Ink").getPointer(), TFrameId(1));
+  for (const auto &cell : {hangar, ship, drawing})
+    cast.insertLevel(cell.m_level.getPointer());
+  const int originalCount = cast.getLevelCount();
+  check(sheet->setCell(0, 0, hangar) && sheet->setCell(2, 0, hangar) &&
+            sheet->setCell(1, 1, ship) && sheet->setCell(0, 2, drawing) &&
+            sheet->setCell(5, 4, hangar) && sheet->setCell(3, 5, hangar),
+        "expose batch model fixtures");
+  auto *first  = sheet->getColumn(0);
+  auto *middle = sheet->getColumn(1);
+  auto *last   = sheet->getColumn(4);
+  first->setCamstandVisible(false);
+  first->setPreviewVisible(false);
+  middle->setCamstandVisible(true);
+  middle->setPreviewVisible(false);
+  last->setCamstandVisible(false);
+  last->setPreviewVisible(true);
+
+  const std::set<int> mixed{-1, 0, 2, 3, 4, 5, 99}, empty;
+  const auto selected = ModelProxyBake::modelColumns(sheet, &mixed);
+  const auto all      = ModelProxyBake::modelColumns(sheet);
+  check(selected == std::vector<int>({0, 4, 5}) &&
+            all == std::vector<int>({0, 1, 4, 5}) &&
+            ModelProxyBake::modelColumns(sheet, &empty).empty(),
+        "batch scope lost hidden or repeated models, or included non-model "
+        "columns");
+
+  const auto a = raster(L"HangarProxy"), b = raster(L"ShipProxy"),
+             c = raster(L"HangarProxy2"), d = raster(L"HangarProxy3");
+  for (bool bakeAll : {false, true}) {
+    ModelProxyBake::Batch batch;
+    for (int index : (bakeAll ? all : selected)) {
+      const auto rows = ModelProxyBake::exposedRows(
+          *sheet->getColumn(index)->getLevelColumn());
+      auto *level = (index == 0   ? a
+                     : index == 1 ? b
+                     : index == 4 ? c
+                                  : d)
+                        .getPointer();
+      batch.add(sheet, index, level, rows, TPointD(72, 72), true);
+    }
+    const int ink = bakeAll ? 4 : 3;
+    const int end = bakeAll ? 6 : 5;
+    if (bakeAll) {
+      // Insertion starts at the right. A collision on the first model must
+      // roll back all columns that were already inserted.
+      const auto conflict = raster(a->getName());
+      cast.insertLevel(conflict.getPointer());
+      bool rejected = false;
+      try {
+        batch.insert(sheet, cast);
+      } catch (const std::runtime_error &) {
+        rejected = true;
+      }
+      check(rejected && cast.getLevelCount() == originalCount + 1 &&
+                cast.getLevel(a->getName()) == conflict.getPointer() &&
+                sheet->getColumn(1) == middle && sheet->getColumn(4) == last &&
+                middle->isCamstandVisible() && last->isPreviewVisible(),
+            "failed batch left earlier bakes in the scene");
+      cast.removeLevel(conflict.getPointer());
+    }
+    for (int pass = 0; pass < 2; ++pass) {
+      batch.insert(sheet, cast);
+      check(sheet->getColumn(0) == first && sheet->getColumn(2) == middle &&
+                sheet->getCell(0, ink) == drawing &&
+                sheet->isColumnEmpty(ink + 1) &&
+                sheet->getColumn(end) == last &&
+                sheet->getCell(0, 1) == TXshCell(a.getPointer(), TFrameId(1)) &&
+                sheet->getCell(1, 1).isEmpty() &&
+                sheet->getCell(2, 1) == TXshCell(a.getPointer(), TFrameId(3)) &&
+                sheet->getCell(5, end + 1) ==
+                    TXshCell(c.getPointer(), TFrameId(6)) &&
+                sheet->getCell(3, end + 2) == hangar &&
+                sheet->getCell(3, end + 3) ==
+                    TXshCell(d.getPointer(), TFrameId(4)),
+            "batch misplaced or combined repeated model exposures");
+      check(cast.getLevelCount() == originalCount + (bakeAll ? 4 : 3) &&
+                cast.getLevel(a->getName()) == a.getPointer() &&
+                cast.getLevel(c->getName()) == c.getPointer() &&
+                cast.getLevel(d->getName()) == d.getPointer() &&
+                (!bakeAll || sheet->getCell(1, 3) ==
+                                 TXshCell(b.getPointer(), TFrameId(2))) &&
+                middle->isCamstandVisible() == !bakeAll &&
+                !last->isPreviewVisible(),
+            "batch cast or visibility changed outside the requested scope");
+      check(batch.remap(-1, true) == -1 && batch.remap(2, true) == ink &&
+                batch.remap(4, true) == end && batch.remap(ink, false) == 2 &&
+                batch.remap(end, false) == 4 &&
+                batch.remap(end + 1, false) == 4 &&
+                batch.remap(end + 3, false) == 5,
+            "batch shifted the selected model or neighboring drawing");
+      batch.remove(sheet, cast);
+      check(cast.getLevelCount() == originalCount &&
+                cast.getLevel(L"Hangar") == hangar.m_level.getPointer() &&
+                cast.getLevel(L"Ship") == ship.m_level.getPointer() &&
+                cast.getLevel(L"Ink") == drawing.m_level.getPointer() &&
+                sheet->getCell(0, 2) == drawing &&
+                sheet->getColumn(4) == last && !first->isCamstandVisible() &&
+                !first->isPreviewVisible() && middle->isCamstandVisible() &&
+                !middle->isPreviewVisible() && !last->isCamstandVisible() &&
+                last->isPreviewVisible(),
+            "batch undo lost original cast, visibility or column order");
+    }
+  }
 }
 
 void checkModelProxyVisit() {
@@ -773,6 +900,7 @@ int main(int argc, char **argv) {
     checkBrushPresets();
     checkModelProxyVisit();
     checkBakeModelProxy(temp);
+    checkBatchModelProxies();
     checkPaletteOpacity(temp);
     checkNativeBones(temp);
     const QString source =

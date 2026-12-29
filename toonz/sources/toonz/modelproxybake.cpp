@@ -17,6 +17,26 @@
 
 namespace ModelProxyBake {
 
+TXshLevelColumn *nativeModelTrack(TXshColumn *column) {
+  auto *track = column ? column->getLevelColumn() : nullptr;
+  // The playhead can be in a gap. All exposures share a column kind.
+  int first, last;
+  if (!track || !track->getRange(first, last)) return nullptr;
+  const auto &level = track->getCell(first).m_level;
+  return level && isNativeModelLevel(level->getType()) ? track : nullptr;
+}
+
+std::vector<int> modelColumns(TXsheet *sheet, const std::set<int> *selection) {
+  std::vector<int> indices;
+  if (!sheet) return indices;
+  const int count = sheet->getColumnCount();
+  for (int i = 0; i < count; ++i) {
+    if (selection && !selection->count(i)) continue;
+    if (nativeModelTrack(sheet->getColumn(i))) indices.push_back(i);
+  }
+  return indices;
+}
+
 std::vector<int> exposedRows(const TXshLevelColumn &source) {
   std::vector<int> rows;
   int first, last;
@@ -85,7 +105,8 @@ void Sequence::write(int row, const TRaster32P &raster, const TPointD &dpi) {
 
 Column::Column(TXsheet *sheet, int index, TXshSimpleLevel *level,
                const std::vector<int> &rows, const TPointD &dpi, bool show)
-    : m_baked(new TXshLevelColumn)
+    : m_level(level)
+    , m_baked(new TXshLevelColumn)
     , m_index(index)
     , m_cameraId(sheet->getStageObjectTree()->getCurrentCameraId())
     , m_pixelAspect(dpi.x / dpi.y)
@@ -150,6 +171,76 @@ void Column::remove(TXsheet *sheet) const {
     sheet->getColumn(m_index)->setCamstandVisible(m_camstand);
     sheet->getColumn(m_index)->setPreviewVisible(m_preview);
   }
+}
+
+void Batch::add(TXsheet *sheet, int index, TXshSimpleLevel *level,
+                const std::vector<int> &rows, const TPointD &dpi, bool show) {
+  if (!m_columns.empty() && index <= m_columns.back().m_index)
+    throw std::invalid_argument("Expected ascending model column indices.");
+  m_columns.emplace_back(sheet, index, level, rows, dpi, show);
+}
+
+void Batch::insert(TXsheet *sheet, TLevelSet &cast) const {
+  // Insert from right to left so earlier source indices remain valid.
+  // Restore the successful suffix in reverse order if an insertion fails.
+  auto first = m_columns.end();
+  try {
+    while (first != m_columns.begin()) {
+      const auto &column = *(first - 1);
+      auto *level        = column.m_level.getPointer();
+      if (cast.hasLevel(level->getName()))
+        throw std::runtime_error("A baked level name is already in use.");
+      const int before = sheet->getColumnCount();
+      cast.insertLevel(level);
+      try {
+        column.insert(sheet);
+      } catch (...) {
+        if (sheet->getColumnCount() > before) column.remove(sheet);
+        cast.removeLevel(level);
+        throw;
+      }
+      --first;
+    }
+  } catch (...) {
+    for (; first != m_columns.end(); ++first) {
+      first->remove(sheet);
+      cast.removeLevel(first->m_level.getPointer());
+    }
+    throw;
+  }
+}
+
+void Batch::remove(TXsheet *sheet, TLevelSet &cast) const {
+  for (const auto &column : m_columns) {
+    column.remove(sheet);
+    cast.removeLevel(column.m_level.getPointer());
+  }
+}
+
+int Batch::remap(int index, bool inserting) const {
+  // Selections and the current column use indices. When undo removes a
+  // selected raster, move its selection back to the corresponding model.
+  if (inserting) {
+    for (auto it = m_columns.rbegin(); it != m_columns.rend(); ++it)
+      if (index > it->m_index) ++index;
+  } else {
+    for (const auto &column : m_columns)
+      if (index > column.m_index) --index;
+  }
+  return index;
+}
+
+bool Batch::contains(TXshLevel *level) const {
+  return std::any_of(
+      m_columns.begin(), m_columns.end(),
+      [&](const Column &col) { return col.m_level.getPointer() == level; });
+}
+
+int Batch::memorySize() const {
+  size_t bytes = m_columns.size() * sizeof(Column);
+  for (const auto &col : m_columns)
+    bytes += col.m_samples.size() * (sizeof(TXshCell) + sizeof(Column::Sample));
+  return int(bytes);
 }
 
 }  // namespace ModelProxyBake

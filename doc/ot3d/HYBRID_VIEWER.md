@@ -33,30 +33,40 @@ and respect the render visibility switch.
 
 ## Bake Model Proxy to Level
 
-Right-click the name of an A:M or GLB model column in the Xsheet or Timeline
-and choose **Bake Model Proxy to Level...**. You can bake even when both
-visibility switches are off or the playhead is over a gap.
+In the Xsheet or Timeline, right-click the name of an A:M or GLB model
+column and choose how many columns to bake.
 
-1. Choose full, half or quarter camera dimensions, or enter a custom width
-   and height in pixels. The maximum is 8192 pixels per side and 33,554,432
+- **Bake Model Proxy to Level...** bakes the column you clicked.
+- **Bake Selected Model Proxies to Levels...** bakes the model columns in
+  the selection. Select column headers first, then right-click one of the
+  selected models. Drawing columns in the selection are skipped.
+- **Bake All Model Proxies to Levels...** bakes every model column in the
+  current sheet, including hidden ones. It leaves child sheets alone.
+
+The Viewer proxy toggle can be off and the playhead can be over a gap.
+Each model column gets its own raster level, even if several columns use
+the same model file.
+
+1. Check the drawing count and choose one resolution for the whole batch.
+   Choose full, half or quarter camera dimensions, or enter a custom width
+   and height in pixels. The limit is 8192 pixels per side and 33,554,432
    pixels total. Preview Shrink and the Viewer cache do not affect this size.
-2. Leave **Show baked level and hide model in Camstand and Preview** checked
-   to work with the new drawings immediately. Uncheck it to create a hidden
-   level and leave both model visibility switches unchanged.
-3. Click **Bake**. The new raster column sits beside the model. Each exposed
-   row receives its own transparent PNG, numbered by scene frame. Gaps stay
-   empty. The sequence goes in a new folder in the project's raster level
-   location. Repeating the command creates another level.
+2. Leave the visibility option checked to show the new drawings and hide
+   the source models in Camstand and Preview. Uncheck it to create hidden
+   raster columns and keep each model's original visibility.
+3. Click **Bake**. Each raster column appears beside its model. Exposed rows
+   get transparent PNGs numbered by scene frame. Gaps stay empty. Each
+   sequence goes into a new folder in the project's raster level location.
 
-The drawings cover the main camera frame, including the model's animation
-and paint before downstream effects. The new column follows the camera and
-retains the source opacity and color filter. The images are flat snapshots.
-After changing the model or camera, bake again to update the drawings.
-To switch back, hide the raster column and show the model in each view.
+The drawings follow the main camera and retain the source column's opacity,
+color filter and stacking depth. They include animation and patch paint before
+downstream effects. Each image is flat. For example, a ship can show through
+a transparent opening in a hangar proxy, but the ship and the hangar no longer
+share 3D depth. Bake again after edits to create updated levels.
 
-**Cancel** finishes the current frame and removes the incomplete sequence.
-**Undo** removes the new column and cast entry and restores the original
-visibility. Completed PNGs stay on disk so you can redo or reuse them.
+**Cancel** finishes the current frame and discards every pending sequence in
+the batch. A single **Undo** removes the batch from the scene and restores
+the original visibility. Completed PNGs stay on disk for redo or reuse.
 
 ## Implemented slice
 
