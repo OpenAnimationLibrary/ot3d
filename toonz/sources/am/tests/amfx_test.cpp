@@ -90,7 +90,7 @@ void require(bool condition, const char *message) {
 }
 
 void testModelProxy(TXsheet *sheet, const QString &path) {
-  auto *column      = sheet->getColumn(0)->getLevelColumn();
+  auto *column          = sheet->getColumn(0)->getLevelColumn();
   const auto visibility = [](const TXshColumn *c) {
     return std::make_pair(c->isCamstandVisible(), c->isPreviewVisible());
   };
