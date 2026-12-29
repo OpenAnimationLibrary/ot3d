@@ -150,6 +150,11 @@ struct HybridSceneViewer::RigidDraw {
 
   void compile(const otam::Mesh &mesh) {
     if (parts.empty()) return;
+    // The 2D pass shares this context. Its pending errors must not disable
+    // the cache for the lifetime of the model. Bound the drain in case the
+    // context itself has failed.
+    for (int i = 0; ::glGetError() != GL_NO_ERROR; ++i)
+      if (i >= 7) return;
     first = glGenLists(GLsizei(parts.size()));
     if (!first) return;
     for (std::size_t i = 0; i < parts.size(); ++i) {
