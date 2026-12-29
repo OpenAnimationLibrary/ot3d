@@ -5,6 +5,7 @@
 #include "../../toonz/ampaintview.h"
 #include "../../toonz/ampaintstroke.h"
 #include "../../toonz/ampaintdelta.h"
+#include "../../toonz/modelproxybake.h"
 #include "amaction.h"
 #include "ambones.h"
 #include "amsculpt.h"
@@ -22,6 +23,7 @@
 #include "toonz/txshsimplelevel.h"
 #include "toonz/txshleveltypes.h"
 #include "toonz/tstageobject.h"
+#include "toonz/tstageobjecttree.h"
 #include "toonz/stage.h"
 #include "toonz/stageplayer.h"
 #include "toonz/stagevisitor.h"
@@ -45,6 +47,7 @@
 #include <QUrl>
 #include <QTemporaryDir>
 #include <QFile>
+#include <QImage>
 #include <QDir>
 #include <cmath>
 #include <iostream>
@@ -57,6 +60,119 @@ void check(bool result, const char *message) {
 void nearlyEqual(double a, double b,
                  const char *message = "coordinate/parameter mismatch") {
   check(std::abs(a - b) < 1e-7, message);
+}
+
+void checkBakeModelProxy(const QTemporaryDir &temp) {
+  ToonzScene scene;
+  auto *sheet                  = scene.getXsheet();
+  TXshSimpleLevelP rasterLevel = new TXshSimpleLevel(L"TankProxy");
+  rasterLevel->setType(OVL_XSHLEVEL);
+  scene.getLevelSet()->insertLevel(rasterLevel.getPointer());
+
+  // The test does not start the application-wide file format registry.
+  TFileType::declare("png", TFileType::RASTER_IMAGE);
+  TRaster32P pixels(3, 2);
+  pixels->clear();
+  pixels->pixels(0)[1] = TPixel32(128, 0, 0, 128);
+  const TPointD dpi(72., 36.);
+  QString saved, canceled;
+  {
+    ModelProxyBake::Sequence files(temp.path(), "Tank", *scene.getLevelSet());
+    check(files.path().getWideName() == L"TankProxy2",
+          "bake reused an existing cast name");
+    files.write(2, pixels, dpi);
+    saved = files.path().withFrame(3).getQString();
+    files.keep();
+  }
+  {
+    ModelProxyBake::Sequence files(temp.path(), "Tank", *scene.getLevelSet());
+    canceled = files.path().withFrame(3).getQString();
+    check(canceled != saved, "bake reused an existing folder");
+    files.write(2, pixels, dpi);
+    bool rejected = false;
+    try {
+      files.write(2, pixels, dpi);
+    } catch (const std::runtime_error &) {
+      rejected = true;
+    }
+    check(rejected, "bake overwrote an existing file");
+  }
+  QImage png(saved);
+  check(!QFile::exists(canceled) && png.size() == QSize(3, 2) &&
+            png.pixel(1, 1) == qRgba(255, 0, 0, 128) &&
+            qAlpha(png.pixel(1, 0)) == 0 &&
+            png.dotsPerMeterX() == qRound(dpi.x / 0.0254) &&
+            png.dotsPerMeterY() == qRound(dpi.y / 0.0254),
+        "bake cleanup, PNG orientation, alpha or DPI");
+
+  const TXshCell model(new TXshAMLevel, TFrameId(1));
+  const TXshCell neighbor(new TXshGlbLevel, TFrameId(1));
+  check(sheet->setCell(2, 0, model) && sheet->setCell(4, 0, model) &&
+            sheet->setCell(0, 1, neighbor),
+        "expose bake fixtures");
+  auto *source = sheet->getColumn(0)->getLevelColumn();
+  source->setOpacity(123);
+  source->setPreviewVisible(false);
+  source->setCamstandVisible(true);
+  const auto rows = ModelProxyBake::exposedRows(*source);
+  check(
+      rows == std::vector<int>({2, 4}) &&
+          ModelProxyBake::exposedRows(*sheet->getColumn(1)->getLevelColumn()) ==
+              std::vector<int>({0}),
+      "bake lost model offsets or filled a gap");
+  auto *original    = sheet->getStageObject(TStageObjectId::ColumnId(0));
+  const auto parent = original->getParent();
+  original->getParam(TStageObject::T_Z)->setValue(2, 300);
+  original->getParam(TStageObject::T_Z)->setValue(4, -100);
+  original->getParam(TStageObject::T_SO)->setValue(4, 10);
+  auto *camera =
+      sheet->getStageObject(sheet->getStageObjectTree()->getCurrentCameraId());
+  camera->getParam(TStageObject::T_X)->setValue(4, 5);
+  camera->getParam(TStageObject::T_Z)->setValue(4, 100);
+  ModelProxyBake::Column bake(sheet, 0, rasterLevel.getPointer(), rows, dpi,
+                              true);
+  for (int pass = 0; pass < 2; ++pass) {
+    bake.insert(sheet);
+    auto *target = sheet->getStageObject(TStageObjectId::ColumnId(1));
+    check(!source->isCamstandVisible() && !source->isPreviewVisible() &&
+              sheet->getColumn(1)->isCamstandVisible() &&
+              sheet->getColumn(1)->isPreviewVisible() &&
+              sheet->getColumn(1)->getOpacity() == 123 &&
+              sheet->getCell(3, 1).isEmpty() &&
+              sheet->getCell(0, 2) == neighbor,
+          "bake visibility, opacity, gap or column order");
+    for (int row : rows) {
+      check(sheet->getCell(row, 1) ==
+                TXshCell(rasterLevel.getPointer(), TFrameId(row + 1)),
+            "bake numbering");
+      nearlyEqual(target->getZ(row), original->getZ(row));
+      nearlyEqual(target->getSO(row), original->getSO(row));
+      TAffine placed;
+      check(TStageObject::perspective(
+                placed, camera->getPlacement(row), camera->getZ(row),
+                target->getPlacement(row), target->getZ(row),
+                target->getGlobalNoScaleZ()),
+            "baked level clipped");
+      auto relative = sheet->getCameraAff(row).inv() * placed;
+      nearlyEqual(relative.a11, 1.);
+      nearlyEqual(relative.a22, 2.);
+      nearlyEqual(relative.a13, 0.);
+      nearlyEqual(relative.a23, 0.);
+    }
+    bake.remove(sheet);
+    check(sheet->getCell(4, 0) == model && sheet->getCell(0, 1) == neighbor &&
+              original->getParent() == parent && original->getZ(2) == 300 &&
+              source->isCamstandVisible() && !source->isPreviewVisible(),
+          "undo changed the source, visibility or neighboring column");
+  }
+  ModelProxyBake::Column hidden(sheet, 0, rasterLevel.getPointer(), rows, dpi,
+                                false);
+  hidden.insert(sheet);
+  check(source->isCamstandVisible() && !source->isPreviewVisible() &&
+            !sheet->getColumn(1)->isPreviewVisible() &&
+            !sheet->getColumn(1)->isCamstandVisible(),
+        "hidden bake changed model visibility or exposed both versions");
+  hidden.remove(sheet);
 }
 
 void checkModelProxyVisit() {
@@ -656,6 +772,7 @@ int main(int argc, char **argv) {
     checkViewerPaintStroke();
     checkBrushPresets();
     checkModelProxyVisit();
+    checkBakeModelProxy(temp);
     checkPaletteOpacity(temp);
     checkNativeBones(temp);
     const QString source =
