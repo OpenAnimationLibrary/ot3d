@@ -167,7 +167,7 @@ struct HybridSceneViewer::RigidDraw {
       }
       glEnd();
       glEndList();
-      if (!glIsList(first + GLuint(i)) || glGetError() != GL_NO_ERROR) {
+      if (::glGetError() != GL_NO_ERROR || !glIsList(first + GLuint(i))) {
         glDeleteLists(first, GLsizei(parts.size()));
         first = 0;
         return;
