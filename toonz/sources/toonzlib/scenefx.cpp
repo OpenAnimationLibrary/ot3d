@@ -39,6 +39,7 @@
 #include "toonz/scenefx.h"
 
 #include <QList>
+#include <QMap>
 
 /*
   TODO: Some parts of the following render-tree building procedure should be
@@ -605,6 +606,10 @@ public:
   bool m_expandXSheet;
   TRenderSettings m_renderSettings;
 
+  // A builder owns one Xsheet, frame and camera selection. Different columns
+  // exposing the same model may have different poses or placements.
+  QMap<int, TFxP> m_modelSnapshots;
+
   // in the makePF() methods m_particleDescendentCount>0 iff the TFx* is an
   // ancestor
   // (at least) of a particle Fx
@@ -939,8 +944,14 @@ PlacedFx FxBuilder::makePF(TLevelColumnFx *lcfx) {
     // The shared snapshot already includes the model's full 3D placement and
     // per-vertex camera perspective. Do not apply the old planar column affine
     // a second time. FxBuilder applies the camera's final affine once later.
-    pf.m_fx =
-        makeNativeModelRenderFx(m_xsh, pf.m_columnIndex, m_frame, m_isPreview);
+    // A model may feed several ports, e.g. both Source and Target of a light.
+    // Share its geometry and alias, keeping filters and FX connections local
+    // to each branch.
+    auto &snapshot = m_modelSnapshots[pf.m_columnIndex];
+    if (!snapshot)
+      snapshot = makeNativeModelRenderFx(m_xsh, pf.m_columnIndex, m_frame,
+                                         m_isPreview);
+    pf.m_fx  = snapshot ? snapshot->clone(false) : nullptr;
     pf.m_aff = TAffine();
     columnVisible =
         true;  // Near-plane clipping is per triangle, not per origin.

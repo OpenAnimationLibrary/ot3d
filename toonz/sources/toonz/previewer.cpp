@@ -57,9 +57,11 @@
 #include <QMetaType>
 
 #include "previewer.h"
+#include "modelpreview.h"
 
 // C++ includes
 #include <memory>
+#include <set>
 #include <utility>
 
 //------------------------------------------------
@@ -154,7 +156,8 @@ public:
   std::set<Previewer::Listener *> m_listeners;
   std::map<int, FrameInfo> m_frames;
   std::vector<UCHAR> m_pbStatus;
-  int m_computingFrameCount;
+  // A canceled task can fail before its start notification.
+  std::set<std::pair<unsigned long, unsigned long>> m_runningTasks;
 
   TRenderSettings m_renderSettings;
 
@@ -189,8 +192,8 @@ public:
   // on their own. The refreshFrame() method must be manually invoked if
   // necessary.
   void updateRenderSettings();
-  void updateAliases();
-  void updateAliasKeyword(const std::string &keyword);
+  void updateAliases(modelpreview::Update update = modelpreview::Update::Scene,
+                     const std::string &keyword  = {});
   // There are dependencies among the following updaters. Invoke them in the
   // specified order.
   void updateFrameRange();
@@ -249,7 +252,6 @@ Previewer::Imp::Imp(Previewer *owner)
     : m_owner(owner)
     , m_cameraRes(0, 0)
     , m_renderer(TSystem::getProcessorCount())
-    , m_computingFrameCount(0)
     , m_currentFrameToSave(0)
     , m_subcamera(false)
     , m_lw() {
@@ -469,10 +471,27 @@ void Previewer::Imp::updatePreviewRect() {
 
 //-----------------------------------------------------------------------------
 
-void Previewer::Imp::updateAliases() {
-  for (auto &[frame, info] : m_frames) {
-    TFxPair fxPair = buildSceneFx(frame);
+void Previewer::Imp::updateAliases(modelpreview::Update update,
+                                   const std::string &keyword) {
+  if (m_frames.empty()) return;
+  auto *sheet = TApp::instance()->getCurrentScene()->getScene()->getXsheet();
+  std::set<unsigned long> obsolete;
+  for (auto it = m_frames.begin(); it != m_frames.end();) {
+    auto current        = it++;
+    auto &[frame, info] = *current;
+    const auto action =
+        modelpreview::action(*sheet, frame, info.m_alias, update, keyword);
+    if (action == modelpreview::Action::Keep) continue;
+    if (action == modelpreview::Action::Discard) {
+      if (!info.m_rectUnderRender.isEmpty()) obsolete.insert(info.m_renderId);
+      TImageCache::instance()->remove(m_cachePrefix + std::to_string(frame));
+      if (frame < int(m_pbStatus.size()))
+        m_pbStatus[frame] = FlipSlider::PBFrameNotStarted;
+      m_frames.erase(current);
+      continue;
+    }
 
+    TFxPair fxPair = buildSceneFx(frame);
     std::string newAlias =
         fxPair.m_frameA ? fxPair.m_frameA->getAlias(frame, m_renderSettings)
                         : "";
@@ -480,35 +499,22 @@ void Previewer::Imp::updateAliases() {
         (fxPair.m_frameB ? fxPair.m_frameB->getAlias(frame, m_renderSettings)
                          : "");
 
-    if (newAlias != info.m_alias) {
-      // Clear the remaining frame infos
+    if (update == modelpreview::Update::Level) {
+      info.m_alias          = std::move(newAlias);
       info.m_renderedRegion = QRegion();
-    }
-  }
-}
-
-//-----------------------------------------------------------------------------
-
-void Previewer::Imp::updateAliasKeyword(const std::string &keyword) {
-  for (auto &[frame, info] : m_frames) {
-    if (info.m_alias.find(keyword) != std::string::npos) {
-      TFxPair fxPair = buildSceneFx(frame);
-      info.m_alias   = fxPair.m_frameA
-                           ? fxPair.m_frameA->getAlias(frame, m_renderSettings)
-                           : "";
-      info.m_alias +=
-          (fxPair.m_frameB ? fxPair.m_frameB->getAlias(frame, m_renderSettings)
-                           : "");
-
-      // Clear the remaining frame infos
-      info.m_renderedRegion = QRegion();
-
-      // Release the cached image; eventually clear it
       TRasterImageP ri = TImageCache::instance()->get(
           m_cachePrefix + std::to_string(frame), true);
       if (ri) ri->getRaster()->clear();
+    } else if (newAlias != info.m_alias) {
+      info.m_renderedRegion = QRegion();
     }
   }
+
+  // A range shares one render ID. Never cancel an unaffected frame.
+  if (obsolete.empty()) return;
+  for (const auto &[frame, info] : m_frames)
+    if (!info.m_rectUnderRender.isEmpty()) obsolete.erase(info.m_renderId);
+  for (auto id : obsolete) m_renderer.abortRendering(id);
 }
 
 //-----------------------------------------------------------------------------
@@ -627,7 +633,10 @@ void Previewer::Imp::onRenderRasterStarted(const RenderData &renderData) {
 void Previewer::Imp::doOnRenderRasterStarted(const RenderData &renderData) {
   int frame = renderData.m_frames[0];
 
-  m_computingFrameCount++;
+  auto it = m_frames.find(frame);
+  if (it == m_frames.end() || it->second.m_renderId != renderData.m_renderId)
+    return;
+  m_runningTasks.emplace(renderData.m_renderId, renderData.m_taskId);
 
   // Update the progress bar status
   if (frame < int(m_pbStatus.size()))
@@ -664,8 +673,22 @@ void Previewer::Imp::onRenderRasterCompleted(const RenderData &renderData) {
 //-----------------------------------------------------------------------------
 
 void Previewer::Imp::doOnRenderRasterCompleted(const RenderData &renderData) {
-  int renderId = renderData.m_renderId;
-  int frame    = renderData.m_frames[0];
+  const auto renderId = renderData.m_renderId;
+  m_runningTasks.erase({renderId, renderData.m_taskId});
+
+  // A model can have become visible on just one frame of a shared cluster.
+  // Find a still-current member even if its first frame was invalidated.
+  auto it = m_frames.end();
+  for (int f : renderData.m_frames) {
+    auto candidate = m_frames.find(f);
+    if (candidate != m_frames.end() &&
+        candidate->second.m_renderId == renderId) {
+      it = candidate;
+      break;
+    }
+  }
+  if (it == m_frames.end()) return;
+  const int frame = it->first;
 
   if (renderData.m_rasB) {
     assert(m_renderSettings.m_stereoscopic);
@@ -678,15 +701,6 @@ void Previewer::Imp::doOnRenderRasterCompleted(const RenderData &renderData) {
   if (ras->isLinear()) {
     TRop::tosRGB(ras, m_renderSettings.m_colorSpaceGamma);
   }
-
-  m_computingFrameCount--;
-
-  // Find the render infos in the Previewer
-  auto it = m_frames.find(frame);
-  if (it == m_frames.end()) return;
-
-  // Ensure that the render process id is the same
-  if (renderId != it->second.m_renderId) return;
 
   // Store the rendered image in the cache - this is done in the MAIN thread due
   // to the necessity of accessing it->second.m_rectUnderRender for raster
@@ -718,7 +732,7 @@ void Previewer::Imp::doOnRenderRasterCompleted(const RenderData &renderData) {
   // Submit the image to the cache, for all cluster's frames
   for (int f : renderData.m_frames) {
     auto f_it = m_frames.find(f);
-    if (f_it == m_frames.end()) continue;
+    if (f_it == m_frames.end() || f_it->second.m_renderId != renderId) continue;
 
     if (cachedRas) {
       std::string f_str = m_cachePrefix + std::to_string(f);
@@ -748,25 +762,20 @@ void Previewer::Imp::onRenderFailure(const RenderData &renderData,
 
 //-----------------------------------------------------------------------------
 
-//! Adds the renderized image to TImageCache; listeners are advised too.
+// A canceled task may have been superseded on only part of the cluster.
 void Previewer::Imp::doOnRenderRasterFailed(const RenderData &renderData) {
-  m_computingFrameCount--;
+  m_runningTasks.erase({renderData.m_renderId, renderData.m_taskId});
+  for (int frame : renderData.m_frames) {
+    auto it = m_frames.find(frame);
+    if (it == m_frames.end() || it->second.m_renderId != renderData.m_renderId)
+      continue;
 
-  int frame = renderData.m_frames[0];
-
-  auto it = m_frames.find(frame);
-  if (it == m_frames.end()) return;
-
-  if (renderData.m_renderId != it->second.m_renderId) return;
-
-  it->second.m_renderedRegion  = QRegion();
-  it->second.m_rectUnderRender = TRect();
-
-  // Update the progress bar status
-  if (frame < int(m_pbStatus.size()))
-    m_pbStatus[frame] = FlipSlider::PBFrameNotStarted;
-
-  notifyCompleted(frame);  // Completed!?
+    it->second.m_renderedRegion  = QRegion();
+    it->second.m_rectUnderRender = TRect();
+    if (frame < int(m_pbStatus.size()))
+      m_pbStatus[frame] = FlipSlider::PBFrameNotStarted;
+    notifyCompleted(frame);
+  }
 }
 
 //-----------------------------------------------------------------------------
@@ -1286,7 +1295,7 @@ bool Previewer::isActive() const { return !m_imp->m_listeners.empty(); }
 //-----------------------------------------------------------------------------
 
 bool Previewer::isBusy() const {
-  return !m_imp->m_listeners.empty() && m_imp->m_computingFrameCount > 0;
+  return !m_imp->m_listeners.empty() && !m_imp->m_runningTasks.empty();
 }
 
 //-----------------------------------------------------------------------------
@@ -1300,7 +1309,7 @@ void Previewer::onImageChange(TXshLevel *xl, const TFrameId &fid) {
   if (!m_imp->m_subcamera)
     TPassiveCacheManager::instance()->invalidateLevel(levelKeyword);
 
-  m_imp->updateAliasKeyword(levelKeyword);
+  m_imp->updateAliases(modelpreview::Update::Level, levelKeyword);
 }
 
 //-----------------------------------------------------------------------------
@@ -1335,7 +1344,7 @@ void Previewer::clearAll() {
 void Previewer::update() {
   if (m_imp->m_listeners.empty()) return;
 
-  m_imp->updateAliases();
+  m_imp->updateAliases(modelpreview::Update::Refresh);
   m_imp->updateFrameRange();
   m_imp->updateRenderSettings();
   m_imp->updateCamera();
@@ -1370,7 +1379,7 @@ void Previewer::onLevelChange(TXshLevel *xl) {
   if (!m_imp->m_subcamera)
     TPassiveCacheManager::instance()->invalidateLevel(levelKeyword);
 
-  m_imp->updateAliasKeyword(levelKeyword);
+  m_imp->updateAliases(modelpreview::Update::Level, levelKeyword);
   m_imp->updateProgressBarStatus();
 
   m_imp->notifyUpdate();
@@ -1390,7 +1399,7 @@ void Previewer::onLevelChanged() {
   if (!m_imp->m_subcamera)
     TPassiveCacheManager::instance()->invalidateLevel(levelKeyword);
 
-  m_imp->updateAliasKeyword(levelKeyword);
+  m_imp->updateAliases(modelpreview::Update::Level, levelKeyword);
   m_imp->updateProgressBarStatus();
 
   // Seems that the scene viewer does not update in this case...

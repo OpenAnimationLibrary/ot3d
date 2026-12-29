@@ -1,5 +1,6 @@
 #include "ammodel.h"
 #include "ambones.h"
+#include "amrigidview.h"
 #include "amink.h"
 #include "amfixture.h"
 #include <algorithm>
@@ -199,6 +200,61 @@ void testNativeBones() {
   check(weighted.models.front().bones.empty() &&
             !weighted.models.front().patches.empty(),
         "unsupported weighted rig did not leave drawable geometry");
+}
+
+void testRigidView() {
+  using namespace otam;
+  auto model = parse(amtest::rigidBoneSource()).models.front();
+  auto mesh  = previewMesh(model, {});
+  check(rigidParts(mesh, model).empty(), "a bendable patch was drawn rigidly");
+  std::fill(model.boneByHead.begin(), model.boneByHead.end(), 1);
+  const auto parts = rigidParts(mesh, model);
+  check(parts.size() == 1 && parts[0].bone == 1 && parts[0].begin == 0 &&
+            parts[0].end == mesh.triangles.size(),
+        "a rigid patch lost faces");
+  BoneAnimation animation;
+  auto &keys = animation.tracks[model.bones[1].path];
+  keys[0]    = {};
+  rotateBone(keys[16], 1, .7);
+  rotateBone(keys[41], 1, -.3);
+  const auto camera = translation(0, 0, 1000);
+  const auto stage  = multiply(translation(2, 3, 0), scaling(1.5, 2, 1));
+  for (int frame : {0, 16, 18, 23, 41}) {
+    const auto placement =
+        multiply(translation(frame * 3, -2, (frame - 41) * 200),
+                 rotation(0, frame * 2, 0));
+    const auto view =
+        rigidView(parts, model, &animation, frame, placement, camera, stage);
+    check(view.transforms.size() == 1, "lost the moving model");
+    auto posed = model;
+    applyBoneAnimation(posed, animation, frame);
+    const auto cpu = projected(transformed(previewMesh(posed, {}), placement),
+                               camera, stage);
+    const auto &m  = view.transforms.front();
+    for (std::size_t i = 0; i < mesh.triangles.size(); ++i) {
+      const auto &face = mesh.triangles[i];
+      const auto &ref  = cpu.triangles.at(i);
+      check(face.patchUV == ref.patchUV, "paint moved on a rigid part");
+      for (int k = 0; k < 3; ++k) {
+        const auto &p = face.vertices[k];
+        const auto q  = transform(m, p);
+        const auto w  = m[12] * p[0] + m[13] * p[1] + m[14] * p[2] + m[15];
+        for (int j = 0; j < 3; ++j) near(q[j] / w, ref.vertices[k][j]);
+        check(q[2] / w >= view.farDepth - 1e-9 &&
+                  q[2] / w <= view.nearDepth + 1e-9,
+              "rigid depth escaped its bounds");
+      }
+    }
+  }
+  check(
+      rigidView(parts, model, nullptr, 0, translation(0, 0, 999), camera, stage)
+          .transforms.empty(),
+      "near-plane clipping must use the mesh path");
+  mesh.triangles.back().opacity = .5;
+  check(rigidParts(mesh, model).empty(), "transparent face lost depth sorting");
+  mesh.triangles.back().opacity = 1;
+  model.points.front().bias[0]  = 12;
+  check(rigidParts(mesh, model).empty(), "angled bias needs posed tangents");
 }
 
 void testPlasticBones() {
@@ -527,6 +583,7 @@ int main() {
           "constant A:M group transparency");
     testInk(mesh);
     testNativeBones();
+    testRigidView();
     testFivePointPatch();
     testPlasticBones();
     testSpatialPlasticBones();
@@ -642,7 +699,15 @@ int main() {
     topGroup.name = "Cover";
     topGroup.opacity = .5f;
     overlap.models[0].groups.push_back(topGroup);
+    auto &groups = overlap.models[0].groups;
+    groups.push_back({"Partial", {1, 2, 4}, {0, 1, 0}, true});
+    groups.push_back({"Welded", {8, 3, 5, 7, 1, 8}});
     const auto layered = otam::previewMesh(overlap);
+    check(layered.patchGroups.front() ==
+                  std::vector<std::string>{"Red", "Cover", "Welded"} &&
+              layered.splines.front().curves.front().groups ==
+                  std::vector<std::size_t>{0, 1, 2, 3},
+          "welded groups were duplicated, reordered or only partially matched");
     check(layered.triangles.front().colorGroup == 1 &&
               layered.triangles.front().opacity == .5f &&
               layered.triangles.front().color == mesh.triangles.front().color,
@@ -833,10 +898,18 @@ int main() {
     auto eyeCrossing = cameraMesh;
     eyeCrossing.triangles.resize(1);
     eyeCrossing.triangles[0].vertices[0][2] = 10;
-    check(otam::projected(otam::transformed(eyeCrossing, pose), pose,
-                          otam::identity())
-                  .triangles.size() == 2,
+    const auto eyeClip = otam::projected(otam::transformed(eyeCrossing, pose),
+                                         pose, otam::identity());
+    check(eyeClip.triangles.size() == 2,
           "rotated camera clipped away the visible part of a triangle");
+    const auto reference = otam::projected(
+        otam::transformed(eyeCrossing, otam::translation(0, 0, 1000)), 0, 0, 0);
+    check(reference.triangles.size() == 2, "missing reference clipped faces");
+    for (int t = 0; t < 2; ++t)
+      for (int v = 0; v < 3; ++v)
+        for (int axis = 0; axis < 2; ++axis)
+          near(eyeClip.triangles[t].patchUV[v][axis],
+               reference.triangles[t].patchUV[v][axis]);
     auto pixels = otam::rasterize(
         otam::transformed(mesh, otam::multiply(otam::translation(4, 4, 0),
                                                otam::scaling(3, 3, 1))),

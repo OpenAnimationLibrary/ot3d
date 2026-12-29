@@ -19,6 +19,7 @@ add_library(otam STATIC
     amchoreography.cpp amchoreography.h
     amproject.cpp amproject.h
     ambones.cpp ambones.h
+    amrigidview.cpp amrigidview.h
     flocking.cpp flocking.h
     amcage.cpp amcage.h
     amink.cpp amink.h

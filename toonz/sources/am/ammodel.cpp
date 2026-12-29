@@ -841,32 +841,59 @@ struct CubicTriangle {
   }
 };
 
+constexpr unsigned MaxSubdivisions = 32;
+struct PatchSample {
+  Vec3 position, normal;
+  std::array<double, 2> uv;
+};
+
+// Adjacent cells share samples within a patch. Keep just two rows so the
+// finite-difference normals are evaluated once per grid point, even at seams.
+template <class Evaluate>
+void tessellateGrid(Mesh &mesh, unsigned subdivisions, Color color,
+                    std::size_t patch, int colorGroup, bool triangular,
+                    const Evaluate &evaluate) {
+  const auto emitFace = [&](const PatchSample &a, const PatchSample &b,
+                            const PatchSample &c) {
+    mesh.triangles.push_back({{{a.position, b.position, c.position}},
+                              color,
+                              patch,
+                              colorGroup,
+                              {{a.normal, b.normal, c.normal}},
+                              true});
+    mesh.triangles.back().patchUV = {{a.uv, b.uv, c.uv}};
+  };
+  PatchSample rows[2][MaxSubdivisions + 1];
+  for (unsigned y = 0; y <= subdivisions; ++y) {
+    auto &row           = rows[y % 2];
+    const unsigned last = triangular ? subdivisions - y : subdivisions;
+    for (unsigned x = 0; x <= last; ++x) row[x] = evaluate(x, y);
+    if (y == 0) continue;
+    const auto &prev = rows[(y - 1) % 2];
+    for (unsigned x = 0; x < last; ++x) {
+      if (triangular) {
+        emitFace(prev[x], prev[x + 1], row[x]);
+        emitFace(prev[x + 1], row[x + 1], row[x]);
+      } else {
+        emitFace(prev[x], prev[x + 1], row[x + 1]);
+        emitFace(prev[x], row[x + 1], row[x]);
+      }
+    }
+    if (triangular) emitFace(prev[last], prev[last + 1], row[last]);
+  }
+}
+
 template <class Normal, class UV>
 void tessellateTriangle(Mesh &mesh, const CubicTriangle &surface,
                         unsigned subdivisions, Color color, std::size_t patch,
                         int colorGroup, const Normal &normal, const UV &uv) {
   const double step = 1.0 / subdivisions;
-  for (unsigned y = 0; y < subdivisions; ++y)
-    for (unsigned x = 0; x + y < subdivisions; ++x) {
-      const double u = x * step, v = y * step;
-      const double u1 = (x + 1) * step, v1 = (y + 1) * step;
-      const auto a = surface.sample(u, v), b = surface.sample(u1, v),
-                 c  = surface.sample(u, v1);
-      const auto na = normal(u, v), nb = normal(u1, v), nc = normal(u, v1);
-      const auto ta = uv(u, v), tb = uv(u1, v), tc = uv(u, v1);
-      mesh.triangles.push_back(
-          {{{a, b, c}}, color, patch, colorGroup, {{na, nb, nc}}, true});
-      mesh.triangles.back().patchUV = {{ta, tb, tc}};
-      if (x + y + 1 < subdivisions) {
-        mesh.triangles.push_back({{{b, surface.sample(u1, v1), c}},
-                                  color,
-                                  patch,
-                                  colorGroup,
-                                  {{nb, normal(u1, v1), nc}},
-                                  true});
-        mesh.triangles.back().patchUV = {{tb, uv(u1, v1), tc}};
-      }
-    }
+  tessellateGrid(
+      mesh, subdivisions, color, patch, colorGroup, true,
+      [&](unsigned x, unsigned y) {
+        const double u = x * step, v = y * step;
+        return PatchSample{surface.sample(u, v), normal(u, v), uv(u, v)};
+      });
 }
 
 void tessellatePentagon(Mesh &mesh, const std::array<Curve, 5> &boundary,
@@ -933,7 +960,8 @@ Mesh previewMesh(const Document &d, std::size_t modelIndex,
 
 Mesh previewMesh(const Model &model, const std::vector<std::string> &warnings,
                  unsigned subdivisions, const Limits &limits) {
-  if (subdivisions < 1 || subdivisions > 32) fail("invalid preview request");
+  if (subdivisions < 1 || subdivisions > MaxSubdivisions)
+    fail("invalid preview request");
   Model posed;
   if (!model.splineHooks.empty()) {
     posed = model;
@@ -965,6 +993,7 @@ Mesh previewMesh(const Model &model, const std::vector<std::string> &warnings,
     --subdivisions;
   if (baseTriangles > limits.triangles)
     fail("model has too many patches for the minimum preview triangle budget");
+  out.triangles.reserve(baseTriangles * subdivisions * subdivisions);
   if (subdivisions != requested)
     warn(out.warnings,
          "Dense model: preview subdivisions reduced to " +
@@ -990,19 +1019,17 @@ Mesh previewMesh(const Model &model, const std::vector<std::string> &warnings,
       patchEdges.emplace(std::min(a, b), std::max(a, b));
     }
   }
-  std::vector<std::set<std::size_t>> memberships;
-  for (const auto &g : m.groups) {
-    std::set<std::size_t> heads;
-    for (auto id : g.points) {
-      auto it = ids.find(id);
-      if (it != ids.end()) heads.insert(m.points[it->second].head);
-    }
-    memberships.push_back(std::move(heads));
-  }
+  // Append groups in source order, once per welded head. These sorted lists
+  // also give the patch candidates without scanning every group per patch.
   std::vector<std::vector<std::size_t>> pointGroups(m.points.size());
   for (std::size_t g = 0; g < m.groups.size(); ++g) {
     out.splineGroups.push_back(m.groups[g].name);
-    for (const auto head : memberships[g]) pointGroups[head].push_back(g);
+    for (auto id : m.groups[g].points) {
+      const auto it = ids.find(id);
+      if (it == ids.end()) continue;
+      auto &groups = pointGroups[m.points[it->second].head];
+      if (groups.empty() || groups.back() != g) groups.push_back(g);
+    }
   }
   for (const auto &s : m.splines) {
     if (s.points.size() < 2) continue;
@@ -1093,21 +1120,20 @@ Mesh previewMesh(const Model &model, const std::vector<std::string> &warnings,
       warn(out.warnings,
            "Patch orientation/special flags are retained; preview uses "
            "recorded corner order.");
-    for (std::size_t g = 0; g < m.groups.size(); ++g)
-      if (std::all_of(heads.begin(), heads.end(), [&](std::size_t h) {
-            return memberships[g].count(h) != 0;
-          }))
-        out.patchGroups[p].push_back(m.groups[g].name);
     Color color{{0.65f, 0.65f, 0.65f}};
     int colorGroup = -1;
-    for (std::size_t g = 0; g < m.groups.size(); ++g)
-      if (m.groups[g].hasColor &&
-          std::all_of(heads.begin(), heads.end(), [&](std::size_t h) {
-            return memberships[g].count(h) != 0;
-          })) {
+    for (const auto g : pointGroups[heads.front()]) {
+      if (!std::all_of(heads.begin() + 1, heads.end(), [&](std::size_t h) {
+            const auto &groups = pointGroups[h];
+            return std::binary_search(groups.begin(), groups.end(), g);
+          }))
+        continue;
+      out.patchGroups[p].push_back(m.groups[g].name);
+      if (m.groups[g].hasColor) {
         color      = m.groups[g].color;
         colorGroup = int(g);
       }
+    }
     if (heads.size() == 3) {
       const auto ab       = boundary(heads[0], heads[1]);
       const auto bc       = boundary(heads[1], heads[2]);
@@ -1182,22 +1208,12 @@ Mesh previewMesh(const Model &model, const std::vector<std::string> &warnings,
       const double size = length(n);
       return size > 1e-20 ? scale(n, 1.0 / size) : Vec3{};
     };
-    for (unsigned y = 0; y < subdivisions; ++y)
-      for (unsigned x = 0; x < subdivisions; ++x) {
-        const double u = double(x) / subdivisions, v = double(y) / subdivisions;
-        const double u1 = double(x + 1) / subdivisions,
-                     v1 = double(y + 1) / subdivisions;
-        const Vec3 a = sample(u, v), b = sample(u1, v), c = sample(u1, v1),
-                   e = sample(u, v1);
-        const auto na = normal(u, v), nb = normal(u1, v), nc = normal(u1, v1),
-                   ne = normal(u, v1);
-        out.triangles.push_back(
-            {{{a, b, c}}, color, p, colorGroup, {{na, nb, nc}}, true});
-        out.triangles.back().patchUV = {{{u, v}, {u1, v}, {u1, v1}}};
-        out.triangles.push_back(
-            {{{a, c, e}}, color, p, colorGroup, {{na, nc, ne}}, true});
-        out.triangles.back().patchUV = {{{u, v}, {u1, v1}, {u, v1}}};
-      }
+    tessellateGrid(out, subdivisions, color, p, colorGroup, false,
+                   [&](unsigned x, unsigned y) {
+                     const double u = double(x) / subdivisions,
+                                  v = double(y) / subdivisions;
+                     return PatchSample{sample(u, v), normal(u, v), {u, v}};
+                   });
   }
   // Resolve opacity from the same winning group for every patch type.
   for (auto &t : out.triangles)
@@ -1301,31 +1317,36 @@ static Vec3 transformNormal(const Matrix &inverseMatrix, const Vec3 &normal) {
       result[i] += inverseMatrix[4 * j + i] * normal[j];
   return result;
 }
+static std::optional<Matrix> normalTransform(const Mesh &mesh,
+                                             const Matrix &m) {
+  if (std::none_of(mesh.triangles.begin(), mesh.triangles.end(),
+                   [](const Triangle &t) { return t.hasNormals; }))
+    return {};
+  try {
+    return inverse(m);
+  } catch (const std::runtime_error &) {
+    return {};
+  }
+}
+static void transformTriangle(Triangle &t, const Matrix &m,
+                              const std::optional<Matrix> &normalMatrix) {
+  for (auto &p : t.vertices) p = transform(m, p);
+  t.hasNormals = t.hasNormals && normalMatrix.has_value();
+  if (t.hasNormals)
+    for (auto &n : t.normals) n = transformNormal(*normalMatrix, n);
+}
 Mesh transformed(const Mesh &mesh, const Matrix &m) {
   Mesh out = mesh;
-  bool normals      = std::any_of(mesh.triangles.begin(), mesh.triangles.end(),
-                                  [](const Triangle &t) { return t.hasNormals; });
-  auto normalMatrix = identity();
-  if (normals) {
-    try {
-      normalMatrix = inverse(m);
-    } catch (const std::runtime_error &) {
-      normals = false;
-    }
-  }
-  for (auto &t : out.triangles) {
-    for (auto &p : t.vertices) p = transform(m, p);
-    t.hasNormals = t.hasNormals && normals;
-    if (t.hasNormals)
-      for (auto &n : t.normals) n = transformNormal(normalMatrix, n);
-  }
+  const auto normalMatrix = normalTransform(mesh, m);
+  for (auto &t : out.triangles) transformTriangle(t, m, normalMatrix);
   for (auto &spline : out.splines)
     for (auto &curve : spline.curves)
       for (auto &p : curve.points) p = transform(m, p);
   return out;
 }
-Mesh projected(const Mesh &mesh, double cx, double cy, double cz, double focus,
-               double nearPlane) {
+static Mesh projectTriangles(const Mesh &mesh, double cx, double cy, double cz,
+                             double focus, double nearPlane,
+                             const Matrix *view) {
   if (!std::isfinite(cx) || !std::isfinite(cy) || !std::isfinite(cz) ||
       !std::isfinite(focus) || !std::isfinite(nearPlane) || focus <= 0 ||
       nearPlane <= 0)
@@ -1336,8 +1357,9 @@ Mesh projected(const Mesh &mesh, double cx, double cy, double cz, double focus,
   out.amMaterials     = mesh.amMaterials;
   out.paint            = mesh.paint;
   out.adjoiningPatches = mesh.adjoiningPatches;
+  out.triangles.reserve(mesh.triangles.size());
   const double zLimit = focus + cz - nearPlane;
-  for (const auto &t : mesh.triangles) {
+  const auto project  = [&](const Triangle &t) {
     // Clipping a triangle against a single plane emits at most four vertices.
     // Interpolate attributes before projection, using the same edge weight.
     std::array<Vec3, 4> polygon, normals;
@@ -1380,16 +1402,31 @@ Mesh projected(const Mesh &mesh, double cx, double cy, double cz, double focus,
                                t.illumination,
                                t.opacity,
                                {{uv[0], uv[i], uv[i + 1]}}});
+  };
+  if (view) {
+    // Only the clipped faces survive projection. Transform one at a time
+    // instead of duplicating all the faces and splines in camera space.
+    const auto normalMatrix = normalTransform(mesh, *view);
+    for (auto triangle : mesh.triangles) {
+      transformTriangle(triangle, *view, normalMatrix);
+      project(triangle);
+    }
+  } else {
+    for (const auto &triangle : mesh.triangles) project(triangle);
   }
   return out;
+}
+Mesh projected(const Mesh &mesh, double cx, double cy, double cz, double focus,
+               double nearPlane) {
+  return projectTriangles(mesh, cx, cy, cz, focus, nearPlane, nullptr);
 }
 Mesh projected(const Mesh &mesh, const Matrix &cameraToWorld,
                const Matrix &imageToStage, double focus, double nearPlane) {
   // Reuse the proven near-plane clipper with the optical origin moved to the
   // legacy focus coordinate; projection still happens only after view rotation.
-  const auto view = multiply(translation(0, 0, focus), inverse(cameraToWorld));
-  auto result = projected(transformed(mesh, view), 0, 0, 0, focus, nearPlane);
   const auto worldNormalMatrix = inverse(cameraToWorld);
+  const auto view = multiply(translation(0, 0, focus), worldNormalMatrix);
+  auto result     = projectTriangles(mesh, 0, 0, 0, focus, nearPlane, &view);
   for (auto &t : result.triangles) {
     for (auto &p : t.vertices) p = transform(imageToStage, p);
     // Screen positions belong to the image plane; shading normals remain in
