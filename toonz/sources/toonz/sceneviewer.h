@@ -9,6 +9,7 @@
 
 // TnzLib includes
 #include "toonz/imagepainter.h"
+#include "toonz/stagevisitor.h"
 
 // TnzQt includes
 #include "toonzqt/menubarcommand.h"
@@ -340,6 +341,7 @@ protected:
   void drawViewerIndicators();
 
   virtual void drawScene();
+  void drawSceneWithProxies(const Stage::ModelProxies &proxies);
   bool isScenePicking() const { return m_isPicking; }
   void drawToolGadgets();
 

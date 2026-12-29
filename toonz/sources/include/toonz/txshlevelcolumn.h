@@ -104,6 +104,9 @@ class DVAPI TXshLevelColumn final : public TXshCellColumn {
 
   TLevelColumnFx *m_fx;
   bool m_iconVisible;
+  // Viewer preference for this column instance. Never serialized or cloned.
+  bool m_modelProxyEnabled     = false;
+  std::uint64_t m_modelProxyId = 0;
   std::shared_ptr<const AMActionBinding> m_amAction;
   std::shared_ptr<const AMBoneBinding> m_amBones;
   std::shared_ptr<const AMSculptBinding> m_amSculpt;
@@ -117,6 +120,14 @@ public:
   // Icon visibility management
   bool isIconVisible() const { return m_iconVisible; }
   void setIconVisible(bool visible) { m_iconVisible = visible; }
+
+  // UI thread only. Zero displays the live model. Switching back can reuse
+  // cached frames until explicitly refreshed.
+  std::uint64_t modelProxyId() const {
+    return m_modelProxyEnabled ? m_modelProxyId : 0;
+  }
+  void setModelProxyEnabled(bool enabled);
+  void refreshModelProxy();
 
   // Construction/Destruction
   TXshLevelColumn();

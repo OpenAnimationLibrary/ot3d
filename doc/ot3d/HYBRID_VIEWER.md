@@ -1,5 +1,35 @@
 # Replacement hybrid Viewer — initial draft
 
+## Drawing with a model proxy
+
+1. In the Xsheet or Timeline, right-click the name of an A:M or GLB model
+   column and check **Use Model Proxy**. Leave its Camstand visibility on.
+2. Return to the normal scene camera view with Preview and Live Render off.
+   Select a drawing column. The **[Proxy]** prefix identifies the model
+   column even when the playhead is over a gap.
+3. Draw or scrub. The Viewer captures a transparent, solid-color image of
+   each exposed frame on first use. The image follows the model's stacking
+   order, opacity and color filter. An empty cell stays empty.
+4. Uncheck **Use Model Proxy** to switch back to the live model. Check it
+   again to reuse recent frames. **Refresh Model Proxy** discards the
+   current generation for that column and captures frames again on demand.
+
+Changes to the camera, model, placement, rig, paint or palette update
+the affected image on its next display. Drawing on another column, panning
+and zooming reuse the same image. First visits can take longer than redraws.
+
+The image covers the camera frame at up to 1024 pixels on its long side.
+It uses the model's Viewer colors and patch paint, before downstream FX or
+lighting. Each Viewer keeps up to 128 MiB of recent frames in memory.
+The toggle lasts for the session. It creates no level, project file or
+extra column. Parenting, exposures and visibility switches stay intact.
+
+Use the live model to inspect geometry outside the camera or intersections
+between models. A proxy participates as a flat layer. Orbit, model editing
+tools on the selected model, 3D FX inspection and nested scenes can bypass
+the proxy. Preview, Live Render and final output use their usual rendering
+paths and visibility settings.
+
 ## Implemented slice
 
 `HybridSceneViewer` derives from the existing `SceneViewer` and replaces it

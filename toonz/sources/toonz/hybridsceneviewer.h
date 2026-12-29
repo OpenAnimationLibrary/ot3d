@@ -8,6 +8,7 @@
 #include <memory>
 
 class LiveRenderController;
+class ModelProxyCache;
 class QLabel;
 class QOpenGLTexture;
 namespace otam {
@@ -34,6 +35,12 @@ class HybridSceneViewer final : public SceneViewer {
   using PaintKey = std::weak_ptr<const otam::PaintTexture>;
   std::map<PaintKey, std::unique_ptr<QOpenGLTexture>, std::owner_less<PaintKey>>
       m_paintTextures;
+  struct ModelPass;
+  std::unique_ptr<ModelProxyCache> m_proxyCache;
+  Stage::ModelProxies modelProxies(TXsheet *sheet, int row, int editingColumn);
+  TRasterImageP captureModelProxy(int column, const QSize &size,
+                                  const TAffine &view);
+  bool drawModels(const ModelPass &pass, const Stage::ModelProxies &proxies);
   struct RigidDraw;
   std::map<int, std::unique_ptr<RigidDraw>> m_rigidDraws;
   AMPaintView m_paintView;

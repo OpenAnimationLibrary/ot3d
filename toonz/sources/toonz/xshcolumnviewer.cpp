@@ -72,6 +72,15 @@
 //=============================================================================
 
 namespace {
+TXshLevelColumn *nativeModelTrack(TXshColumn *column) {
+  auto *track = column ? column->getLevelColumn() : nullptr;
+  // The playhead can be in a gap. All exposures share a column kind.
+  int first, last;
+  if (!track || !track->getRange(first, last)) return nullptr;
+  const auto &level = track->getCell(first).m_level;
+  return level && isNativeModelLevel(level->getType()) ? track : nullptr;
+}
+
 const QSet<TXshLevel *> getLevels(TXshColumn *column) {
   QSet<TXshLevel *> levels;
 
@@ -1232,9 +1241,11 @@ void ColumnArea::DrawHeader::drawColumnName() const {
     return;
   }
 
+  QString label = QString::fromStdString(name);
+  if (auto *track = nativeModelTrack(column); track && track->modelProxyId())
+    label = ColumnArea::tr("[Proxy] %1").arg(label);
   p.drawText(columnName.adjusted(leftadj, 0, rightadj, 0),
-             Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine,
-             QString(name.c_str()));
+             Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine, label);
 }
 
 void ColumnArea::DrawHeader::drawThumbnail(QPixmap &iconPixmap) const {
@@ -3010,6 +3021,31 @@ void ColumnArea::contextMenuEvent(QContextMenuEvent *event) {
       menu.addAction(cmdManager->getAction(MI_NewNoteLevel));
       menu.addAction(cmdManager->getAction(MI_RemoveEmptyColumns));
       menu.addSeparator();
+      if (auto *track = nativeModelTrack(xsh->getColumn(col))) {
+        TXshLevelColumnP target(track);
+        auto *toggle = menu.addAction(tr("Use Model Proxy"));
+        toggle->setCheckable(true);
+        toggle->setChecked(track->modelProxyId() != 0);
+        auto *refresh = toggle->isChecked()
+                            ? menu.addAction(tr("Refresh Model Proxy"))
+                            : nullptr;
+        connect(
+            &menu, &QMenu::triggered, this,
+            [this, col, target, toggle, refresh](QAction *action) {
+              if (action != toggle && action != refresh) return;
+              auto *sheet = m_viewer->getXsheet();
+              if (!sheet || nativeModelTrack(sheet->getColumn(col)) !=
+                                target.getPointer())
+                return;
+              if (action == refresh)
+                target->refreshModelProxy();
+              else
+                target->setModelProxyEnabled(toggle->isChecked());
+              TApp::instance()->getCurrentScene()->notifySceneChanged(false);
+              update();
+            });
+        menu.addSeparator();
+      }
       if (m_viewer->getXsheet()->isColumnEmpty(col) ||
           (cell.m_level && cell.m_level->getChildLevel()))
         menu.addAction(cmdManager->getAction(MI_OpenChild));

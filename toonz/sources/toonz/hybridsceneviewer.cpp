@@ -40,6 +40,8 @@
 #include "tundo.h"
 #include "amframing.h"
 #include "amrigidview.h"
+#include "modelproxy.h"
+#include <QOpenGLFramebufferObject>
 
 #include <QDebug>
 #include <QOpenGLContext>
@@ -198,7 +200,7 @@ struct HybridSceneViewer::RigidDraw {
 };
 
 HybridSceneViewer::HybridSceneViewer(ImageUtils::FullScreenWidget *parent)
-    : SceneViewer(parent) {
+    : SceneViewer(parent), m_proxyCache(std::make_unique<ModelProxyCache>()) {
   setProperty("ot3dHybridViewer", true);
   m_liveStatus = new QLabel(this);
   m_liveStatus->setAttribute(Qt::WA_TransparentForMouseEvents);
@@ -230,6 +232,7 @@ HybridSceneViewer::HybridSceneViewer(ImageUtils::FullScreenWidget *parent)
   auto dirty = [this] { invalidateLive(); };
   connect(app->getCurrentScene(), &TSceneHandle::sceneChanged, this, dirty);
   connect(app->getCurrentScene(), &TSceneHandle::sceneSwitched, this, [this] {
+    m_proxyCache->clear();
     m_liveFrame.reset();
     invalidateLive();
   });
@@ -417,8 +420,126 @@ void HybridSceneViewer::reportDiagnostic(const QString &message) {
   setToolTip(message);
 }
 
+// An isolated color + depth target for a single model, without the Viewer
+// background, overlays, 2D drawings, or the column's own opacity/filter.
+// The active framebuffer may belong to color calibration or a Qt widget.
+namespace {
+class ProxyTargetScope {
+  GLint m_framebuffer = 0, m_matrixMode = GL_MODELVIEW;
+
+public:
+  ProxyTargetScope() {
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &m_framebuffer);
+    glGetIntegerv(GL_MATRIX_MODE, &m_matrixMode);
+    glPushAttrib(GL_ALL_ATTRIB_BITS);
+    glPushClientAttrib(GL_CLIENT_PIXEL_STORE_BIT);
+    glMatrixMode(GL_PROJECTION);
+    glPushMatrix();
+    glMatrixMode(GL_MODELVIEW);
+    glPushMatrix();
+  }
+  ~ProxyTargetScope() {
+    auto *gl = QOpenGLContext::currentContext()->functions();
+    gl->glBindFramebuffer(GL_FRAMEBUFFER, GLuint(m_framebuffer));
+    glMatrixMode(GL_PROJECTION);
+    glPopMatrix();
+    glMatrixMode(GL_MODELVIEW);
+    glPopMatrix();
+    glMatrixMode(m_matrixMode);
+    glPopClientAttrib();
+    glPopAttrib();
+  }
+};
+}  // namespace
+
+struct HybridSceneViewer::ModelPass {
+  TAffine view;
+  int proxyColumn   = -1;
+  int editingPoints = -1;
+  bool painting = false, sculpting = false;
+};
+
+TRasterImageP HybridSceneViewer::captureModelProxy(int column,
+                                                   const QSize &size,
+                                                   const TAffine &view) {
+  ProxyTargetScope scope;
+  const int w = size.width(), h = size.height();
+  for (int i = 0; glGetError() != GL_NO_ERROR; ++i)
+    if (i >= 7) return {};
+  QOpenGLFramebufferObject target(
+      size, QOpenGLFramebufferObject::CombinedDepthStencil);
+  if (!target.isValid() || !target.bind() ||
+      target.attachment() == QOpenGLFramebufferObject::NoAttachment)
+    return {};
+  glViewport(0, 0, w, h);
+  glDisable(GL_SCISSOR_TEST);
+  glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+  glClearColor(0, 0, 0, 0);
+  glClear(GL_COLOR_BUFFER_BIT);
+  glMatrixMode(GL_PROJECTION);
+  glLoadIdentity();
+  glOrtho(-w * .5, w * .5, -h * .5, h * .5, -4000, 4000);
+  glMatrixMode(GL_MODELVIEW);
+  glLoadIdentity();
+  if (!drawModels({view, column}, {})) return {};
+
+  // ModelDrawScope blends into transparent black with separate alpha.
+  // OT rasters and GL pixels both start at the bottom left.
+  TRaster32P raster(w, h);
+  glPixelStorei(GL_PACK_ALIGNMENT, 4);
+  glPixelStorei(GL_PACK_ROW_LENGTH, raster->getWrap());
+  glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
+  glPixelStorei(GL_PACK_SKIP_ROWS, 0);
+  raster->lock();
+  glReadPixels(0, 0, w, h, TGL_FMT, TGL_TYPE, raster->getRawData());
+  raster->unlock();
+  if (glGetError() != GL_NO_ERROR) return {};
+  return TRasterImageP(raster);
+}
+
+Stage::ModelProxies HybridSceneViewer::modelProxies(TXsheet *sheet, int row,
+                                                    int editingColumn) {
+  Stage::ModelProxies result;
+  const auto &plastic = visualSettings().m_plasticVisualSettings;
+  for (int i = 0; i < sheet->getColumnCount(); ++i) {
+    auto *column = sheet->getColumn(i);
+    auto *track  = column ? column->getLevelColumn() : nullptr;
+    if (!track || !track->modelProxyId() || i == editingColumn ||
+        !column->isCamstandVisible() || column->getOpacity() == 0 ||
+        plastic.m_showOriginalColumn == column)
+      continue;
+    const auto cell = sheet->getCell(row, i);
+    if (cell.isEmpty() || !isNativeModelLevel(cell.m_level->getType()))
+      continue;
+    try {
+      // Plastic editing and native point tools need the original geometry.
+      if (!plastic.m_applyPlasticDeformation &&
+          sheet->getStageObject(TStageObjectId::ColumnId(i))
+              ->getPlasticSkeletonDeformation())
+        continue;
+      auto *camera = sheet->getStageObjectTree()->getCurrentCamera();
+      if (!camera) continue;
+      auto proxy = m_proxyCache->frame(
+          track->modelProxyId(), row, nativeModelProxyKey(sheet, i, row),
+          *camera, sheet->getCameraAff(row),
+          [this, i](const QSize &size, const TAffine &view) {
+            return captureModelProxy(i, size, view);
+          });
+      if (proxy.image)
+        result.emplace(i, std::move(proxy));
+      else
+        reportDiagnostic(
+            tr("Model proxy unavailable. Showing the live model."));
+    } catch (const TException &e) {
+      reportDiagnostic(QString::fromStdWString(e.getMessage()));
+    } catch (const std::exception &e) {
+      reportDiagnostic(QString::fromUtf8(e.what()));
+    }
+  }
+  return result;
+}
+
 void HybridSceneViewer::drawScene() {
-  SceneViewer::drawScene();
   if (!isScenePicking()) m_paintView.mesh.reset();
   auto *app        = TApp::instance();
   const auto *tool = app->getCurrentTool()->getTool();
@@ -434,6 +555,32 @@ void HybridSceneViewer::drawScene() {
       (tool->getName() == T_Brush || tool->getName() == T_Eraser ||
        tool->getName() == T_Fill);
   const bool editing = sculpting || painting;
+  TXsheet *xsheet    = app->getCurrentXsheet()->getXsheet();
+  const int frame    = app->getCurrentFrame()->getFrame();
+  // Both A:M point tools author model and muscle Action coordinates before
+  // rigging. The Sculpt Tool instead edits the full post-rig pose.
+  const int editingPoints = tool && tool->isEnabled() &&
+                                    !app->getCurrentFrame()->isPlaying() &&
+                                    (tool->getName() == T_ControlPointEditor ||
+                                     (tool->getName() == T_Selection &&
+                                      tool->getTargetType() == TTool::AMModel))
+                                ? app->getCurrentColumn()->getColumnIndex()
+                                : -1;
+
+  Stage::ModelProxies proxies;
+  if (xsheet && !m_liveRender && !isScenePicking() && !m_drawEditingLevel &&
+      !m_drawCameraTest && !isPreviewEnabled() && !is3DView() &&
+      !app->getCurrentFrame()->isEditingLevel() &&
+      !app->getCurrentScene()
+           ->getScene()
+           ->getChildStack()
+           ->getAncestorCount() &&
+      !dynamic_cast<T3DRenderSource *>(app->getCurrentFx()->getFx())) {
+    const int editingColumn =
+        editing ? app->getCurrentColumn()->getColumnIndex() : editingPoints;
+    proxies = modelProxies(xsheet, frame, editingColumn);
+  }
+  drawSceneWithProxies(proxies);
   if (m_liveRender && !editing && !isScenePicking() && drawLive()) return;
   if (editing && m_liveRender) {
     if (!m_livePaused) {
@@ -453,22 +600,23 @@ void HybridSceneViewer::drawScene() {
       isScenePicking())
     return;
 
-  TXsheet *xsheet = app->getCurrentXsheet()->getXsheet();
+  if (xsheet)
+    drawModels({getViewMatrix(), -1, editingPoints, painting, sculpting},
+               proxies);
+}
+
+bool HybridSceneViewer::drawModels(const ModelPass &pass,
+                                   const Stage::ModelProxies &proxies) {
+  auto *app               = TApp::instance();
+  auto *xsheet            = app->getCurrentXsheet()->getXsheet();
   const int frame = app->getCurrentFrame()->getFrame();
-  if (!xsheet) return;
   const bool view3D = is3DView();
-
+  const bool capturing    = pass.proxyColumn >= 0;
+  const bool wireframe    = !capturing && m_modelWireframe;
+  const int editingPoints = pass.editingPoints;
+  const bool painting = pass.painting, sculpting = pass.sculpting;
+  const bool editing  = painting || sculpting;
   const auto &plastic = visualSettings().m_plasticVisualSettings;
-  // Both A:M point tools author model and muscle Action coordinates before
-  // rigging. The Sculpt Tool instead edits the full post-rig pose.
-  const int editingPoints = tool && tool->isEnabled() &&
-                                    !app->getCurrentFrame()->isPlaying() &&
-                                    (tool->getName() == T_ControlPointEditor ||
-                                     (tool->getName() == T_Selection &&
-                                      tool->getTargetType() == TTool::AMModel))
-                                ? app->getCurrentColumn()->getColumnIndex()
-                                : -1;
-
   struct Item {
     std::shared_ptr<const otglb::ViewerGeometry> geometry;
     TAffine placement;
@@ -498,7 +646,7 @@ void HybridSceneViewer::drawScene() {
   // their base poses. Geometry queries never evaluate raster inputs.
   std::set<int> groupedColumns;
   if (editingPoints >= 0 && !m_liveRender) m_liveStatus->hide();
-  if (editingPoints < 0 && !editing) {
+  if (!capturing && editingPoints < 0 && !editing) {
     auto *root = app->getCurrentFx()->getFx();
     std::set<TFx *> visited;
     bool hasGroup                      = false;
@@ -641,10 +789,11 @@ void HybridSceneViewer::drawScene() {
   }
   // Only this draw's visible columns retain display lists. Discard hidden
   // and replaced instances here, while the Viewer's context is current.
-  auto previous = std::move(m_rigidDraws);
-  m_rigidDraws.clear();
+  std::set<int> rigidColumns;
   for (int i = 0; i < xsheet->getColumnCount(); ++i) {
-    if (groupedColumns.count(i)) continue;
+    if ((capturing && i != pass.proxyColumn) || groupedColumns.count(i) ||
+        proxies.count(i))
+      continue;
     auto *column = xsheet->getColumn(i);
     if (!column || !column->isCamstandVisible() ||
         xsheet->getCell(frame, i).isEmpty() || column->getOpacity() == 0)
@@ -667,8 +816,8 @@ void HybridSceneViewer::drawScene() {
         // Orbit, semi-transparent surfaces and near-plane crossings also use
         // the original path, including its sorted second pass.
         if (level && track && !view3D && !editing && editingPoints != i &&
-            column->getOpacity() == 255 && !track->getAMAction().action &&
-            !track->getAMSculpt().action &&
+            (capturing || column->getOpacity() == 255) &&
+            !track->getAMAction().action && !track->getAMSculpt().action &&
             !xsheet->getStageObject(TStageObjectId::ColumnId(i))
                  ->getPlasticSkeletonDeformation()) {
           const auto model = level->editableModel();
@@ -678,7 +827,7 @@ void HybridSceneViewer::drawScene() {
               mesh->triangles.size() <= 1000000 - triangles) {
             const auto paint = level->paintedSurface();
             auto &batch      = m_rigidDraws[i];
-            batch            = std::move(previous[i]);
+            rigidColumns.insert(i);
             if (!batch || batch->source.lock() != mesh ||
                 batch->paint != paint) {
               batch         = std::make_unique<RigidDraw>();
@@ -725,9 +874,10 @@ void HybridSceneViewer::drawScene() {
             nearDepth = std::max(nearDepth, p[2]);
           }
         };
-        const double opacity = column->getOpacity() / 255.0;
+        const double opacity = capturing ? 1.0 : column->getOpacity() / 255.0;
         if (triangles >= 1000000 ||
             snapshot->triangles.size() > 1000000 - triangles) {
+          if (capturing) return false;
           auto box = viewerBounds(*snapshot);
           triangles += box->triangles.size();
           for (const auto &t : box->triangles) includeDepth(t);
@@ -803,13 +953,21 @@ void HybridSceneViewer::drawScene() {
       reportDiagnostic(QString::fromUtf8(error.what()));
     }
   }
+  if (!capturing) {
+    for (auto it = m_rigidDraws.begin(); it != m_rigidDraws.end();) {
+      if (!rigidColumns.count(it->first) && !proxies.count(it->first))
+        it = m_rigidDraws.erase(it);
+      else
+        ++it;
+    }
+  }
   for (auto it = m_paintTextures.begin(); it != m_paintTextures.end();) {
     if (it->first.expired())
       it = m_paintTextures.erase(it);
     else
       ++it;
   }
-  if (items.empty()) return;
+  if (items.empty()) return false;
 
   // Camera-projected native meshes store reciprocal depth, which can span
   // a tiny fraction of the Viewer depth buffer. Spread those values out with
@@ -846,11 +1004,11 @@ void HybridSceneViewer::drawScene() {
   };
   for (const auto &item : items) {
     glPushMatrix();
-    if (!view3D) tglMultMatrix(getViewMatrix());
+    if (!view3D) tglMultMatrix(pass.view);
     if (view3D) glTranslated(0, 0, item.z);
     tglMultMatrix(item.placement);
     if (item.rigid) {
-      glPolygonMode(GL_FRONT_AND_BACK, m_modelWireframe ? GL_LINE : GL_FILL);
+      glPolygonMode(GL_FRONT_AND_BACK, wireframe ? GL_LINE : GL_FILL);
       bindPaint(item.rigid->paint);
       item.rigid->draw(item.view, depthCenter, depthScale);
       glPopMatrix();
@@ -865,7 +1023,7 @@ void HybridSceneViewer::drawScene() {
         tglMultMatrix(item.placement.inv());
       }
       glPolygonMode(GL_FRONT_AND_BACK,
-                    (m_modelWireframe || source.wireframe) ? GL_LINE : GL_FILL);
+                    (wireframe || source.wireframe) ? GL_LINE : GL_FILL);
       bindPaint(source.paint);
       glBegin(GL_TRIANGLES);
       for (std::size_t i = 0; i < source.triangles.size();
@@ -907,8 +1065,8 @@ void HybridSceneViewer::drawScene() {
         for (int c = 0; c < 4; ++c)
           m_paintView.toScreen[4 * r + c] = matrix[4 * c + r];
     }
-    const bool lines = (!target && m_modelWireframe) ||
-                       (item.geometry && item.geometry->wireframe);
+    const bool lines =
+        (!target && wireframe) || (item.geometry && item.geometry->wireframe);
     glPolygonMode(GL_FRONT_AND_BACK, lines ? GL_LINE : GL_FILL);
     if (item.geometry) {
       const double units = item.geometry->stageUnitsPerModelUnit;
@@ -935,11 +1093,11 @@ void HybridSceneViewer::drawScene() {
     glEnd();
     glPopMatrix();
   }
-  if (translucent.empty()) return;
+  if (translucent.empty()) return true;
 
   // Camera meshes already use reciprocal distance. In the orbiting Viewer
   // use eye-space Z instead. Larger values are nearer in either case.
-  if (!view3D) tglMultMatrix(getViewMatrix());
+  if (!view3D) tglMultMatrix(pass.view);
   GLdouble view[16];
   glGetDoublev(GL_MODELVIEW_MATRIX, view);
   for (auto &entry : translucent)
@@ -959,16 +1117,16 @@ void HybridSceneViewer::drawScene() {
             (entry.mesh == m_paintView.mesh.get())) {
       if (bound) glEnd();
       bound = entry.mesh;
-      glPolygonMode(GL_FRONT_AND_BACK,
-                    m_modelWireframe && bound != m_paintView.mesh.get()
-                        ? GL_LINE
-                        : GL_FILL);
+      glPolygonMode(
+          GL_FRONT_AND_BACK,
+          wireframe && bound != m_paintView.mesh.get() ? GL_LINE : GL_FILL);
       bindPaint(paintFor(*bound));
       glBegin(GL_TRIANGLES);
     }
     drawNative(*entry.face, *entry.mesh, entry.alpha);
   }
   glEnd();
+  return true;
 }
 
 namespace {
