@@ -23,6 +23,8 @@
 #include "toonz/fxdag.h"
 #include "toonz/tcolumnhandle.h"
 #include "toonz/tcamera.h"
+#include "toonz/tstageobject.h"
+#include "toonz/tstageobjecttree.h"
 #include "toonz/sceneproperties.h"
 #include "toonz/onionskinmask.h"
 #include "toonz/observer.h"
@@ -48,13 +50,20 @@
 #include "tconvert.h"
 #include "tfiletype.h"
 #include "timagecache.h"
+#include "timage_io.h"
 #include "tthreadmessage.h"
 
 // Qt includes
 #include <QObject>
+#include <QProgressBar>
+#include <QtCore/qscopeguard.h>
 #include <QDesktopServices>
 #include <QUrl>
 #include <QRegularExpression>  // Added to replace QRegExp
+
+#include <exception>
+#include <memory>
+#include <new>
 
 //---------------------------------------------------------
 
@@ -219,7 +228,7 @@ public:
   }
 
   bool init(bool isPreview);  // true if r0<=r1
-  void rasterRender(bool isPreview);
+  void rasterRender(bool isPreview, int &buildingFrame);
   void multimediaRender();
   void onRender();
   void onFastRender();
@@ -448,7 +457,7 @@ public:
 
 //---------------------------------------------------------
 
-void RenderCommand::rasterRender(bool isPreview) {
+void RenderCommand::rasterRender(bool isPreview, int &buildingFrame) {
   ToonzScene *scene = TApp::instance()->getCurrentScene()->getScene();
 
   if (isPreview) {
@@ -479,7 +488,15 @@ void RenderCommand::rasterRender(bool isPreview) {
 #endif
 
   TPixel32 currBgColor = scene->getProperties()->getBgColor();
-  m_priorBgColor       = currBgColor;
+  // Until start succeeds there is no completion callback to undo these
+  // temporary settings. Restore the exact colors from before this attempt.
+  auto restoreBackground =
+      qScopeGuard([scene, original = currBgColor,
+                   writer = TImageWriter::getBackgroundColor()]() noexcept {
+        scene->getProperties()->setBgColor(original);
+        TImageWriter::setBackgroundColor(writer);
+      });
+  m_priorBgColor = currBgColor;
   // fixes background colors for non alpha-enabled movie types (eventually
   // transparent gif would be good)
   currBgColor.m = 255;
@@ -537,57 +554,57 @@ void RenderCommand::rasterRender(bool isPreview) {
   else
     movieRenderer.enablePrecomputing(true);
 
-  /*-- Create progress dialog --*/
-  RenderListener *listener =
-      new RenderListener(movieRenderer.getTRenderer(), m_fp,
-                         ((m_numFrames - 1) / m_step) + 1, isPreview);
-  // Use modern syntax for connection
-  QObject::connect(listener, &RenderListener::canceled, &movieRenderer,
+  // The renderer keeps a non-owning listener pointer. Until the render is
+  // queued, destroy the modal dialog on any setup failure.
+  auto listener = std::make_unique<RenderListener>(
+      movieRenderer.getTRenderer(), m_fp, ((m_numFrames - 1) / m_step) + 1,
+      isPreview);
+  QObject::connect(listener.get(), &RenderListener::canceled, &movieRenderer,
                    &MovieRenderer::onCanceled);
-  movieRenderer.addListener(listener);
+  movieRenderer.addListener(listener.get());
 
-  bool fieldRendering = rs.m_fieldPrevalence != TRenderSettings::NoField;
+  const bool fieldRendering = rs.m_fieldPrevalence != TRenderSettings::NoField;
+  TStageObject *camera      = nullptr;
+  if (rs.m_stereoscopic) {
+    auto *tree = scene->getXsheet()->getStageObjectTree();
+    camera     = tree->getStageObject(tree->getCurrentCameraId());
+  }
 
-  /*-- Progress bar showing buildSceneFx progress --*/
-  QProgressBar *buildSceneProgressBar =
-      new QProgressBar(TApp::instance()->getMainWindow());
-  buildSceneProgressBar->setAttribute(Qt::WA_DeleteOnClose);
-  buildSceneProgressBar->setWindowFlags(Qt::SubWindow | Qt::Dialog);
-  buildSceneProgressBar->setMinimum(0);
-  buildSceneProgressBar->setMaximum(m_numFrames - 1);
-  buildSceneProgressBar->setValue(0);
-  buildSceneProgressBar->move(600, 500);
-  buildSceneProgressBar->setWindowTitle(
+  QProgressBar progress(TApp::instance()->getMainWindow());
+  progress.setWindowFlags(Qt::SubWindow | Qt::Dialog);
+  progress.setRange(0, m_numFrames - 1);
+  progress.setValue(0);
+  progress.move(600, 500);
+  progress.setWindowTitle(
       QObject::tr("Building Schematic...", "RenderCommand"));
-  buildSceneProgressBar->show();
+  progress.show();
 
   for (int i = 0; i < m_numFrames; ++i, m_r += m_stepd) {
-    buildSceneProgressBar->setValue(i);
-
-    if (rs.m_stereoscopic) scene->shiftCameraX(-rs.m_stereoscopicShift / 2);
+    buildingFrame = tfloor(m_r) + 1;
+    progress.setValue(i);
+    const TPointD offset     = camera ? camera->getOffset() : TPointD();
+    const auto restoreCamera = qScopeGuard([camera, offset]() noexcept {
+      if (camera) camera->setOffset(offset);
+    });
+    if (camera) scene->shiftCameraX(-rs.m_stereoscopicShift / 2);
     TFxPair fx;
     fx.m_frameA = buildSceneFx(scene, m_r, rs.m_shrinkX, isPreview);
 
-    if (fieldRendering && !isPreview)
+    if (fieldRendering || camera) {
+      if (camera && !fieldRendering)
+        scene->shiftCameraX(rs.m_stereoscopicShift);
       fx.m_frameB = buildSceneFx(scene, m_r + 0.5 / m_timeStretchFactor,
                                  rs.m_shrinkX, isPreview);
-    else if (rs.m_stereoscopic) {
-      scene->shiftCameraX(rs.m_stereoscopicShift);
-      fx.m_frameB = buildSceneFx(scene, m_r + 0.5 / m_timeStretchFactor,
-                                 rs.m_shrinkX, isPreview);
-      scene->shiftCameraX(-rs.m_stereoscopicShift / 2);
     } else
       fx.m_frameB = TRasterFxP();
-    /*-- Register Fx for each frame to movieRenderer --*/
     movieRenderer.addFrame(m_r, fx);
   }
-  /*-- Close progress bar --*/
-  buildSceneProgressBar->close();
-
-  // resetViewer(); //TODO cancella le immagini dell'eventuale render precedente
-  // FileViewerPopupPool::instance()->getCurrent()->onClose();
+  buildingFrame = 0;
+  progress.hide();
 
   movieRenderer.start();
+  listener.release();  // The main window owns the asynchronous dialog.
+  restoreBackground.dismiss();
 }
 
 TPixel32 RenderCommand::m_priorBgColor;
@@ -876,7 +893,7 @@ void RenderCommand::doRender(bool isPreview) {
   }
 
   ToonzScene *scene = 0;
-  TCamera *camera   = 0;
+  int buildingFrame = 0;
 
   try {
     /*-- Mode that calculates for each line connected to the Xsheet node.
@@ -899,9 +916,27 @@ void RenderCommand::doRender(bool isPreview) {
 
     else
       /*-- Normal rendering --*/
-      rasterRender(isPreview);
+      rasterRender(isPreview, buildingFrame);
   } catch (TException &e) {
     DVGui::warning(QString::fromStdString(::to_string(e.getMessage())));
+  } catch (const std::bad_alloc &) {
+    DVGui::warning(
+        buildingFrame
+            ? QObject::tr(
+                  "Not enough memory to build the schematic for frame %1. "
+                  "Try a shorter frame range or enable Use Model Proxies in "
+                  "Output Settings.")
+                  .arg(buildingFrame)
+            : QObject::tr("Not enough memory to start rendering. Try a shorter "
+                          "frame range."));
+  } catch (const std::exception &e) {
+    const auto reason = QString::fromUtf8(e.what());
+    DVGui::warning(
+        buildingFrame
+            ? QObject::tr("Could not build the schematic for frame %1. %2")
+                  .arg(buildingFrame)
+                  .arg(reason)
+            : reason);
   } catch (...) {
     DVGui::warning(
         QObject::tr("It is not possible to complete the rendering."));
