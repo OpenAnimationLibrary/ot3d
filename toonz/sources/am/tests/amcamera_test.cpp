@@ -40,6 +40,7 @@
 #include <QGuiApplication>
 #include <QTemporaryDir>
 #include <QFile>
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <memory>
@@ -347,6 +348,98 @@ void modelProxyKeys(const QTemporaryDir &temp) {
   set(camera, TStageObject::T_RotationY, 0);
   checkProxyOutput(scene);
 }
+
+void queuedModelSnapshots(const TFilePath &path) {
+  ToonzScene scene;
+  scene.setScenePath(path.withType("tnz"));
+  auto *sheet  = scene.getXsheet();
+  auto *loaded = scene.loadLevel(path);
+  auto *level  = loaded ? loaded->getAMLevel() : nullptr;
+  check(level, "load queued A:M fixture");
+  const auto revision = level->revision();
+  check(level->createPaintSurface(1024, revision), "create queued paint");
+  auto pixels = level->paintSurface()->pixels;
+  pixels.setPixel(5, 6, qRgb(0, 0, 255));
+  check(level->setPaintPixels(pixels, revision), "paint queued model");
+  const auto paint = level->paintedSurface();
+
+  // MovieRenderer queues the whole range before evaluating any frame.
+  // Vary placement on every column so a cache of static poses cannot hide
+  // a full transformed mesh retained per frame.
+  constexpr int columns = 3, last = 200;
+  for (int col = 0; col < columns; ++col) {
+    for (int row = 0; row <= last; ++row)
+      check(sheet->setCell(row, col, TXshCell(level, TFrameId(1))),
+            "expose queued model");
+    auto *object = sheet->getStageObject(TStageObjectId::ColumnId(col));
+    set(object, TStageObject::T_X, col - 1.);
+    set(object, TStageObject::T_X, col - 0.25, last / 2);
+    set(object, TStageObject::T_X, col + 0.5, last);
+    set(object, TStageObject::T_RotationY, 15. * col);
+    set(object, TStageObject::T_Z, -120. * col);
+  }
+  const auto build = [&](int row, int col) {
+    return buildSceneFx(&scene, row, sheet, sheet->getColumn(col)->getFx(),
+                        BSFX_NO_TR);
+  };
+  const auto local = level->renderMesh(0);
+  check(local && !local->triangles.empty() && paint, "queued source mesh");
+  const auto owners = local.use_count();
+  std::vector<TFxP> queue;
+  for (int row = 0; row <= last; ++row)
+    for (int col = 0; col < columns; ++col) queue.push_back(build(row, col));
+  check(local.use_count() >= owners + int(queue.size()) &&
+            level->renderMesh(last) == local,
+        "queued frames did not share the immutable local mesh");
+  const auto render = [](const TFxP &fx, int row) {
+    auto *source = dynamic_cast<T3DRenderSource *>(fx.getPointer());
+    check(source, "queued model lost its 3D source");
+    auto result = source->get3DRenderScene(row, nullptr);
+    check(result && result->worldBounds, "queued model lost world bounds");
+    return result;
+  };
+  for (int row : {last, 0, last / 2})
+    for (int col = 0; col < columns; ++col) {
+      const auto result = render(queue[row * columns + col], row);
+      equal(*prepareAMLevelGeometry(sheet, col, row, true), *result);
+      const auto world = prepareAMLevelGeometry(sheet, col, row, false);
+      for (int axis = 0; axis < 3; ++axis) {
+        double lo = world->triangles.front().vertices[0][axis], hi = lo;
+        for (const auto &face : world->triangles)
+          for (const auto &p : face.vertices) {
+            lo = std::min(lo, p[axis]);
+            hi = std::max(hi, p[axis]);
+          }
+        nearlyEqual((*result->worldBounds)[axis], lo);
+        nearlyEqual((*result->worldBounds)[axis + 3], hi);
+      }
+      check(result->paint == paint, "queued model lost patch paint");
+    }
+
+  const TRenderSettings settings;
+  constexpr int middle = last / 2, index = middle * columns + 1;
+  const auto alias = queue[index]->getAlias(middle, settings);
+  check(alias == build(middle, 1)->getAlias(middle, settings) &&
+            alias != queue[index - 1]->getAlias(middle, settings) &&
+            alias != queue[1]->getAlias(0, settings),
+        "queued model alias ignored placement or changed on rebuild");
+  TFxP clone          = queue[index]->clone(false);
+  const auto expected = prepareAMLevelGeometry(sheet, 1, middle, true);
+  queue.clear();
+  check(level->removePaintSurface(revision) &&
+            build(middle, 1)->getAlias(middle, settings) != alias,
+        "queued model alias ignored paint removal");
+  set(sheet->getStageObject(TStageObjectId::ColumnId(1)), TStageObject::T_X, 6.,
+      middle);
+  set(sheet->getStageObject(sheet->getStageObjectTree()->getCurrentCameraId()),
+      TStageObject::T_RotationY, 3.);
+  const auto saved = render(clone, middle);
+  equal(*expected, *saved);
+  check(saved->paint == paint && clone->getAlias(middle, settings) == alias &&
+            !local->paint,
+        "editing the scene changed a queued clone or the shared local mesh");
+}
+
 void viewerRoll() {
   for (double phi : {-90., -35., 0., 70., 90.})
     for (double theta : {0., 20., 90.}) {
@@ -797,6 +890,7 @@ int main(int argc, char **argv) {
                 qint64(amtest::source.size()),
             "write fixture");
     }
+    queuedModelSnapshots(TFilePath(path));
     ToonzScene scene;
     scene.setScenePath(TFilePath(temp.filePath("scene.tnz")));
     auto *level = scene.loadLevel(TFilePath(path));

@@ -28,10 +28,12 @@
 #include <QCryptographicHash>
 #include <QVector3D>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <stdexcept>
 
@@ -220,10 +222,19 @@ std::shared_ptr<const otam::Model> amSculptModelAt(TXsheet *xsheet, int column,
   return model;
 }
 
+// The render queue owns a tree for every output frame. Keep immutable A:M
+// samples in model space and capture only the per-instance state separately.
+// Editors still request the fully placed mesh, as do GLB render snapshots.
+struct AMRenderSample {
+  std::optional<otam::Matrix> placement;
+  std::shared_ptr<const otam::PaintTexture> paint;
+  AMLevelCagePose cage;
+};
+
 static std::shared_ptr<const otam::Mesh> prepareModelGeometryImpl(
     TXsheet *xsheet, int column, double frame, bool projectToCamera,
     bool previewCamera, bool allowGlb, bool applyPlastic = true,
-    bool applyNativeBones = true, AMLevelCagePose *cagePose = nullptr) {
+    bool applyNativeBones = true, AMRenderSample *sample = nullptr) {
   if (!xsheet || column < 0 || !validModelFrame(frame)) return {};
   const int row   = int(std::floor(frame));
   const auto cell = xsheet->getCell(row, column);
@@ -232,10 +243,15 @@ static std::shared_ptr<const otam::Mesh> prepareModelGeometryImpl(
   double units = amStageUnits;
   if (auto *am = cell.m_level->getAMLevel()) {
     mesh = sampleAMColumn(xsheet, column, frame, cell, applyPlastic,
-                          applyNativeBones, cagePose);
+                          applyNativeBones, sample ? &sample->cage : nullptr);
     if (!mesh)
       throw std::runtime_error(
           am->error().empty() ? "A:M model source is not loaded" : am->error());
+    if (sample) {
+      sample->placement = amModelPlacement(xsheet, column, frame);
+      sample->paint     = am->paintedSurface();
+      return mesh;
+    }
   } else if (auto *glb = allowGlb ? cell.m_level->getGlbLevel() : nullptr) {
     const auto geometry = glb->geometry();
     if (!geometry)
@@ -637,7 +653,7 @@ static otam::Color litPaletteColor(const otam::Color &color,
   return result;
 }
 
-// Render-tree snapshots own world-space preview geometry and the camera state.
+// Render-tree snapshots own immutable geometry and the camera state.
 // Neither downstream FX nor worker threads retain mutable A:M
 // documents, GLB assets or columns.
 TAMCageRenderData::TAMCageRenderData(const std::string &source, double frame,
@@ -665,6 +681,8 @@ bool TAMCageRenderData::apply(const otam::Model &rest,
 class NativeModelRenderFx final : public TRasterFx, public T3DRenderSource {
   FX_DECLARATION(NativeModelRenderFx)
   std::shared_ptr<const otam::Mesh> m_geometry;
+  std::optional<otam::Matrix> m_placement;
+  std::shared_ptr<const otam::PaintTexture> m_paint;
   AMModelCamera m_camera;
   bool m_project         = false;
   TPixel32 m_colorFilter = TPixel32::Black;
@@ -673,6 +691,15 @@ class NativeModelRenderFx final : public TRasterFx, public T3DRenderSource {
   mutable otam::NormalSmoothingStack m_normalSettings;
   mutable std::shared_ptr<const otam::Mesh> m_smoothed, m_smoothedSource;
 
+  // This is the working copy used for lighting, transforms and projection.
+  // Apply placement exactly once, after deformation and before smoothing.
+  otam::Mesh workingMesh(const otam::Mesh &source) const {
+    if (!m_placement) return source;
+    auto result  = otam::transformed(source, *m_placement);
+    result.paint = m_paint;
+    return result;
+  }
+
   std::shared_ptr<const otam::Mesh> smoothedGeometry(
       const std::shared_ptr<const otam::Mesh> &source,
       const otam::NormalSmoothingStack &options, const int *canceled) const {
@@ -680,7 +707,7 @@ class NativeModelRenderFx final : public TRasterFx, public T3DRenderSource {
     if (canceled && *canceled) return {};
     if (m_smoothedSource == source && m_normalSettings == options)
       return m_smoothed;
-    auto result = std::make_shared<otam::Mesh>(*source);
+    auto result = std::make_shared<otam::Mesh>(workingMesh(*source));
     for (const auto &option : options)
       if (!otam::smoothNormals(*result, option, canceled)) return {};
     m_normalSettings = options;
@@ -691,7 +718,6 @@ class NativeModelRenderFx final : public TRasterFx, public T3DRenderSource {
 
   struct CageSource {
     AMLevelCagePose pose;
-    otam::Matrix placement;
     mutable std::mutex mutex;
     mutable std::string lastKey;
     mutable std::shared_ptr<const otam::Mesh> lastMesh;
@@ -732,7 +758,6 @@ class NativeModelRenderFx final : public TRasterFx, public T3DRenderSource {
       if (input.sculpt) otam::applySculpt(posed, *input.sculpt);
       auto mesh     = otam::previewMesh(posed, {});
       mesh.warnings = m_geometry->warnings;
-      mesh.paint    = m_geometry->paint;
       for (auto &triangle : mesh.triangles) {
         const auto color = input.paletteColors.find(triangle.colorGroup);
         if (color != input.paletteColors.end()) {
@@ -741,8 +766,7 @@ class NativeModelRenderFx final : public TRasterFx, public T3DRenderSource {
           triangle.opacity = p.m / 255.f;
         }
       }
-      result = std::make_shared<otam::Mesh>(
-          otam::transformed(mesh, source.placement));
+      result = std::make_shared<otam::Mesh>(std::move(mesh));
     }
     if (canceled && *canceled) return {};
     source.lastMesh = result;
@@ -750,15 +774,7 @@ class NativeModelRenderFx final : public TRasterFx, public T3DRenderSource {
     return result;
   }
 
-public:
-  NativeModelRenderFx() { enableComputeInFloat(true); }
-  void setGeometry(std::shared_ptr<const otam::Mesh> geometry,
-                   bool project         = false,
-                   AMModelCamera camera = AMModelCamera()) {
-    m_geometry = std::move(geometry);
-    m_smoothed.reset();
-    m_project  = project;
-    m_camera   = camera;
+  QByteArray meshDigest() const {
     QCryptographicHash hash(QCryptographicHash::Sha256);
     if (m_geometry)
       for (const auto &triangle : m_geometry->triangles) {
@@ -776,11 +792,11 @@ public:
                          int(3 * sizeof(double)));
       }
     if (m_geometry) {
-      if (m_geometry->paint) {
+      if (m_paint) {
         hash.addData("patchPaint:");
-        hash.addData(m_geometry->paint->digest);
+        hash.addData(m_paint->digest);
         for (const auto &t : m_geometry->triangles) {
-          const auto uv = otam::atlasUV(m_geometry->paint->layout, t);
+          const auto uv = otam::atlasUV(m_paint->layout, t);
           hash.addData(reinterpret_cast<const char *>(uv.data()), sizeof(uv));
         }
       }
@@ -815,18 +831,61 @@ public:
         }
       }
     }
+    return hash.result();
+  }
+
+  QByteArray sourceDigest() const {
+    // Only level-owned A:M samples promise immutable geometry. A caller of
+    // makeAMLevelRenderFx(mesh) may reuse its mesh after a previous call.
+    if (!m_placement) return meshDigest();
+    struct Entry {
+      std::weak_ptr<const otam::Mesh> mesh;
+      std::weak_ptr<const otam::PaintTexture> paint;
+      QByteArray digest;
+    };
+    static thread_local std::array<Entry, 16> recent;
+    static thread_local std::size_t next = 0;
+    for (const auto &entry : recent) {
+      // Compare ownership to distinguish a removed (now expired) paint
+      // texture from a sample which never had paint.
+      if (entry.mesh.lock() == m_geometry &&
+          !entry.paint.owner_before(m_paint) &&
+          !m_paint.owner_before(entry.paint))
+        return entry.digest;
+    }
+    auto &entry = recent[next++ % recent.size()];
+    entry       = {m_geometry, m_paint, meshDigest()};
+    return entry.digest;
+  }
+
+public:
+  NativeModelRenderFx() { enableComputeInFloat(true); }
+  void setGeometry(std::shared_ptr<const otam::Mesh> geometry,
+                   bool project = false, AMModelCamera camera = AMModelCamera(),
+                   AMRenderSample sample = {}) {
+    m_geometry = std::move(geometry);
+    m_smoothed.reset();
+    m_project   = project;
+    m_camera    = camera;
+    m_placement = sample.placement;
+    m_paint     = m_placement ? std::move(sample.paint)
+                              : (m_geometry ? m_geometry->paint : nullptr);
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    hash.addData(sourceDigest());
+    if (m_placement)
+      hash.addData(reinterpret_cast<const char *>(m_placement->data()),
+                   int(16 * sizeof(double)));
     hash.addData(reinterpret_cast<const char *>(m_camera.pose.data()),
                  int(16 * sizeof(double)));
     hash.addData(reinterpret_cast<const char *>(m_camera.imageToStage.data()),
                  int(16 * sizeof(double)));
     hash.addData(m_project ? "world" : "projected");
     m_key = hash.result().toHex().toStdString();
+    if (sample.cage.rest) setCageSource(std::move(sample.cage));
   }
-  void setCageSource(AMLevelCagePose pose, const otam::Matrix &placement) {
-    if (!pose.rest) return;
-    m_cageSource            = std::make_shared<CageSource>();
-    m_cageSource->pose      = std::move(pose);
-    m_cageSource->placement = placement;
+  void setCageSource(AMLevelCagePose pose) {
+    m_cageSource       = std::make_shared<CageSource>();
+    m_cageSource->pose = std::move(pose);
 
     // Two visually identical base poses may have different rest bounds,
     // skinning, or bone assignments. Include these in the render alias.
@@ -835,7 +894,6 @@ public:
     const auto add = [&](const auto &value) {
       hash.addData(reinterpret_cast<const char *>(&value), sizeof(value));
     };
-    add(placement);
     add(input.rest->points.size());
     for (const auto &point : input.rest->points) {
       add(point.head);
@@ -887,6 +945,8 @@ public:
   TFx *clone(bool recursive = true) const override {
     auto *fx       = static_cast<NativeModelRenderFx *>(TFx::clone(recursive));
     fx->m_geometry = m_geometry;
+    fx->m_placement   = m_placement;
+    fx->m_paint       = m_paint;
     fx->m_camera   = m_camera;
     fx->m_cageSource  = m_cageSource;
     fx->m_project  = m_project;
@@ -987,11 +1047,14 @@ public:
     const bool smoothLighting = smoothing && !smoothing->empty() &&
                                 !geometry->triangles.empty() &&
                                 !(settings && settings->m_flatRender);
+    otam::Mesh mesh;
     if (smoothLighting) {
       geometry = smoothedGeometry(geometry, *smoothing, canceled);
       if (!geometry) return {};
+      mesh = *geometry;
+    } else {
+      mesh = workingMesh(*geometry);
     }
-    otam::Mesh mesh = *geometry;
     auto cameraPose = m_camera.pose;
     if (transforms)
       for (const auto &t : *transforms) {
@@ -1529,17 +1592,15 @@ TRasterFx *makeAMLevelRenderFx(std::shared_ptr<const otam::Mesh> geometry) {
 }
 static TRasterFx *makeModelSnapshot(TXsheet *xsheet, int column, double frame,
                                     bool previewCamera, bool allowGlb) {
-  AMLevelCagePose cagePose;
+  AMRenderSample sample;
   auto geometry =
       prepareModelGeometryImpl(xsheet, column, frame, false, previewCamera,
-                               allowGlb, true, true, &cagePose);
+                               allowGlb, true, true, &sample);
   if (!geometry) return nullptr;
   auto fx = std::make_unique<NativeModelRenderFx>();
   fx->setGeometry(std::move(geometry), true,
-                  amModelCamera(xsheet, frame, previewCamera));
-  if (cagePose.rest)
-    fx->setCageSource(std::move(cagePose),
-                      amModelPlacement(xsheet, column, frame));
+                  amModelCamera(xsheet, frame, previewCamera),
+                  std::move(sample));
   return fx.release();
 }
 TRasterFx *makeAMLevelRenderFx(TXsheet *xsheet, int column, double frame,
