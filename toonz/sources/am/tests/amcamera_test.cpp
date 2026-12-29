@@ -1,6 +1,8 @@
 // Spatial camera acceptance through native levels, FX, keys and persistence.
 #include "../../stdfx/transform3dfx.cpp"
 #include "../../stdfx/threepointlightfx.cpp"
+#include "../../stdfx/pointlightfx.cpp"
+#include "../../stdfx/merge3dfx.cpp"
 #include "../../glb/tests/glbfixture.h"
 #include "../../toonz/modelproxy.h"
 #include "amaction.h"
@@ -27,6 +29,8 @@
 #include "tstroke.h"
 #include "toonz/stage.h"
 #include "toonz/scenefx.h"
+#include "toonz/sceneproperties.h"
+#include "toutputproperties.h"
 #include "toonz/fxdag.h"
 #include "toonz/tcolumnfxset.h"
 #include "tparamcontainer.h"
@@ -83,16 +87,18 @@ void equal(const otam::Mesh &a, const otglb::RenderScene &b) {
 class RenderSession {
   TRenderer m_renderer;
   unsigned long m_id;
+  int m_frame;
 
 public:
-  RenderSession() : m_renderer(1), m_id(TRenderer::buildRenderId()) {
+  explicit RenderSession(int frame = 0)
+      : m_renderer(1), m_id(TRenderer::buildRenderId()), m_frame(frame) {
     m_renderer.enablePrecomputing(false);
     m_renderer.install(m_id);
     m_renderer.declareRenderStart(m_id);
-    m_renderer.declareFrameStart(0);
+    m_renderer.declareFrameStart(m_frame);
   }
   ~RenderSession() {
-    m_renderer.declareFrameEnd(0);
+    m_renderer.declareFrameEnd(m_frame);
     m_renderer.declareRenderEnd(m_id);
     m_renderer.uninstall();
   }
@@ -140,6 +146,128 @@ void checkProxyCache(const NativeModelProxyKey &source) {
   check(!frame(0, edited).image && captures == 5, "proxy clear or fallback");
   fail = false;
   check(frame(0, edited).image && captures == 6, "failed proxy was cached");
+}
+void checkProxyOutput(ToonzScene &scene) {
+  auto *sheet  = scene.getXsheet();
+  auto *camera = sheet->getStageObjectTree()->getCurrentCamera();
+  // One stage unit per pixel makes the reference capture directly comparable
+  // to the final scene, including transparent pixels outside the model.
+  const TDimension size(192, 128);
+  camera->setSize(TDimensionD(size.lx / Stage::inch, size.ly / Stage::inch));
+  camera->setRes(size);
+  scene.getProperties()->setBgColor(TPixel32::Transparent);
+  auto *model = sheet->getColumn(0);
+  auto *glb   = sheet->getColumn(1);
+  TFxP light  = new PointLightFx;
+  light->getInputPort(0)->setFx(model->getFx());
+  light->getInputPort(1)->setFx(model->getFx());
+  auto *dag = sheet->getFxDag();
+  dag->getInternalFxs()->addFx(light.getPointer());
+  dag->removeFromXsheet(model->getFx());
+  dag->removeFromXsheet(glb->getFx());
+  dag->addToXsheet(light.getPointer());
+
+  auto *output      = scene.getProperties()->getOutputProperties();
+  auto settings     = output->getRenderSettings();
+  const auto branch = [&](bool preview = false) {
+    return buildSceneFx(&scene, 0, sheet, light, BSFX_NO_TR, preview);
+  };
+  const auto checkGeometry = [](const TFxP &tree) {
+    auto *point = dynamic_cast<PointLightFx *>(tree.getPointer());
+    check(point && point->getInputPort(1)->getFx() &&
+              point->get3DRenderScene(0, nullptr),
+          "live Point Light lost native source or target");
+  };
+  checkGeometry(branch());
+  settings.m_useModelProxies = true;
+  output->setRenderSettings(settings);
+  checkGeometry(branch(true));
+  checkGeometry(buildSceneGeometryFx(&scene, 0, sheet, light, BSFX_NO_TR));
+  const auto alias = [&] {
+    auto tree = branch();
+    check(tree && !dynamic_cast<T3DRenderSource *>(tree.getPointer()),
+          "model proxy was routed through a geometry-only port");
+    return tree->getAlias(0, settings);
+  };
+  const auto original = alias();
+  check(original.find("modelProxy[") == 0 && original == alias(),
+        "rebuilding a proxy changed its cache identity");
+
+  const auto render = [&](int row) {
+    TFxP tree = buildSceneFx(&scene, sheet, double(row), 1, false);
+    auto *fx  = dynamic_cast<TRasterFx *>(tree.getPointer());
+    check(fx, "missing proxy output tree");
+    TRaster32P image(size.lx, size.ly);
+    TTile tile(image, TPointD(-size.lx / 2, -size.ly / 2));
+    RenderSession session(row);
+    fx->compute(tile, row, settings);
+    return image;
+  };
+  const auto compare = [&](const TRaster32P &expected, int row = 0) {
+    const auto image = render(row);
+    int filled       = 0;
+    for (int y = 0; y < size.ly; ++y)
+      for (int x = 0; x < size.lx; ++x) {
+        const auto pixel = image->pixels(y)[x];
+        check(pixel ==
+                  (expected ? expected->pixels(y)[x] : TPixel32::Transparent),
+              "proxy scene pixels differ from the camera capture");
+        if (pixel.m) ++filled;
+      }
+    if (expected)
+      check(filled > 0 && filled < size.lx * size.ly, "proxy coverage");
+  };
+  const auto reference = [&](int column) {
+    auto image = renderNativeModelProxy(sheet, column, 0, false, size);
+    check(image, "missing model proxy capture");
+    return image;
+  };
+  compare(reference(0));
+  check(alias() == original, "computing a proxy invalidated its alias");
+  set(sheet->getStageObject(TStageObjectId::ColumnId(0)), TStageObject::T_X,
+      -.75);
+  check(alias() != original, "proxy cache ignored a same-frame placement edit");
+  compare(reference(0));
+  model->setPreviewVisible(false);
+  compare(TRaster32P());
+  model->setPreviewVisible(true);
+  compare(TRaster32P(), 1);
+
+  // A light's target contributes no pixels of its own. Merge 3D must
+  // composite both images in port order, including where they overlap.
+  auto *object = sheet->getStageObject(TStageObjectId::ColumnId(1));
+  set(object, TStageObject::T_X, -.5);
+  set(object, TStageObject::T_Scale, .5);
+  light->getInputPort(1)->setFx(glb->getFx());
+  compare(reference(0));
+  TFxP merge = new Merge3DFx;
+  merge->getInputPort(0)->setFx(light.getPointer());
+  merge->getInputPort(1)->setFx(glb->getFx());
+  dag->getInternalFxs()->addFx(merge.getPointer());
+  dag->removeFromXsheet(light.getPointer());
+  dag->addToXsheet(merge.getPointer());
+  const auto foreground = reference(0);
+  const auto background = reference(1);
+  const auto merged     = render(0);
+  bool overlap = false, visibleGLB = false;
+  for (int y = 0; y < size.ly; ++y)
+    for (int x = 0; x < size.lx; ++x) {
+      const auto front = foreground->pixels(y)[x];
+      const auto back  = background->pixels(y)[x];
+      overlap |= front.m && back.m;
+      visibleGLB |= !front.m && back.m;
+      check(merged->pixels(y)[x] == (front.m ? front : back),
+            "Merge 3D dropped or reordered a model proxy");
+    }
+  check(overlap && visibleGLB, "missing proxy overlap in Merge 3D");
+  settings.m_useModelProxies = false;
+  output->setRenderSettings(settings);
+  checkGeometry(branch());
+  settings.m_useModelProxies = true;
+  scene.getProperties()->getPreviewProperties()->setRenderSettings(settings);
+  const auto preview = branch(true);
+  check(preview && preview->getAlias(0, settings).find("modelProxy[") == 0,
+        "Preview did not honor its independent model proxy setting");
 }
 void modelProxyKeys(const QTemporaryDir &temp) {
   ToonzScene scene;
@@ -212,9 +340,12 @@ void modelProxyKeys(const QTemporaryDir &temp) {
   style->setMainColor(TPixel32::Red);
   check(level->updatePaletteColors() && base == key(),
         "restoring the palette changed rest geometry");
-  set(sheet->getStageObject(sheet->getStageObjectTree()->getCurrentCameraId()),
-      TStageObject::T_RotationY, 5);
+  auto *camera =
+      sheet->getStageObject(sheet->getStageObjectTree()->getCurrentCameraId());
+  set(camera, TStageObject::T_RotationY, 5);
   check(!(base == key()), "optical camera edit kept a stale proxy");
+  set(camera, TStageObject::T_RotationY, 0);
+  checkProxyOutput(scene);
 }
 void viewerRoll() {
   for (double phi : {-90., -35., 0., 70., 90.})

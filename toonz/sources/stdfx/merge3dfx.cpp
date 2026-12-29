@@ -120,6 +120,7 @@ public:
     m_sharedDepth->setValue(false);
     TStandardRasterFx::loadData(stream);
   }
+  bool compositeProxyInputs() const override { return true; }
   void set3DInputAffine(int input, const TAffine &affine) override {
     if (input < 0 || input >= getInputPortCount()) return;
     m_affines.resize(getInputPortCount());

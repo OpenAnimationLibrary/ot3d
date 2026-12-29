@@ -1,4 +1,5 @@
 #include "toonz/amlevelrender.h"
+#include "modelproxyfx.h"
 #include "toonz/t3drendersource.h"
 
 // TnzBase includes
@@ -251,6 +252,7 @@ public:
   double m_so;        //!< Same as above, for stacking order
   int m_columnIndex;  //!< This fx's column index
   bool m_isPostXsheetNode;
+  bool m_cameraPlaced = false;
 
   TFxP m_fx;      //!< The referenced fx
   TAffine m_aff;  //!<
@@ -609,6 +611,9 @@ public:
   // A builder owns one Xsheet, frame and camera selection. Different columns
   // exposing the same model may have different poses or placements.
   QMap<int, TFxP> m_modelSnapshots;
+  QMap<TFx *, bool> m_proxyBranches;
+  bool usesProxy(TFx *fx);
+  PlacedFx makeProxyBranch(TFx *fx);
 
   // in the makePF() methods m_particleDescendentCount>0 iff the TFx* is an
   // ancestor
@@ -714,7 +719,7 @@ TFxP FxBuilder::getFxWithColumnMovements(const PlacedFx &pf) {
   TFxP fx = pf.m_fx;
   if (!fx) return fx;
 
-  if (pf.m_columnIndex == -1) return pf.m_fx;
+  if (pf.m_columnIndex == -1 || pf.m_cameraPlaced) return pf.m_fx;
 
   TStageObjectId id    = TStageObjectId::ColumnId(pf.m_columnIndex);
   TStageObject *pegbar = m_xsh->getStageObject(id);
@@ -763,6 +768,55 @@ bool FxBuilder::addPlasticDeformerFx(PlacedFx &pf) {
 
 //-------------------------------------------------------------------
 
+// A projected image cannot be connected to a geometry-only port. Follow
+// 3D branches down to the model, leaving ordinary raster FX intact.
+bool FxBuilder::usesProxy(TFx *fx) {
+  if (!fx) return false;
+  if (auto *column = dynamic_cast<TLevelColumnFx *>(fx)) {
+    if (!column->getColumn()) return false;
+    const auto &cell = column->getColumn()->getCell(tfloor(m_frame));
+    return !cell.isEmpty() && isNativeModelLevel(cell.m_level->getType());
+  }
+  if (!dynamic_cast<T3DRenderSource *>(fx)) return false;
+  const auto cached = m_proxyBranches.constFind(fx);
+  if (cached != m_proxyBranches.constEnd()) return cached.value();
+  m_proxyBranches.insert(fx, false);
+  for (int i = 0; i < fx->getInputPortCount(); ++i) {
+    if (usesProxy(fx->getInputPort(i)->getFx())) {
+      m_proxyBranches[fx] = true;
+      return true;
+    }
+  }
+  return false;
+}
+
+PlacedFx FxBuilder::makeProxyBranch(TFx *fx) {
+  const auto *group = dynamic_cast<T3DRenderGroup *>(fx);
+  if (!group || !group->compositeProxyInputs() ||
+      !fx->getAttributes()->isEnabled()) {
+    const int port = fx->getPreferredInputPort();
+    return port >= 0 && port < fx->getInputPortCount()
+               ? makePF(fx->getInputPort(port)->getFx())
+               : PlacedFx();
+  }
+  // Merge 3D and Multiple Models put input zero in front. Retain the
+  // first visible input's stacking metadata just as the 3D group does.
+  PlacedFx result;
+  for (int i = 0; i < fx->getInputPortCount(); ++i) {
+    auto input = makePF(fx->getInputPort(i)->getFx());
+    if (!input.m_fx) continue;
+    if (!result.m_fx) {
+      result.m_z  = input.m_z;
+      result.m_so = input.m_so;
+      result.m_fx = input.makeFx();
+    } else {
+      result.m_fx = TFxUtil::makeOver(input.makeFx(), result.m_fx);
+    }
+  }
+  result.m_isPostXsheetNode = true;
+  return result;
+}
+
 PlacedFx FxBuilder::makePF(TFx *fx) {
   if (!fx) return PlacedFx();
 
@@ -779,7 +833,9 @@ PlacedFx FxBuilder::makePF(TFx *fx) {
     return preferred >= 0 && preferred < fx->getInputPortCount()
                ? makePF(fx->getInputPort(preferred)->getFx())
                : PlacedFx();
-  } else if (fx->getInputPortCount() == 1)
+  } else if (m_renderSettings.m_useModelProxies && usesProxy(fx))
+    return makeProxyBranch(fx);
+  else if (fx->getInputPortCount() == 1)
     return makePFfromUnaryFx(fx);
   else
     return makePFfromGenericFx(fx);
@@ -949,8 +1005,12 @@ PlacedFx FxBuilder::makePF(TLevelColumnFx *lcfx) {
     // to each branch.
     auto &snapshot = m_modelSnapshots[pf.m_columnIndex];
     if (!snapshot)
-      snapshot = makeNativeModelRenderFx(m_xsh, pf.m_columnIndex, m_frame,
-                                         m_isPreview);
+      snapshot =
+          m_renderSettings.m_useModelProxies
+              ? makeModelProxyFx(m_xsh, pf.m_columnIndex, m_frame, m_isPreview)
+              : makeNativeModelRenderFx(m_xsh, pf.m_columnIndex, m_frame,
+                                        m_isPreview);
+    pf.m_cameraPlaced = m_renderSettings.m_useModelProxies;
     pf.m_fx  = snapshot ? snapshot->clone(false) : nullptr;
     pf.m_aff = TAffine();
     columnVisible =
@@ -1365,6 +1425,7 @@ PlacedFx FxBuilder::makePFfromGenericFx(TFx *fx) {
         pf.m_z                = inputPF.m_z;
         pf.m_so               = inputPF.m_so;
         pf.m_isPostXsheetNode = inputPF.m_isPostXsheetNode;
+        pf.m_cameraPlaced     = inputPF.m_cameraPlaced;
 
         /*-- 軌跡を取得するBinaryFxの場合 --*/
         if (pf.m_fx->getAttributes()->isSpeedAware()) {
@@ -1601,6 +1662,16 @@ DVAPI TFxP buildPostSceneFx(ToonzScene *scene, double frame, int shrink,
 }
 
 //===================================================================
+
+TFxP buildSceneGeometryFx(ToonzScene *scene, double frame, TXsheet *xsh,
+                          const TFxP &root, BSFX_Transforms_Enum transforms) {
+  FxBuilder builder(
+      scene, xsh, frame,
+      scene->getProperties()->getOutputProperties()->getWhichLevels());
+  builder.m_renderSettings.m_flatRender      = false;
+  builder.m_renderSettings.m_useModelProxies = false;
+  return builder.buildFx(root, transforms);
+}
 
 DVAPI TFxP buildSceneFx(ToonzScene *scene, double frame, TXsheet *xsh,
                         const TFxP &root, BSFX_Transforms_Enum transforms,

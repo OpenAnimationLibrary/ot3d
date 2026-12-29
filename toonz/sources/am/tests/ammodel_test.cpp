@@ -1,6 +1,7 @@
 #include "ammodel.h"
 #include "ambones.h"
 #include "amrigidview.h"
+#include "amproxy.h"
 #include "amink.h"
 #include "amfixture.h"
 #include <algorithm>
@@ -32,6 +33,53 @@ std::string replace(std::string s, const std::string &a, const std::string &b) {
   s.replace(pos, a.size(), b);
   return s;
 }
+void testProxyRasterizer() {
+  using namespace otam;
+  const PaintLayout layout{16, {{0, {}, {{0, 0}, {1, 1}}}}};
+  Triangle t{{{{0, 0, 1}, {2, 0, 2}, {0, 2, 4}}}, {1, 0, 0}};
+  t.patchUV = {{{0, 0}, {1, 0}, {0, 1}}};
+  std::vector<float> layers;
+  ProxyRasterizer proxy(
+      2, 2, &layout,
+      [&](int x, int y, const Color &color, float alpha, auto uv) {
+        if (x || y) return;
+        layers.push_back(color[0]);
+        if (alpha == 1) {
+          // Pixel center has barycentrics (.5, .25, .25) before perspective.
+          near(uv[0], .25);
+          near(uv[1], .5);
+        }
+      });
+  proxy.add(t);
+  const auto layer = [&](double z, float red, float opacity) {
+    for (auto &p : t.vertices) p[2] = z;
+    t.color[0] = red;
+    t.opacity  = opacity;
+    proxy.add(t);
+  };
+  layer(.5, 0, 1);
+  layer(4, .5f, .5f);
+  layer(3, .25f, .5f);
+  layer(1, 0, .5f);
+  layer(5, .75f, 0);
+  proxy.finish();
+  check(layers == std::vector<float>{1, .25f, .5f},
+        "incorrect proxy depth or transparency order");
+
+  // Two triangles with opposite winding meet along pixel centers.
+  int hits[4] = {};
+  ProxyRasterizer seam(2, 2, nullptr, [&](int x, int y, auto, float, auto) {
+    ++hits[2 * y + x];
+  });
+  t.opacity = .5;
+  seam.add(t);
+  t.vertices[0] = {2, 2, 5};
+  seam.add(t);
+  seam.finish();
+  for (int n : hits) check(n == 1, "proxy shared edge left a hole or overlap");
+  rejects([] { ProxyRasterizer huge(8192, 8192, nullptr, {}); });
+}
+
 void testFivePointPatch() {
   const std::string fixture = R"(<MODELFILE>
 ProductVersion=19.5
@@ -584,6 +632,7 @@ int main() {
     testInk(mesh);
     testNativeBones();
     testRigidView();
+    testProxyRasterizer();
     testFivePointPatch();
     testPlasticBones();
     testSpatialPlasticBones();

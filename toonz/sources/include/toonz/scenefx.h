@@ -79,6 +79,11 @@ DVAPI TFxP buildSceneFx(ToonzScene *scene, double frame, TXsheet *xsh = 0,
                         bool isPreview = false, int whichLevels = -1,
                         int shrink = 1);
 
+// For live geometry inspection and editing, independent of output proxies.
+DVAPI TFxP buildSceneGeometryFx(ToonzScene *scene, double frame, TXsheet *xsh,
+                                const TFxP &root,
+                                BSFX_Transforms_Enum transforms);
+
 // temo non debba andare qui
 // in ogni caso gestisce anche lo zdepth
 // (utilizzando la camera corrente, il che forse non e' una buona idea)

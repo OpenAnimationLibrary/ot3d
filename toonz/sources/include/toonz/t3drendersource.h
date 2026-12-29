@@ -40,5 +40,8 @@ public:
 class T3DRenderGroup {
 public:
   virtual ~T3DRenderGroup()                                       = default;
+  // Merge nodes present every model. A light's additional inputs, e.g.
+  // Target, only control the effect and must not draw extra images.
+  virtual bool compositeProxyInputs() const { return false; }
   virtual void set3DInputAffine(int input, const TAffine &affine) = 0;
 };

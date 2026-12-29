@@ -20,6 +20,7 @@ add_library(otam STATIC
     amproject.cpp amproject.h
     ambones.cpp ambones.h
     amrigidview.cpp amrigidview.h
+    amproxy.h
     flocking.cpp flocking.h
     amcage.cpp amcage.h
     amink.cpp amink.h

@@ -38,9 +38,8 @@ public:
         !(size.lx > 0 && size.ly > 0))
       return {};
 
-    const double scale = std::min(1., 1024. / std::max(res.lx, res.ly));
-    const QSize pixels(std::max(1, int(std::round(res.lx * scale))),
-                       std::max(1, int(std::round(res.ly * scale))));
+    const auto resolution = modelProxyResolution(res);
+    const QSize pixels(resolution.lx, resolution.ly);
     const auto placement =
         cameraAff * TScale(Stage::inch * size.lx / pixels.width(),
                            Stage::inch * size.ly / pixels.height());

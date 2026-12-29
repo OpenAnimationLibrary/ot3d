@@ -155,6 +155,7 @@ public:
   bool m_getFullSizeBBox;
   bool m_flatRender;  //!< Compose source columns without FX or 3D lighting.
   bool m_disableDefaultLighting;  //!< 3D surfaces require an explicit rig.
+  bool m_useModelProxies;  //!< Substitute flat camera images for native models.
 
   /*-- camera size --*/
   TRectD m_cameraBox;

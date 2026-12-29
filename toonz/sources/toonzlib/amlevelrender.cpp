@@ -1,5 +1,7 @@
 #include "toonz/amlevelrender.h"
 #include "ambones.h"
+#include "amproxy.h"
+#include "amrigidview.h"
 #include "amsculpt.h"
 #include "ext/plasticskeletondeformation.h"
 #include "toonz/sceneproperties.h"
@@ -16,11 +18,13 @@
 #include "toonz/tstageobject.h"
 #include "toonz/tstageobjecttree.h"
 #include "toonz/stage.h"
+#include "toonz/tcamera.h"
 #include "tfxattributes.h"
 #include "toutputproperties.h"
 #include "ttile.h"
 #include "traster.h"
 #include "tpixel.h"
+#include "tpixelutils.h"
 #include <QCryptographicHash>
 #include <QVector3D>
 #include <algorithm>
@@ -287,20 +291,23 @@ bool NativeModelProxyKey::operator==(const NativeModelProxyKey &other) const {
   return same(geometry, other.geometry) && same(paint, other.paint) &&
          same(action, other.action) && same(animation, other.animation) &&
          same(sculpt, other.sculpt) && actionTime == other.actionTime &&
-         placement == other.placement && camera.pose == other.camera.pose &&
+         poseFrame == other.poseFrame && placement == other.placement &&
+         camera.pose == other.camera.pose &&
          camera.imageToStage == other.camera.imageToStage &&
          plasticBones == other.plasticBones;
 }
 
-NativeModelProxyKey nativeModelProxyKey(TXsheet *sheet, int column, int frame) {
-  if (!sheet || column < 0 || frame < 0) return {};
-  const auto &cell = sheet->getCell(frame, column);
+NativeModelProxyKey nativeModelProxyKey(TXsheet *sheet, int column,
+                                        double frame, bool previewCamera) {
+  if (!sheet || column < 0 || !validModelFrame(frame)) return {};
+  const int row    = int(std::floor(frame));
+  const auto &cell = sheet->getCell(row, column);
   if (cell.isEmpty()) return {};
   NativeModelProxyKey key;
   if (auto *am = cell.m_level->getAMLevel()) {
     // Sample palette animation on the rest mesh. Posing, tessellation and
     // projection are only needed when the Viewer has to fill the cache.
-    key.geometry = am->renderMesh(frame);
+    key.geometry = am->renderMesh(row);
     if (key.geometry.expired()) return {};
     key.placement      = amModelPlacement(sheet, column, frame);
     key.paint          = am->paintedSurface();
@@ -316,6 +323,8 @@ NativeModelProxyKey nativeModelProxyKey(TXsheet *sheet, int column, int frame) {
       const auto sculpt = track->getAMSculpt();
       if (sculpt.level == cell.m_level && sculpt.revision == am->revision())
         key.sculpt = sculpt.action;
+      if (!key.animation.expired() || !key.sculpt.expired())
+        key.poseFrame = frame;
     }
   } else if (auto *glb = cell.m_level->getGlbLevel()) {
     const auto geometry = glb->geometry();
@@ -326,8 +335,188 @@ NativeModelProxyKey nativeModelProxyKey(TXsheet *sheet, int column, int frame) {
   } else {
     return {};
   }
-  key.camera = amModelCamera(sheet, frame);
+  key.camera = amModelCamera(sheet, frame, previewCamera);
   return key;
+}
+
+namespace {
+// Immutable geometry and transforms only. The render queue can keep a number
+// of these pending, so defer even the projection until the first tile runs.
+struct ProxySource {
+  TDimension size;
+  otam::Matrix placement, camera, filmToPixel;
+  std::shared_ptr<const otam::Mesh> mesh;
+  std::shared_ptr<const otglb::ViewerGeometry> glb;
+  std::shared_ptr<const otam::PaintTexture> paint;
+  std::vector<otam::RigidPart> parts;
+  otam::RigidView view;
+
+  void draw(otam::ProxyRasterizer &raster) const {
+    if (!view.transforms.empty()) {
+      for (std::size_t i = 0; i < parts.size(); ++i) {
+        const auto &m = view.transforms[i];
+        for (auto j = parts[i].begin; j < parts[i].end; ++j) {
+          auto face = mesh->triangles[j];
+          for (auto &p : face.vertices) {
+            const double w = m[12] * p[0] + m[13] * p[1] + m[14] * p[2] + m[15];
+            p              = otam::transform(m, p);
+            for (auto &v : p) v /= w;
+          }
+          raster.add(face);
+        }
+      }
+      return;
+    }
+
+    // Use the same near-plane clipping and UV interpolation as the Viewer,
+    // in small batches to avoid two additional copies of a dense model.
+    otam::Mesh batch;
+    batch.triangles.reserve(1024);
+    const auto count = glb ? glb->triangles.size() : mesh->triangles.size();
+    for (std::size_t i = 0; i < count; ++i) {
+      if (glb) {
+        const auto &t = glb->triangles[i];
+        batch.triangles.push_back({t.vertices, t.color});
+      } else
+        batch.triangles.push_back(mesh->triangles[i]);
+      auto &face      = batch.triangles.back();
+      face.hasNormals = false;
+      for (auto &p : face.vertices) p = otam::transform(placement, p);
+      if (batch.triangles.size() == 1024 || i + 1 == count) {
+        const auto projected = otam::projected(batch, camera, filmToPixel);
+        for (const auto &t : projected.triangles) raster.add(t);
+        batch.triangles.clear();
+      }
+    }
+  }
+
+  TRaster32P operator()() const {
+    TRaster32P result(size.lx, size.ly);
+    result->clear();
+    const auto write = [&](int x, int y, const otam::Color &color,
+                           float opacity, std::array<double, 2> uv) {
+      const auto channel = [](float v) {
+        return otglb::displayChannel<UCHAR>(v, 255);
+      };
+      TPixel32 pixel(channel(color[0]), channel(color[1]), channel(color[2]),
+                     255);
+      if (paint) {
+        const int n   = paint->layout.resolution;
+        const auto at = [n](double v) {
+          return std::clamp(int(v * n), 0, n - 1);
+        };
+        const QRgb p = paint->pixels.pixel(at(uv[0]), at(uv[1]));
+        pixel =
+            overPix(pixel, TPixel32(qRed(p), qGreen(p), qBlue(p), qAlpha(p)));
+      }
+      auto &out = result->pixels(y)[x];
+      if (opacity >= 1)
+        out = pixel;
+      else {
+        pixel.m = channel(opacity);
+        out     = overPix(out, premultiply(pixel));
+      }
+    };
+    otam::ProxyRasterizer raster(size.lx, size.ly,
+                                 paint ? &paint->layout : nullptr, write);
+    result->lock();
+    try {
+      draw(raster);
+      raster.finish();
+    } catch (...) {
+      result->unlock();
+      throw;
+    }
+    result->unlock();
+    return result;
+  }
+};
+}  // namespace
+
+std::function<TRaster32P()> prepareNativeModelProxy(
+    TXsheet *sheet, int column, double frame, bool previewCamera,
+    const TDimension &resolution) {
+  if (!sheet || column < 0 || !validModelFrame(frame)) return {};
+  const int row   = int(std::floor(frame));
+  const auto cell = sheet->getCell(row, column);
+  if (cell.isEmpty()) return {};
+  auto *am  = cell.m_level->getAMLevel();
+  auto *glb = cell.m_level->getGlbLevel();
+  if (!am && !glb) return {};
+  if (resolution.lx <= 0 || resolution.ly <= 0 ||
+      resolution.lx > NativeModelProxyMaxSide ||
+      resolution.ly > NativeModelProxyMaxSide ||
+      resolution.lx * resolution.ly > NativeModelProxyMaxPixels)
+    throw std::runtime_error("Invalid model proxy resolution");
+  auto *tree       = sheet->getStageObjectTree();
+  auto *camera     = previewCamera ? tree->getCurrentPreviewCamera()
+                                   : tree->getCurrentCamera();
+  const auto field = camera->getSize();
+  if (!std::isfinite(field.lx) || !std::isfinite(field.ly) || field.lx <= 0 ||
+      field.ly <= 0)
+    throw std::runtime_error("Invalid model proxy camera size");
+  ProxySource source;
+  source.size        = resolution;
+  source.camera      = amModelCamera(sheet, frame, previewCamera).pose;
+  source.filmToPixel = otam::multiply(
+      otam::translation(.5 * resolution.lx, .5 * resolution.ly, 0),
+      otam::scaling(resolution.lx / (field.lx * Stage::inch),
+                    resolution.ly / (field.ly * Stage::inch), 1));
+  if (am) {
+    source.placement = amModelPlacement(sheet, column, frame);
+    source.paint     = am->paintedSurface();
+    auto *track      = sheet->getColumn(column)->getLevelColumn();
+    const auto rig   = track ? track->getAMBones() : AMBoneBinding{};
+    if (rig.animation && rig.level == cell.m_level &&
+        !track->getAMAction().action && !track->getAMSculpt().action &&
+        !sheet->getStageObject(TStageObjectId::ColumnId(column))
+             ->getPlasticSkeletonDeformation()) {
+      // As in the Viewer, share one tessellation for a rigidly animated
+      // model. Cache the validated runs without retaining a closed scene.
+      const auto model = am->editableModel();
+      const auto mesh  = am->renderMesh(row);
+      if (model && mesh) {
+        struct LastRig {
+          std::weak_ptr<const otam::Mesh> mesh;
+          std::weak_ptr<const otam::Model> model;
+          std::vector<otam::RigidPart> parts;
+        };
+        static thread_local LastRig last;
+        if (last.mesh.lock() != mesh || last.model.lock() != model)
+          last = {mesh, model, otam::rigidParts(*mesh, *model)};
+        source.view = otam::rigidView(last.parts, *model, rig.animation.get(),
+                                      frame, source.placement, source.camera,
+                                      source.filmToPixel);
+        if (!source.view.transforms.empty()) {
+          source.parts = last.parts;
+          source.mesh  = mesh;
+        }
+      }
+    }
+    if (!source.mesh)
+      source.mesh =
+          sampleAMColumn(sheet, column, frame, cell, true, true, nullptr);
+    if (!source.mesh)
+      throw std::runtime_error(
+          am->error().empty() ? "A:M model source is not loaded" : am->error());
+  } else {
+    source.glb = glb->geometry();
+    if (!source.glb)
+      throw std::runtime_error(glb->error().empty()
+                                   ? "GLB model source is not loaded"
+                                   : glb->error());
+    source.placement = modelPlacement(sheet, column, frame,
+                                      source.glb->stageUnitsPerModelUnit);
+  }
+  return source;
+}
+
+TRaster32P renderNativeModelProxy(TXsheet *sheet, int column, double frame,
+                                  bool previewCamera,
+                                  const TDimension &resolution) {
+  auto render =
+      prepareNativeModelProxy(sheet, column, frame, previewCamera, resolution);
+  return render ? render() : TRaster32P();
 }
 
 namespace {

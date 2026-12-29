@@ -373,7 +373,7 @@ bool HybridSceneViewer::drawLive() {
       if (!root) root = xsheet->getFxDag()->getXsheetFx();
       // Stage-image coordinates match the ordinary camera-view transform.
       auto snapshot =
-          buildSceneFx(scene, frame, xsheet, root, BSFX_COLUMN_TR, false);
+          buildSceneGeometryFx(scene, frame, xsheet, root, BSFX_COLUMN_TR);
       TRenderSettings settings =
           scene->getProperties()->getPreviewProperties()->getRenderSettings();
       settings.m_bpp              = 128;
@@ -669,7 +669,8 @@ bool HybridSceneViewer::drawModels(const ModelPass &pass,
       inspect(root);
       if (hasGroup && dynamic_cast<T3DRenderSource *>(root)) {
         if (m_editRoot != root || !m_editGeometry) {
-          auto tree = buildSceneFx(app->getCurrentScene()->getScene(), frame,
+          auto tree =
+              buildSceneGeometryFx(app->getCurrentScene()->getScene(), frame,
                                    xsheet, TFxP(root), BSFX_NO_TR);
           const auto *source =
               dynamic_cast<T3DRenderSource *>(tree.getPointer());
@@ -1172,8 +1173,8 @@ void HybridSceneViewer::frame3DGroupWithCamera() {
     if (m_editRoot == root && m_editGeometry)
       bounds = m_editGeometry->worldBounds;
     if (!bounds && root && dynamic_cast<T3DRenderSource *>(root)) {
-      auto tree = buildSceneFx(app->getCurrentScene()->getScene(), frame, sheet,
-                               TFxP(root), BSFX_NO_TR);
+      auto tree = buildSceneGeometryFx(app->getCurrentScene()->getScene(),
+                                       frame, sheet, TFxP(root), BSFX_NO_TR);
       const auto *source = dynamic_cast<T3DRenderSource *>(tree.getPointer());
       const auto scene =
           source ? source->get3DRenderGeometry(frame, nullptr) : nullptr;
