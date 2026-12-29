@@ -5,8 +5,10 @@
 #include "amink.h"
 #include "glbrenderer.h"
 #include "tpixel.h"
+#include "traster.h"
 #include "trasterfx.h"
 #include "toonz/tstageobjectid.h"
+#include <functional>
 #include <memory>
 
 #undef DVAPI
@@ -60,14 +62,30 @@ struct NativeModelProxyKey {
   std::weak_ptr<const void> geometry, paint, action, animation, sculpt;
   otam::Matrix placement{};
   AMModelCamera camera;
-  double actionTime = 0;
+  double actionTime = 0, poseFrame = 0;
   std::vector<otam::PlasticBone> plasticBones;
 
   DVAPI bool operator==(const NativeModelProxyKey &other) const;
 };
 // UI thread. An empty geometry handle denotes a blank or unavailable source.
 DVAPI NativeModelProxyKey nativeModelProxyKey(TXsheet *sheet, int column,
-                                              int frame);
+                                              double frame,
+                                              bool previewCamera = false);
+
+// Shared camera resolution for on-demand Viewer and render proxies.
+DVAPI TDimension modelProxyResolution(const TDimension &camera);
+constexpr int NativeModelProxyMaxSide   = 8192;
+constexpr int NativeModelProxyMaxPixels = 33554432;
+// Prepare on the scene thread. The returned callable owns immutable inputs
+// and can run without an Xsheet, Viewer or OpenGL context. A blank cell
+// returns an empty callable. Pixels cover the selected camera's entire frame
+// in bottom-up, premultiplied display RGBA, before column filters and FX.
+DVAPI std::function<TRaster32P()> prepareNativeModelProxy(
+    TXsheet *sheet, int column, double frame, bool previewCamera,
+    const TDimension &resolution);
+DVAPI TRaster32P renderNativeModelProxy(TXsheet *sheet, int column,
+                                        double frame, bool previewCamera,
+                                        const TDimension &resolution);
 
 // Convert a camera-image point to a new model's position in table space.
 DVAPI otam::Vec3 nativeModelDropPosition(TXsheet *xsheet, int frame,

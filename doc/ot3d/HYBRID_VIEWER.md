@@ -27,8 +27,9 @@ extra column. Parenting, exposures and visibility switches stay intact.
 Use the live model to inspect geometry outside the camera or intersections
 between models. A proxy participates as a flat layer. Orbit, model editing
 tools on the selected model, 3D FX inspection and nested scenes can bypass
-the proxy. Preview, Live Render and final output use their usual rendering
-paths and visibility settings.
+the proxy. Live Render keeps its geometry. Preview and final output have
+independent [Use Model Proxies settings](RENDER_MODES.md#use-model-proxies)
+and respect the render visibility switch.
 
 ## Implemented slice
 

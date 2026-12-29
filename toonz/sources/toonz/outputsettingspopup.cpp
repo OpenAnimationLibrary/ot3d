@@ -4,6 +4,7 @@
 
 // Tnz6 includes
 #include "menubarcommandids.h"
+#include "previewer.h"
 #include "formatsettingspopups.h"
 #include "tapp.h"
 #include "camerasettingspopup.h"
@@ -209,7 +210,7 @@ OutputSettingsPopup::OutputSettingsPopup(bool isPreview)
       tr("Save current output settings.\nThe parameters to be saved are:\n- "
          "Camera settings\n- Project folder to be saved in\n- File format\n- "
          "File options\n- Resample Balance\n- Channel width\n- Linear Color "
-         "Space\n- Color Space Gamma");
+         "Space\n- Color Space Gamma\n- Render Mode");
   addPresetButton->setToolTip(tooltip);
   /*-- プリセットフォルダを調べ、コンボボックスにアイテムを格納する --*/
   updatePresetComboItems();
@@ -347,6 +348,7 @@ QFrame *OutputSettingsPopup::createPanel(bool isPreview) {
     renderModeLayout->setContentsMargins(5, 5, 5, 5);
     renderModeLayout->addWidget(m_flatRenderChk);
     renderModeLayout->addWidget(m_disableDefaultLightingChk);
+    renderModeLayout->addWidget(m_useModelProxiesChk);
     lay->addWidget(renderModeBox, 0);
     lay->addSpacing(10);
 
@@ -504,6 +506,11 @@ QFrame *OutputSettingsPopup::createColorSettingsBox(bool isPreview) {
       new DVGui::CheckBox(tr("Flat Render (No FX or Lighting)"), this);
   m_disableDefaultLightingChk =
       new DVGui::CheckBox(tr("Disable Default Lighting"), this);
+  m_useModelProxiesChk = new DVGui::CheckBox(tr("Use Model Proxies"), this);
+  m_useModelProxiesChk->setToolTip(
+      tr("Render A:M and GLB model columns as flat camera images, regardless "
+         "of the Viewer proxy toggle. Proxies may bypass 3D effects and "
+         "lighting."));
   m_flatRenderChk->setToolTip(
       tr("Render visible source columns with base colors and stage placement, "
          "bypassing the FX graph and lighting."));
@@ -573,6 +580,8 @@ QFrame *OutputSettingsPopup::createColorSettingsBox(bool isPreview) {
   ret = ret && connect(m_flatRenderChk, SIGNAL(clicked(bool)),
                        SLOT(onRenderModeChanged()));
   ret = ret && connect(m_disableDefaultLightingChk, SIGNAL(clicked(bool)),
+                       SLOT(onRenderModeChanged()));
+  ret = ret && connect(m_useModelProxiesChk, SIGNAL(clicked(bool)),
                        SLOT(onRenderModeChanged()));
   assert(ret);
   return colorSettingsBox;
@@ -994,6 +1003,7 @@ void OutputSettingsPopup::updateField() {
     m_linearColorSpaceChk->setCheckState(Qt::Unchecked);
     m_flatRenderChk->setChecked(false);
     m_disableDefaultLightingChk->setChecked(false);
+    m_useModelProxiesChk->setChecked(false);
     m_disableDefaultLightingChk->setEnabled(true);
     m_colorSpaceGammaFld->setText(QString());
     if (m_syncColorSettingsButton)
@@ -1003,6 +1013,7 @@ void OutputSettingsPopup::updateField() {
 
   TRenderSettings renderSettings = prop->getRenderSettings();
   m_flatRenderChk->setChecked(renderSettings.m_flatRender);
+  m_useModelProxiesChk->setChecked(renderSettings.m_useModelProxies);
   m_disableDefaultLightingChk->setChecked(
       renderSettings.m_disableDefaultLighting);
   m_disableDefaultLightingChk->setEnabled(!renderSettings.m_flatRender);
@@ -1521,9 +1532,15 @@ void OutputSettingsPopup::onRenderModeChanged() {
   if (!getCurrentScene()) return;
   auto *properties                  = getProperties();
   auto settings                     = properties->getRenderSettings();
+  const bool proxyChanged =
+      settings.m_useModelProxies != m_useModelProxiesChk->isChecked();
   settings.m_flatRender             = m_flatRenderChk->isChecked();
   settings.m_disableDefaultLighting = m_disableDefaultLightingChk->isChecked();
+  settings.m_useModelProxies        = m_useModelProxiesChk->isChecked();
   properties->setRenderSettings(settings);
+  // Preview can queue a range before its next settings refresh. Retire the
+  // old full-camera and subcamera frames before listeners request new ones.
+  if (m_isPreviewSettings && proxyChanged) Previewer::clearAll();
   m_disableDefaultLightingChk->setEnabled(!settings.m_flatRender);
   if (m_presetCombo) m_presetCombo->setCurrentIndex(0);
   TApp::instance()->getCurrentScene()->notifySceneChanged();
@@ -1790,6 +1807,7 @@ void OutputSettingsPopup::onAddPresetButtonPressed() {
   std::string linearStr = (m_linearColorSpaceChk->isChecked()) ? "1" : "0";
   os.child("linearColorSpace") << linearStr;
   os.child("flatRender") << (m_flatRenderChk->isChecked() ? 1 : 0);
+  os.child("useModelProxies") << (m_useModelProxiesChk->isChecked() ? 1 : 0);
   os.child("disableDefaultLighting")
       << (m_disableDefaultLightingChk->isChecked() ? 1 : 0);
   os.child("colorSpaceGamma") << m_colorSpaceGammaFld->text().toStdString();
@@ -1919,6 +1937,7 @@ void OutputSettingsPopup::onPresetSelected(const QString &str) {
   rs.m_colorSpaceGamma  = 2.2;
   rs.m_flatRender             = false;
   rs.m_disableDefaultLighting = false;
+  rs.m_useModelProxies        = false;
 
   while (is.matchTag(tagName)) {
     // Camera
@@ -2027,13 +2046,16 @@ void OutputSettingsPopup::onPresetSelected(const QString &str) {
       std::string linearStr;
       is >> linearStr;
       rs.m_linearColorSpace = (linearStr != "0");
-    } else if (tagName == "flatRender" || tagName == "disableDefaultLighting") {
+    } else if (tagName == "flatRender" || tagName == "disableDefaultLighting" ||
+               tagName == "useModelProxies") {
       int enabled;
       is >> enabled;
       if (tagName == "flatRender")
         rs.m_flatRender = enabled != 0;
-      else
+      else if (tagName == "disableDefaultLighting")
         rs.m_disableDefaultLighting = enabled != 0;
+      else
+        rs.m_useModelProxies = enabled != 0;
     } else if (tagName == "colorSpaceGamma") {
       std::string gamma;
       is >> gamma;

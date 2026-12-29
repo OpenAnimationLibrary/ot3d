@@ -21,7 +21,9 @@ inline Action action(const TXsheet &sheet, int frame, const std::string &alias,
   // also called immediately after a preview range has just been queued.
   const auto native =
       update == Update::Refresh ? Action::Keep : Action::Discard;
-  if (alias.find("amModelSnapshot[") != std::string::npos) return native;
+  if (alias.find("amModelSnapshot[") != std::string::npos ||
+      alias.find("modelProxy[") != std::string::npos)
+    return native;
 
   // A newly enabled column has no model in the old alias yet.
   for (int col = 0; col < sheet.getColumnCount(); ++col) {

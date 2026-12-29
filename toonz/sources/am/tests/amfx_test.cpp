@@ -1590,6 +1590,11 @@ void testRenderModes(ToonzScene &scene, TXshLevel *level, const QString &path) {
   dark.m_disableDefaultLighting = true;
   flat                          = dark;
   flat.m_flatRender             = true;
+  TRenderSettings proxy         = normal;
+  proxy.m_useModelProxies       = true;
+  require(!normal.m_useModelProxies && normal != proxy &&
+              normal.toString() != proxy.toString(),
+          "model proxies must be opt-in and have a distinct cache identity");
   require(!normal.m_flatRender && !normal.m_disableDefaultLighting &&
               !(normal == dark) && !(dark == flat) &&
               normal.toString() != dark.toString() &&
@@ -1627,22 +1632,33 @@ void testRenderModes(ToonzScene &scene, TXshLevel *level, const QString &path) {
           "flat render discarded stage placement");
   object->getParam(TStageObject::T_X)->setValue(0, 0);
   // Settings must be independent for output and preview and survive reopening.
-  scene.getProperties()->getOutputProperties()->setRenderSettings(flat);
-  scene.getProperties()->getPreviewProperties()->setRenderSettings(dark);
-  {
-    TOStream out{TFilePath(path)};
-    scene.getProperties()->saveData(out);
+  scene.getProperties()->getPreviewProperties()->syncColorSettings(true);
+  for (bool previewProxy : {true, false}) {
+    auto outputSettings               = flat;
+    auto previewSettings              = dark;
+    outputSettings.m_useModelProxies  = !previewProxy;
+    previewSettings.m_useModelProxies = previewProxy;
+    scene.getProperties()->getOutputProperties()->setRenderSettings(
+        outputSettings);
+    scene.getProperties()->getPreviewProperties()->setRenderSettings(
+        previewSettings);
+    {
+      TOStream out{TFilePath(path)};
+      scene.getProperties()->saveData(out);
+    }
+    TSceneProperties restored;
+    {
+      TIStream in{TFilePath(path)};
+      restored.loadData(in, false);
+    }
+    const auto &out     = restored.getOutputProperties()->getRenderSettings();
+    const auto &preview = restored.getPreviewProperties()->getRenderSettings();
+    require(out.m_flatRender && out.m_disableDefaultLighting &&
+                !preview.m_flatRender && preview.m_disableDefaultLighting &&
+                out.m_useModelProxies == !previewProxy &&
+                preview.m_useModelProxies == previewProxy,
+            "output/preview render modes did not survive persistence");
   }
-  TSceneProperties restored;
-  {
-    TIStream in{TFilePath(path)};
-    restored.loadData(in, false);
-  }
-  const auto &out     = restored.getOutputProperties()->getRenderSettings();
-  const auto &preview = restored.getPreviewProperties()->getRenderSettings();
-  require(out.m_flatRender && out.m_disableDefaultLighting &&
-              !preview.m_flatRender && preview.m_disableDefaultLighting,
-          "output/preview render modes did not survive persistence");
   // A nested xsheet inherits the flat composition policy.
   ToonzScene nestedScene;
   TXshChildLevelP child = new TXshChildLevel;

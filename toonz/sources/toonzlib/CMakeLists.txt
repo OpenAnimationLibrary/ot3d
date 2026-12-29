@@ -179,6 +179,8 @@ set(SOURCES
     txshamlevel.cpp
     txshglblevel.cpp
     amlevelrender.cpp
+    modelproxyfx.cpp
+    modelproxyfx.h
     orientationconstraints.cpp
     spatialdrawingfx.cpp
     vectorinkrender.cpp

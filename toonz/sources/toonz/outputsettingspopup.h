@@ -62,6 +62,7 @@ class OutputSettingsPopup : public DVGui::Dialog {
   DVGui::CheckBox *m_linearColorSpaceChk;
   DVGui::CheckBox *m_flatRenderChk;
   DVGui::CheckBox *m_disableDefaultLightingChk;
+  DVGui::CheckBox *m_useModelProxiesChk;
   DVGui::DoubleLineEdit *m_colorSpaceGammaFld;
   DVGui::DoubleLineEdit *m_gammaFld;
   QComboBox *m_dominantFieldOm;

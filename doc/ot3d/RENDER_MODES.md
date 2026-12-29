@@ -1,9 +1,32 @@
 # Render modes
 
 Output Settings and Preview Settings each have a **Render Mode** section.
-Both options default to off, preserving existing scenes. Output and preview
+All options default to off, preserving existing scenes. Output and preview
 choices are independent, including when their color settings are synchronized.
 The options are saved in scenes and output presets.
+
+## Use Model Proxies
+
+Turn this on in **Preview Settings → Render Mode** for faster checks while
+drawing. For a draft movie, turn it on in **Output Settings → Render Mode**.
+Leave it off in Output for full model rendering. The two settings work
+independently of the per-column **Use Model Proxy** Viewer switch. The model
+column's render visibility (eye) must be on.
+
+Each visible native A:M or GLB model column becomes a transparent image of
+its current pose in the camera frame. The renderer generates these images on
+demand, including frames you have never visited. It keeps up to 128 MiB of
+recent images across Preview and Output. The longer side is capped at 1024
+pixels. Output dimensions and Preview Shrink still work normally. For example,
+a 1920 × 1080 camera uses a 1024 × 576 proxy and Shrink 4 displays 480 × 270.
+No project files or extra levels are created.
+
+Proxies include stage placement, base colors and A:M patch paint. Drawings,
+column visibility, enabled column filters and ordinary 2D effects still apply.
+The flattened images omit downstream 3D operations such as lights, materials
+and Transform 3D. Merge 3D and Multiple Models composite in port order with
+the first input in front. Use full models to check lighting, geometry effects
+and intersections. **Flat Render** can still bypass the entire FX schematic.
 
 ## Flat Render (No FX or Lighting)
 
