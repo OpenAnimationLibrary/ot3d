@@ -91,14 +91,16 @@ void require(bool condition, const char *message) {
 
 void testModelProxy(TXsheet *sheet, const QString &path) {
   auto *column      = sheet->getColumn(0)->getLevelColumn();
-  const auto status = column->getStatusWord();
+  const auto visibility = [](const TXshColumn *c) {
+    return std::make_pair(c->isCamstandVisible(), c->isPreviewVisible());
+  };
+  const auto status = visibility(column);
   const auto cell   = sheet->getCell(0, 0);
   require(!column->modelProxyId(), "model proxy must be opt-in");
   column->setModelProxyEnabled(true);
   const auto id = column->modelProxyId();
-  require(
-      id && column->getStatusWord() == status && sheet->getCell(0, 0) == cell,
-      "model proxy changed column visibility or exposure");
+  require(id && visibility(column) == status && sheet->getCell(0, 0) == cell,
+          "model proxy changed column visibility or exposure");
   column->setModelProxyEnabled(false);
   require(!column->modelProxyId(), "live model did not resume");
   column->setModelProxyEnabled(true);
@@ -115,14 +117,20 @@ void testModelProxy(TXsheet *sheet, const QString &path) {
           "two columns shared a proxy identity");
   {
     TOStream out{TFilePath(path)};
-    column->saveData(out);
+    out << sheet;
   }
+  TPersist *persist = nullptr;
   {
     TIStream in{TFilePath(path)};
-    clone->loadData(in);
+    in >> persist;
   }
-  require(!clone->modelProxyId() && clone->getStatusWord() == status,
-          "loading a column retained a Viewer proxy or changed its visibility");
+  const std::unique_ptr<TPersist> owner(persist);
+  auto *restored = dynamic_cast<TXsheet *>(persist);
+  require(restored && restored->getColumn(0), "reopen model sheet");
+  auto *reopened = restored->getColumn(0)->getLevelColumn();
+  require(
+      reopened && !reopened->modelProxyId() && visibility(reopened) == status,
+      "loading a column retained a Viewer proxy or changed its visibility");
   column->setModelProxyEnabled(false);
 }
 
