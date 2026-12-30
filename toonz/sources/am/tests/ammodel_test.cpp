@@ -170,6 +170,26 @@ DiffuseColor=255 0 0
   rejects([&] { otam::previewMesh(doc, 0, 3, budget); });
 }
 
+void testOmittedBoneStarts() {
+  const auto fixture = amtest::rigidBoneSource();
+  const auto noRoot  = replace(fixture, "Start=1 0 0", "");
+  const auto doc     = otam::parse(replace(noRoot, "Start=0 1 1", ""));
+  const auto &rig    = doc.models.front();
+  const auto bones   = otam::poseBones(rig, nullptr, 0);
+  check(bones.size() == 2 && rig.bones[1].parent == 0 &&
+            rig.boneByHead[0] == 0 && rig.boneByHead[1] == 1,
+        "omitted starts lost the rig or its control points");
+  check(otam::transform(bones[0].frame, {}) == otam::Vec3{},
+        "root with no Start did not default to the model origin");
+  check(otam::transform(bones[1].frame, {}) == otam::Vec3{1, 0, 10},
+        "child with no Start did not inherit the parent tip");
+
+  const auto invalid =
+      otam::parse(replace(fixture, "Start=1 0 0", "Start=1 0"));
+  check(invalid.models.front().bones.empty(),
+        "malformed root Start was treated as omitted");
+}
+
 void testNativeBones() {
   const auto fixture = amtest::rigidBoneSource();
   const auto doc     = otam::parse(fixture);
@@ -630,6 +650,7 @@ int main() {
               std::abs(opacity("Transparency=78") - .22f) < 1e-6,
           "constant A:M group transparency");
     testInk(mesh);
+    testOmittedBoneStarts();
     testNativeBones();
     testRigidView();
     testProxyRasterizer();
