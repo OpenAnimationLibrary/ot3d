@@ -1,5 +1,8 @@
 <menubar>
   <menu title="File">
+    <command>MI_SaveAll</command>
+    <command>MI_ReloadScene</command>
+    <separator/>
     <command>MI_NewProject</command>
     <command>MI_ProjectSettings</command>
     <command>MI_SaveDefaultSettings</command>
@@ -12,11 +15,11 @@
     <separator/>
     <command>MI_DockingCheck</command>
     <separator/>
-    <command>"MI_RunScript"</command>
-    <command>"MI_OpenScriptConsole"</command>
-    <command_debug>"MI_ReloadStyle"</command_debug>
+    <command>MI_RunScript</command>
+    <command>MI_OpenScriptConsole</command>
+    <command_debug>MI_ReloadStyle</command_debug>
     <separator/>
-    <command>"MI_ClearCacheFolder"</command>
+    <command>MI_ClearCacheFolder</command>
   </menu>
   <menu title="Help">
     <command>MI_About</command>

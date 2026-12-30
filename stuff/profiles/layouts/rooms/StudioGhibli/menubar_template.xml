@@ -2,9 +2,10 @@
   <menu title="File">
     <command>MI_NewScene</command>
     <command>MI_LoadScene</command>
+    <command>MI_SaveAll</command>
+    <command>MI_ReloadScene</command>
     <command>MI_SaveScene</command>
     <command>MI_SaveSceneAs</command>
-    <command>MI_SaveAll</command>
     <command>MI_OpenRecentScene</command>
     <command>MI_RevertScene</command>
     <separator/>
@@ -23,7 +24,11 @@
     <separator/>
     <command>MI_LoadColorModel</command>
     <separator/>
-    <command>MI_ImportMagpieFile</command>
+    <menu title="Import">
+      <command>MI_ImportMagpieFile</command>
+      <command>MI_ImportAMProject</command>
+      <command>MI_ImportAMChoreography</command>
+    </menu>
     <separator/>
     <command>MI_NewProject</command>
     <command>MI_ProjectSettings</command>
@@ -96,6 +101,8 @@
     <command>MI_RevertToLastSaved</command>
     <command>MI_ConvertToVectors</command>
     <command>MI_Tracking</command>
+    <command>T_AMBones</command>
+    <command>T_AMSculpt</command>
     <separator/>
     <command>MI_ExposeResource</command>
     <command>MI_EditLevel</command>
@@ -168,6 +175,8 @@
   </menu>
   <menu title="View">
     <command>MI_ViewCamera</command>
+    <command>MI_3DWireframe</command>
+    <command>MI_Frame3DGroupCamera</command>
     <command>MI_ViewTable</command>
     <command>MI_FieldGuide</command>
     <command>MI_SafeArea</command>
@@ -201,6 +210,7 @@
     <command>MI_OpenCleanupSettings</command>
     <command>MI_OpenColorModel</command>
     <command>MI_OpenFileBrowser</command>
+    <command>MI_OpenPrimitiveLibrary</command>
     <command>MI_OpenFileViewer</command>
     <command>MI_OpenFunctionEditor</command>
     <command>MI_OpenFilmStrip</command>

@@ -13,6 +13,14 @@
 #include <QTimer>
 
 namespace {
+bool named(const QWidget *widget) {
+  return widget && !widget->accessibleName().trimmed().isEmpty();
+}
+
+bool described(const QWidget *widget) {
+  return named(widget) && !widget->toolTip().trimmed().isEmpty();
+}
+
 void drag(QWidget *canvas) {
   const QPointF start(canvas->width() * .38, canvas->height() * .5);
   const QPointF end(canvas->width() * .62, start.y());
@@ -30,6 +38,24 @@ void drag(QWidget *canvas) {
 void checkPaintDialog() {
   auto document = otam::parse(amtest::source);
   auto mesh     = otam::previewMesh(document);
+  bool mappingAccessible = false;
+  QTimer::singleShot(0, [&] {
+    auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+    if (!dialog) {
+      QApplication::closeAllWindows();
+      return;
+    }
+    mappingAccessible =
+        described(dialog->findChild<QWidget *>("AMPaintMappingView")) &&
+        described(dialog->findChild<QWidget *>("AMPaintResolution")) &&
+        described(dialog->findChild<QWidget *>("AMPaintPatch")) &&
+        named(dialog->findChild<QWidget *>("AMPaintModelMap")) &&
+        named(dialog->findChild<QWidget *>("AMPaintTextureMap"));
+    dialog->reject();
+  });
+  if (chooseAMPaintSurface(nullptr, document, mesh, 0) || !mappingAccessible)
+    throw std::runtime_error("Patch Painter mapping accessibility");
+
   // Add an identical quad just behind the first. Their texture islands
   // occupy the top left and top right quadrants, respectively.
   auto &patches = document.models.front().patches;
@@ -47,6 +73,7 @@ void checkPaintDialog() {
   const QColor ink(35, 115, 241);
   auto run = [&](int mode, bool accept) {
     bool done = false;
+    bool accessible = false;
     QTimer::singleShot(0, [&] {
       auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
       if (!dialog) {
@@ -58,6 +85,11 @@ void checkPaintDialog() {
       auto *undo   = dialog->findChild<QPushButton *>("AMPaintUndo");
       auto *redo   = dialog->findChild<QPushButton *>("AMPaintRedo");
       auto *apply  = dialog->findChild<QPushButton *>("AMPaintApply");
+      accessible   = named(canvas) &&
+                   named(dialog->findChild<QWidget *>("AMPaintTexture")) &&
+                   described(tool) &&
+                   described(dialog->findChild<QWidget *>("AMPaintView")) &&
+                   described(dialog->findChild<QWidget *>("AMPaintSize"));
       if (canvas && tool && undo && redo && apply) {
         tool->setCurrentIndex(mode);
         drag(canvas);
@@ -75,6 +107,8 @@ void checkPaintDialog() {
         dialog->reject();
     });
     const bool changed = editAMPaintSurface(nullptr, mesh, layout, pixels, ink);
+    if (!accessible)
+      throw std::runtime_error("Patch Painter editor accessibility");
     if (!done || changed != accept)
       throw std::runtime_error("Patch Painter dialog input");
   };

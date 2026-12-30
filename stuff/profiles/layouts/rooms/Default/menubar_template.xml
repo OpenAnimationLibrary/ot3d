@@ -3,6 +3,7 @@
         <command>MI_NewScene</command>
         <command>MI_LoadScene</command>
         <command>MI_SaveAll</command>
+        <command>MI_ReloadScene</command>
         <command>MI_SaveScene</command>
         <command>MI_SaveSceneAs</command>
         <command>MI_OpenRecentScene</command>
@@ -127,6 +128,8 @@
         <command>MI_RevertToCleanedUp</command>
         <command>MI_RevertToLastSaved</command>
         <command>MI_Tracking</command>
+        <command>T_AMBones</command>
+        <command>T_AMSculpt</command>
         <separator/>
         <menu title="Adjust">
             <command>MI_BrightnessAndContrast</command>
@@ -325,6 +328,7 @@
         <command>MI_OpenFilmStrip</command>
         <separator/>
         <command>MI_OpenFileBrowser</command>
+        <command>MI_OpenPrimitiveLibrary</command>
         <command>MI_OpenPreproductionBoard</command>
         <command>MI_OpenFileBrowser2</command>
         <separator/>

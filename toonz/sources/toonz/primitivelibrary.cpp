@@ -128,6 +128,10 @@ class LibraryTree final : public QTreeWidget {
 public:
   LibraryTree(QCheckBox *snap, QLabel *hint, QPushButton *open, QWidget *parent)
       : QTreeWidget(parent), m_snap(snap) {
+    setAccessibleName(translate("3D Library"));
+    setAccessibleDescription(
+        translate("Drag a primitive into the Viewer or press Enter on a scene "
+                  "to open a copy."));
     setHeaderHidden(true);
     setIndentation(16);
     setDragEnabled(true);
@@ -207,10 +211,14 @@ public:
     auto *open = new QPushButton(translate("Open Scene Copy"), widget);
     open->setToolTip(
         translate("Open a fresh copy in this project's scenes folder."));
-    layout->addWidget(new LibraryTree(snap, hint, open, widget));
+    auto *tree = new LibraryTree(snap, hint, open, widget);
+    layout->addWidget(tree);
     layout->addWidget(hint);
     layout->addWidget(snap);
     layout->addWidget(open);
+    widget->setFocusProxy(tree);
+    QWidget::setTabOrder(tree, snap);
+    QWidget::setTabOrder(snap, open);
     panel->setWidget(widget);
     panel->setWindowTitle(translate("3D Library"));
     panel->allowMultipleInstances(false);

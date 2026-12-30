@@ -169,11 +169,21 @@ int chooseAMPaintSurface(QWidget *parent, const otam::Document &document,
   info->setWordWrap(true);
   grid->addWidget(info, 0, 0, 1, 2);
   auto *angle = new QComboBox;
+  angle->setObjectName("AMPaintMappingView");
+  angle->setAccessibleName(QObject::tr("Model view"));
+  angle->setToolTip(QObject::tr("Choose which side of the model to inspect."));
   angle->addItems({QObject::tr("Model — Front"), QObject::tr("Model — Right"),
                    QObject::tr("Model — Back"), QObject::tr("Model — Left"),
                    QObject::tr("Model — Top"), QObject::tr("Model — Bottom")});
   grid->addWidget(angle, 1, 0);
   auto *size = new QComboBox;
+  size->setObjectName("AMPaintResolution");
+  size->setAccessibleName(QObject::tr("Paint surface resolution"));
+  size->setToolTip(
+      savedResolution
+          ? QObject::tr("The existing paint surface has a fixed resolution.")
+          : QObject::tr("Choose the texture size shared by all exposures of "
+                        "this level."));
   for (const int n : {1024, 2048, 4096})
     size->addItem(QObject::tr("OT3D surface — %1 × %1").arg(n), n);
   size->setCurrentIndex(
@@ -182,11 +192,19 @@ int chooseAMPaintSurface(QWidget *parent, const otam::Document &document,
   grid->addWidget(size, 1, 1);
 
   auto *selection = new QSpinBox;
+  selection->setObjectName("AMPaintPatch");
+  selection->setAccessibleName(QObject::tr("Patch number"));
+  selection->setToolTip(QObject::tr(
+      "Enter a patch number to highlight it on the model and its texture."));
   selection->setPrefix(QObject::tr("Patch "));
   selection->setRange(0, std::max(0, count - 1));
   selection->setEnabled(count > 0);
   auto *modelView = new PatchView(selection);
   auto *atlasView = new PatchView(selection);
+  modelView->setObjectName("AMPaintModelMap");
+  modelView->setAccessibleName(QObject::tr("Model patch preview"));
+  atlasView->setObjectName("AMPaintTextureMap");
+  atlasView->setAccessibleName(QObject::tr("Texture patch preview"));
   grid->addWidget(modelView, 2, 0, Qt::AlignCenter);
   grid->addWidget(atlasView, 2, 1, Qt::AlignCenter);
   grid->addWidget(selection, 3, 0);

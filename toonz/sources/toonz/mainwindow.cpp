@@ -2208,9 +2208,10 @@ void MainWindow::defineActions() {
                        "new_scene");
   createMenuFileAction(MI_LoadScene, QT_TR_NOOP("&Load Scene..."), "Ctrl+L",
                        "load_scene");
-  createMenuFileAction(MI_ReloadScene, QT_TR_NOOP("Reload"), "");
-  createMenuFileAction(MI_SaveAll, QT_TR_NOOP("&Save All"), "Ctrl+S",
-                       "saveall");
+  createMenuFileAction(MI_SaveAll, QT_TR_NOOP("&Save All"), "Ctrl+S", "saveall")
+      ->setToolTip(tr("Save the scene and all modified levels and palettes."));
+  createMenuFileAction(MI_ReloadScene, QT_TR_NOOP("Reload"), "")
+      ->setToolTip(tr("Reopen the current scene from disk."));
   createMenuFileAction(MI_SaveScene, QT_TR_NOOP("&Save Scene Only"),
                        "Ctrl+Shift+S", "save_scene");
   createMenuFileAction(MI_SaveSceneAs, QT_TR_NOOP("&Save Scene As..."), "",

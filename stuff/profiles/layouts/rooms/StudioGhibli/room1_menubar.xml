@@ -1,21 +1,21 @@
 <menubar>
   <menu title="File">
+    <command>MI_NewScene</command>
+    <command>MI_LoadScene</command>
+    <command>MI_SaveAll</command>
+    <command>MI_ReloadScene</command>
+    <command>MI_SaveScene</command>
+    <command>MI_SaveSceneAs</command>
+    <command>MI_OpenRecentScene</command>
+    <command>MI_RevertScene</command>
+    <separator/>
     <command>MI_LoadLevel</command>
     <command>MI_LoadFolder</command>
     <command>MI_SaveLevelAs</command>
     <command>MI_ExportLevel</command>
     <command>MI_OpenRecentLevel</command>
     <separator/>
-    <command>MI_LoadScene</command>
-    <command>MI_SaveScene</command>
-    <command>MI_SaveSceneAs</command>
-    <command>MI_SaveAll</command>
-    <command>MI_OpenRecentScene</command>
-    <command>MI_RevertScene</command>
-    <separator/>
     <command>MI_ConvertFileWithInput</command>
-    <separator/>
-    <command>MI_NewScene</command>
     <separator/>
     <command>MI_Quit</command>
   </menu>
@@ -62,6 +62,7 @@
   </menu>
   <menu title="Windows">
     <command>MI_OpenFileBrowser</command>
+    <command>MI_OpenPrimitiveLibrary</command>
     <command>MI_OpenStyleControl</command>
     <command>MI_OpenComboViewer</command>
     <command>MI_OpenXshView</command>
@@ -89,6 +90,8 @@
     <command>MI_SceneSettings</command>
     <menu title="View">
       <command>MI_ViewCamera</command>
+      <command>MI_3DWireframe</command>
+      <command>MI_Frame3DGroupCamera</command>
       <command>MI_ViewTable</command>
       <command>MI_FieldGuide</command>
       <command>MI_SafeArea</command>

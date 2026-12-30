@@ -7,11 +7,9 @@
 #include <QToolBar>
 #include <QMenuBar>
 #include <QFrame>
-#include <map>
 
 #include "toonzqt/lineedit.h"
 
-#include <QUrl>
 #include <QStackedWidget>
 #include <QContextMenuEvent>
 
@@ -20,9 +18,6 @@ class QMenuBar;
 class QAction;
 class QMenu;
 class TFilePath;
-class QPainterEvent;
-class QHBoxLayout;
-class SubXsheetRoomTabContainer;
 class QCheckBox;
 class QXmlStreamReader;
 
@@ -68,79 +63,11 @@ signals:
 };
 
 //-----------------------------------------------------------------------------
-/*
-class SubSheetBar final : public QFrame
-{
-  Q_OBJECT
-
-  QColor m_parentBgColor;
-
-  Q_PROPERTY(QColor ParentBGColor READ getParentBGColor WRITE setParentBGColor)
-
-  void setParentBGColor(const QColor& color) {m_parentBgColor = color;}
-  QColor getParentBGColor() const { return m_parentBgColor; }
-
-  bool m_mouseOverArrow;
-  QPoint m_arrowPosition;
-  QSize m_arrowSize;
-
-  // Offset used to draw the subsheet in the bottom of the widget
-  int m_pixmapYOffset;
-  int m_pixmapXOffset;
-
-public:
-  SubSheetBar(QWidget *parent);
-  ~SubSheetBar();
-
-protected:
-
-  void paintArrow(QPainter &p, int sceneLevel);
-        int getDelta(const QPoint &pos);
-  void paintEvent(QPaintEvent *);
-  void mousePressEvent(QMouseEvent *event);
-  void mouseMoveEvent(QMouseEvent *event);
-
-};
-
-//-----------------------------------------------------------------------------
-
-#ifdef MACOSX
-class MenuBarWhiteLine final : public QFrame
-{
-  Q_OBJECT
-public:
-  MenuBarWhiteLine(QWidget *parent = 0);
-protected:
-  void paintEvent(QPaintEvent *event);
-};
-#else
-class MenuBarWhiteLine final : public QMenuBar
-{
-public:
-  MenuBarWhiteLine(QWidget *parent = 0);
-protected:
-  void paintEvent(QPaintEvent *event);
-};
-#endif
-*/
-//-----------------------------------------------------------------------------
-
-class UrlOpener final : public QObject {
-  Q_OBJECT
-  QUrl m_url;
-
-public:
-  UrlOpener(const QUrl &url) : m_url(url) {}
-
-public slots:
-  void open();
-};
-
-//-----------------------------------------------------------------------------
 /*-- モジュールごとにMenubarの内容を切り替える --*/
 class StackedMenuBar final : public QStackedWidget {
   Q_OBJECT
 
+  void addSceneActions(QMenu *menu);
   QMenuBar *createCleanupMenuBar();
   QMenuBar *createPltEditMenuBar();
   QMenuBar *createInknPaintMenuBar();

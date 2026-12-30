@@ -2,7 +2,7 @@
 
 1. In the main Xsheet, expose two drawings in separate columns. Overlap them
    and give them different Z positions. Keep both preview eyes on.
-2. Choose **File → Export Deep EXR**. Pick the current frame or a range of
+2. Choose **File → Export → Export Deep EXR**. Pick the current frame or a range of
    Xsheet rows. The range uses the start, end and step from Output Settings,
    defaulting to the scene length. Rows are evaluated at scene time without
    applying output time stretch. The current camera supplies the resolution.
