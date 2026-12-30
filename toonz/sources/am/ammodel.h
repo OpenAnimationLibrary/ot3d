@@ -210,6 +210,8 @@ Matrix scaling(double x, double y, double z);
 Matrix rotation(double xDegrees, double yDegrees, double zDegrees);
 Matrix rotation(const Quaternion &quaternion);
 Vec3 transform(const Matrix &matrix, const Vec3 &point);
+// Only for private working meshes. A failed transform may be partial.
+void transformInPlace(Mesh &mesh, const Matrix &matrix);
 Mesh transformed(const Mesh &mesh, const Matrix &matrix);
 // Clip to z < cameraZ + focus - nearPlane before perspective projection.
 // Input/output XY use stage coordinates, not pixels. Z stores reciprocal camera
@@ -219,10 +221,12 @@ Mesh projected(const Mesh &mesh, double cameraX, double cameraY, double cameraZ,
 // Optical camera pose, looking along local -Z. imageToStage embeds the
 // legacy output-plane affine so the downstream OT camera affine is applied
 // exactly once. It must preserve depth (the Z coordinate). Smooth shading
-// normals remain in world space after projection.
+// normals remain in world space after projection. If requested, sourceFaces
+// receives the input triangle index for each output triangle after clipping.
 Mesh projected(const Mesh &mesh, const Matrix &cameraToWorld,
                const Matrix &imageToStage, double focus = 1000.0,
-               double nearPlane = 1.0);
+               double nearPlane                      = 1.0,
+               std::vector<std::size_t> *sourceFaces = nullptr);
 // Tile-local triangle rasterization. Larger z is closer. Transparent
 // background. Capacity and finite-coordinate validation are applied before
 // writing pixels.

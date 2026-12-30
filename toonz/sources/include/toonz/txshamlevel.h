@@ -133,7 +133,8 @@ private:
   bool updatePaletteColorsLocked();
   std::map<int, TPixel32> paletteColorOverridesLocked(
       const TPalette &palette) const;
-  bool updateRenderMeshLocked(const TPalette &palette) const;
+  bool updateRenderMeshLocked(const TPalette &palette,
+                              bool deferPalette = false) const;
   std::shared_ptr<const otam::Mesh> meshWithColorsLocked(
       const std::shared_ptr<const otam::Mesh> &mesh,
       const std::map<int, TPixel32> &overrides) const;
@@ -176,13 +177,16 @@ public:
   bool removePaintSurface(const std::string &sourceRevision);
   std::shared_ptr<const otam::Mesh> mesh() const;
   std::shared_ptr<const otam::Mesh> renderMesh(int frame = 0) const;
+  // Queued renders keep RGBA overrides on the captured cage pose. The
+  // shared mesh stays in source colors until the worker places it.
   std::shared_ptr<const otam::Mesh> renderMesh(
       int frame, const std::shared_ptr<const otam::Action> &action,
       double seconds, const std::vector<otam::PlasticBone> &bones = {},
       const std::shared_ptr<const otam::BoneAnimation> &animation = {},
       double boneFrame = 0, AMLevelCagePose *cagePose = nullptr,
       const AMSculptBinding *binding                 = nullptr,
-      std::shared_ptr<const otam::Model> *posedModel = nullptr) const;
+      std::shared_ptr<const otam::Model> *posedModel = nullptr,
+      bool deferPalette                              = false) const;
   TPalette *getPalette() const { return m_palette.getPointer(); }
   // Called on the UI thread after palette edits. Renderers use the snapshot.
   bool updatePaletteColors();

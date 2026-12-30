@@ -1338,18 +1338,21 @@ static void transformTriangle(Triangle &t, const Matrix &m,
   if (t.hasNormals)
     for (auto &n : t.normals) n = transformNormal(*normalMatrix, n);
 }
-Mesh transformed(const Mesh &mesh, const Matrix &m) {
-  Mesh out = mesh;
+void transformInPlace(Mesh &mesh, const Matrix &m) {
   const auto normalMatrix = normalTransform(mesh, m);
-  for (auto &t : out.triangles) transformTriangle(t, m, normalMatrix);
-  for (auto &spline : out.splines)
+  for (auto &t : mesh.triangles) transformTriangle(t, m, normalMatrix);
+  for (auto &spline : mesh.splines)
     for (auto &curve : spline.curves)
       for (auto &p : curve.points) p = transform(m, p);
+}
+Mesh transformed(const Mesh &mesh, const Matrix &m) {
+  Mesh out = mesh;
+  transformInPlace(out, m);
   return out;
 }
 static Mesh projectTriangles(const Mesh &mesh, double cx, double cy, double cz,
-                             double focus, double nearPlane,
-                             const Matrix *view) {
+                             double focus, double nearPlane, const Matrix *view,
+                             std::vector<std::size_t> *sourceFaces = nullptr) {
   if (!std::isfinite(cx) || !std::isfinite(cy) || !std::isfinite(cz) ||
       !std::isfinite(focus) || !std::isfinite(nearPlane) || focus <= 0 ||
       nearPlane <= 0)
@@ -1361,8 +1364,12 @@ static Mesh projectTriangles(const Mesh &mesh, double cx, double cy, double cz,
   out.paint            = mesh.paint;
   out.adjoiningPatches = mesh.adjoiningPatches;
   out.triangles.reserve(mesh.triangles.size());
+  if (sourceFaces) {
+    sourceFaces->clear();
+    sourceFaces->reserve(mesh.triangles.size());
+  }
   const double zLimit = focus + cz - nearPlane;
-  const auto project  = [&](const Triangle &t) {
+  const auto project  = [&](const Triangle &t, std::size_t sourceFace) {
     // Clipping a triangle against a single plane emits at most four vertices.
     // Interpolate attributes before projection, using the same edge weight.
     std::array<Vec3, 4> polygon, normals;
@@ -1395,7 +1402,7 @@ static Mesh projectTriangles(const Mesh &mesh, double cx, double cy, double cz,
       p[1]           = cy + (p[1] - cy) * s;
       p[2]           = focus / std::max(nearPlane, focus + cz - p[2]);
     }
-    for (std::size_t i = 1; i + 1 < count; ++i)
+    for (std::size_t i = 1; i + 1 < count; ++i) {
       out.triangles.push_back({{{polygon[0], polygon[i], polygon[i + 1]}},
                                t.color,
                                t.patch,
@@ -1405,17 +1412,21 @@ static Mesh projectTriangles(const Mesh &mesh, double cx, double cy, double cz,
                                t.illumination,
                                t.opacity,
                                {{uv[0], uv[i], uv[i + 1]}}});
+      if (sourceFaces) sourceFaces->push_back(sourceFace);
+    }
   };
   if (view) {
     // Only the clipped faces survive projection. Transform one at a time
     // instead of duplicating all the faces and splines in camera space.
     const auto normalMatrix = normalTransform(mesh, *view);
-    for (auto triangle : mesh.triangles) {
+    for (std::size_t i = 0; i < mesh.triangles.size(); ++i) {
+      auto triangle = mesh.triangles[i];
       transformTriangle(triangle, *view, normalMatrix);
-      project(triangle);
+      project(triangle, i);
     }
   } else {
-    for (const auto &triangle : mesh.triangles) project(triangle);
+    for (std::size_t i = 0; i < mesh.triangles.size(); ++i)
+      project(mesh.triangles[i], i);
   }
   return out;
 }
@@ -1424,12 +1435,14 @@ Mesh projected(const Mesh &mesh, double cx, double cy, double cz, double focus,
   return projectTriangles(mesh, cx, cy, cz, focus, nearPlane, nullptr);
 }
 Mesh projected(const Mesh &mesh, const Matrix &cameraToWorld,
-               const Matrix &imageToStage, double focus, double nearPlane) {
+               const Matrix &imageToStage, double focus, double nearPlane,
+               std::vector<std::size_t> *sourceFaces) {
   // Reuse the proven near-plane clipper with the optical origin moved to the
   // legacy focus coordinate; projection still happens only after view rotation.
   const auto worldNormalMatrix = inverse(cameraToWorld);
   const auto view = multiply(translation(0, 0, focus), worldNormalMatrix);
-  auto result     = projectTriangles(mesh, 0, 0, 0, focus, nearPlane, &view);
+  auto result =
+      projectTriangles(mesh, 0, 0, 0, focus, nearPlane, &view, sourceFaces);
   for (auto &t : result.triangles) {
     for (auto &p : t.vertices) p = transform(imageToStage, p);
     // Screen positions belong to the image plane; shading normals remain in
