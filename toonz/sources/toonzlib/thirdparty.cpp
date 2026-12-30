@@ -11,7 +11,7 @@
 #include <QCoreApplication>
 #include <QEventLoop>
 #include <QTimer>
-#include <QRegularExpression>
+#include <QFileInfo>
 #include <QDir>
 
 namespace ThirdParty {
@@ -62,15 +62,21 @@ void getFFmpegAudioSupported(QStringList &exts) {
 
 //-----------------------------------------------------------------------------
 
-bool findFFmpeg(QString dir) {
-  // Relative path
-  if (dir.isEmpty() || dir.at(0) == ".") {
-    dir = QCoreApplication::applicationDirPath() + "/" + dir;
-  }
+// Detection and both launchers must interpret a portable path identically.
+// An empty preference can match tools next to the application.
+static QString ffmpegFolder(const QString &dir) {
+  if (dir.isEmpty()) return QCoreApplication::applicationDirPath();
+  if (dir.startsWith('.'))
+    return QDir(QCoreApplication::applicationDirPath()).absoluteFilePath(dir);
+  return dir;
+}
 
-  // Check if both executables exist
-  return TSystem::doesExistFileOrLevel(TFilePath(dir + FFMPEG_EXE)) &&
-         TSystem::doesExistFileOrLevel(TFilePath(dir + FFPROBE_EXE));
+bool findFFmpeg(QString dir) {
+  const auto folder = ffmpegFolder(dir);
+  const QFileInfo encoder(folder + FFMPEG_EXE);
+  const QFileInfo probe(folder + FFPROBE_EXE);
+  return encoder.isFile() && encoder.isExecutable() && probe.isFile() &&
+         probe.isExecutable();
 }
 
 //-----------------------------------------------------------------------------
@@ -82,49 +88,21 @@ bool checkFFmpeg() {
 
 //-----------------------------------------------------------------------------
 
-QString autodetectFFmpegViaPath() {
-  QString command;
-  QStringList arguments;
-
+static QString autodetectFFmpegViaPath() {
+  // An earlier standalone encoder must not hide a complete installation.
+  // Never combine tools from different directories or probe the working
+  // directory.
+  const auto paths = qEnvironmentVariable("PATH").split(QDir::listSeparator(),
+                                                        Qt::SkipEmptyParts);
+  for (auto path : paths) {
 #ifdef _WIN32
-  command = "where";
-  arguments << "ffmpeg";
-#else
-  command = "which";
-  arguments << "ffmpeg";
+    if (path.size() >= 2 && path.startsWith('"') && path.endsWith('"'))
+      path = path.mid(1, path.size() - 2);
 #endif
-
-  QProcess process;
-  process.start(command, arguments);
-
-  if (!process.waitForFinished(3000)) {
-    if (process.state() == QProcess::Running) {
-      process.terminate();
-      process.waitForFinished(500);
-    }
-    return "";
+    path = QDir::fromNativeSeparators(path);
+    if (QDir::isAbsolutePath(path) && findFFmpeg(path)) return path;
   }
-
-  if (process.exitCode() != 0) {
-    return "";
-  }
-
-  QString output = QString::fromUtf8(process.readAllStandardOutput()).trimmed();
-
-  QStringList paths =
-      output.split(QRegularExpression("[\\n\\r]+"), Qt::SkipEmptyParts);
-
-  if (!paths.isEmpty()) {
-    QString fullPath = paths.first().trimmed();
-
-    QString pathDir = QFileInfo(fullPath).dir().path();
-
-    if (findFFmpeg(pathDir)) {
-      return pathDir;
-    }
-  }
-
-  return "";
+  return {};
 }
 
 QString autodetectFFmpeg() {
@@ -178,21 +156,13 @@ void setFFmpegTimeout(int secs) {
 //-----------------------------------------------------------------------------
 
 void runFFmpeg(QProcess &process, const QStringList &arguments) {
-  QString dir = Preferences::instance()->getFfmpegPath();
-  if (dir.at(0) == '.')  // Relative path
-    dir = QCoreApplication::applicationDirPath() + "/" + dir;
-
-  process.start(dir + FFMPEG_EXE, arguments);
+  process.start(ffmpegFolder(getFFmpegDir()) + FFMPEG_EXE, arguments);
 }
 
 //-----------------------------------------------------------------------------
 
 void runFFprobe(QProcess &process, const QStringList &arguments) {
-  QString dir = Preferences::instance()->getFfmpegPath();
-  if (dir.at(0) == '.')  // Relative path
-    dir = QCoreApplication::applicationDirPath() + "/" + dir;
-
-  process.start(dir + FFPROBE_EXE, arguments);
+  process.start(ffmpegFolder(getFFmpegDir()) + FFPROBE_EXE, arguments);
 }
 
 //-----------------------------------------------------------------------------
