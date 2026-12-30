@@ -312,8 +312,11 @@ void readBoneSegment(const Document &d, const SourceNode &node, Model &model,
     bone.path              = parentBone.path;
     if (!start)
       start = transform(inverse(parentBone.inverseBind), parentBone.tip);
+  } else if (!start) {
+    // Animation:Master can omit Start for a root at the model origin.
+    start = Vec3{};
   }
-  if (bone.name.empty() || !start || !orientation || (!end && !boneLength))
+  if (bone.name.empty() || !orientation || (!end && !boneLength))
     fail("incomplete bone rest transform");
   if (boneLength && (*boneLength < 0 || *boneLength > 2e9))
     fail("bone length exceeds limit");
