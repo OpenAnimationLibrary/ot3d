@@ -264,6 +264,36 @@ jobs:
           xcopy toonz\build\Opentoonz artifact\ /E /H /Y
         shell: cmd
 
+      - name: Check the portable archive for duplicate FFmpeg components
+        shell: python
+        run: |
+          from pathlib import Path
+          import re
+
+          root = Path("artifact")
+          if not (root / "OpenToonz.exe").is_file():
+              raise SystemExit("Missing staged Windows application")
+          components = {}
+          total = 0
+          for path in root.rglob("*"):
+              if not path.is_file():
+                  continue
+              name = path.name.lower()
+              tool = re.fullmatch(r"(ffmpeg|ffprobe|ffplay)(?:[-_].+)?\.exe", name)
+              library = re.fullmatch(
+                  r"(?:lib)?(avcodec|avdevice|avfilter|avformat|avutil|postproc|swresample|swscale)"
+                  r"(?:[-_].+)?\.dll", name)
+              if not (tool or library):
+                  continue
+              component = (tool or library).group(1)
+              size = path.stat().st_size
+              total += size
+              print(path.relative_to(root), size, "bytes")
+              if component in components:
+                  raise SystemExit(f"Duplicate FFmpeg component: {components[component]} and {path}")
+              components[component] = path
+          print(f"Staged FFmpeg components: {len(components)}, {total} bytes")
+
       # Upload the generated artifact
       - name: Upload Artifact
         uses: actions/upload-artifact@v6

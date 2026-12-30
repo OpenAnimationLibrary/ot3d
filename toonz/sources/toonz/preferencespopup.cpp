@@ -2045,11 +2045,11 @@ QWidget* PreferencesPopup::createCodecPage() {
   QGridLayout* lay = new QGridLayout();
   setupLayout(lay);
 
-  putLabel(tr("OpenToonz can use FFmpeg for additional file formats.\n") +
-               tr("FFmpeg is not bundled with OpenToonz.\n") +
-               tr("Please provide the path where FFmpeg is located on your "
-                  "computer."),
-           lay);
+  putLabel(
+      tr("OT3D uses an external FFmpeg installation for additional formats.\n"
+         "Choose one folder containing both ffmpeg and ffprobe.\n"
+         "Restart OT3D after changing the folder."),
+      lay);
   insertUI(ffmpegPath, lay);
 
   putLabel(tr("Number of seconds to wait for FFmpeg to complete processing the "

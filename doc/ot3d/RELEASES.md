@@ -92,6 +92,25 @@ The application About/version text must visibly include `OT3D Experimental` for 
 and beta builds. A broader rename of executables, bundles, settings keys, and file
 associations is a separate packaging project, not a documentation-only change.
 
+## FFmpeg in Windows portable builds
+
+The Windows ZIP uses an external FFmpeg installation. One folder can serve
+multiple OT3D versions. In **File → Preferences → Decoder/Encoder**, set
+**FFmpeg Path** to the folder containing both `ffmpeg.exe` and `ffprobe.exe`,
+then restart OT3D. The encoder converts video and audio. The probe reads
+metadata such as frame rate and dimensions. Both programs are needed.
+
+The application checks a configured location first. With an empty setting,
+it also checks beside the application. Automatic discovery skips incomplete
+folders on PATH and checks portable `ffmpeg` and `ffmpeg/bin` locations.
+Use an explicit folder to share the same installation with Task Rendering.
+
+Windows CI reports the size and location of any FFmpeg tools or runtime
+libraries in the staged application and rejects duplicate components.
+For a release check, run once without external tools and render a PNG
+sequence. With the external pair configured, export a short MP4, reopen it
+and check the duration, frame rate and sound.
+
 ## Release gates
 
 A maintainer may cut a pre-release only when:
