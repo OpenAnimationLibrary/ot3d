@@ -224,13 +224,24 @@ jobs:
           
           REM Deploy Qt dependencies
           "%QT_PATH%\bin\windeployqt.exe" Opentoonz\Opentoonz.exe --opengl
+          if errorlevel 1 exit /b 1
           
-          del /Q Opentoonz\*.pdb  REM Remove .pdb files
-          del /Q Opentoonz\vc_redist.x64.exe REM Remove vc_redist.x64.exe file
-          
-          REM Create portablestuff directory and copy stuff folder
-          mkdir Opentoonz\portablestuff
+          REM Limit cleanup to build products in the portable staging folder.
+          for %%E in (pdb lib exp ilk iobj ipdb) do (
+            if exist Opentoonz\*.%%E del /Q Opentoonz\*.%%E
+            if exist Opentoonz\*.%%E exit /b 1
+          )
+          if exist Opentoonz\vc_redist.x64.exe del /Q Opentoonz\vc_redist.x64.exe
+
           xcopy /Y /E /I ..\..\stuff .\Opentoonz\portablestuff
+          if errorlevel 1 exit /b 1
+          REM Ship the compiled themes and assets without the LESS authoring tree.
+          set "themes=Opentoonz\portablestuff\config\qss"
+          if exist "%themes%\Default\less" rmdir /S /Q "%themes%\Default\less"
+          if exist "%themes%\Default\less" exit /b 1
+          for /D %%D in (..\..\stuff\config\qss\*) do (
+            if exist "%%D\%%~nxD.qss" if not exist "%themes%\%%~nxD\%%~nxD.qss" exit /b 1
+          )
         shell: cmd
 
       - name: Test packaged GLB Model FX rendering
