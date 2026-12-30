@@ -19,6 +19,7 @@
 #include "liverender.h"
 #include "toonz/amlevelrender.h"
 #include "toonz/txshamlevel.h"
+#include "toonz/txshglblevel.h"
 #include "toonz/txshlevelcolumn.h"
 #include "toonz/toonzscene.h"
 #include "toonz/txsheet.h"
@@ -363,14 +364,29 @@ void queuedModelSnapshots(const TFilePath &path) {
   check(level->setPaintPixels(pixels, revision), "paint queued model");
   const auto paint = level->paintedSurface();
 
+  const auto glbPath  = path.getParentDir() + TFilePath("queued.glb");
+  const auto writeGlb = [&](float offset) {
+    QFile file(glbPath.getQString());
+    const auto bytes = triangleGlb(offset, true);
+    check(file.open(QIODevice::WriteOnly) &&
+              file.write(reinterpret_cast<const char *>(bytes.data()),
+                         qint64(bytes.size())) == qint64(bytes.size()),
+          "write queued GLB fixture");
+  };
+  writeGlb(0);
+  auto *glbLevel = scene.loadLevel(glbPath);
+  auto *glb      = glbLevel ? glbLevel->getGlbLevel() : nullptr;
+  check(glb && glb->geometry(), "load queued GLB fixture");
+  const std::weak_ptr<const otglb::ViewerGeometry> compact = glb->geometry();
+
   // MovieRenderer queues the whole range before evaluating any frame.
   // Vary placement on every column so a cache of static poses cannot hide
   // a full transformed mesh retained per frame.
-  constexpr int columns = 3, last = 200;
+  constexpr int amColumns = 3, columns = amColumns + 2, last = 239;
   for (int col = 0; col < columns; ++col) {
+    const TXshCell cell(col < amColumns ? loaded : glbLevel, TFrameId(1));
     for (int row = 0; row <= last; ++row)
-      check(sheet->setCell(row, col, TXshCell(level, TFrameId(1))),
-            "expose queued model");
+      check(sheet->setCell(row, col, cell), "expose queued model");
     auto *object = sheet->getStageObject(TStageObjectId::ColumnId(col));
     set(object, TStageObject::T_X, col - 1.);
     set(object, TStageObject::T_X, col - 0.25, last / 2);
@@ -384,13 +400,16 @@ void queuedModelSnapshots(const TFilePath &path) {
   };
   const auto local = level->renderMesh(0);
   check(local && !local->triangles.empty() && paint, "queued source mesh");
-  const auto owners = local.use_count();
+  const auto owners    = local.use_count();
+  const auto glbOwners = compact.use_count();
   std::vector<TFxP> queue;
   for (int row = 0; row <= last; ++row)
     for (int col = 0; col < columns; ++col) queue.push_back(build(row, col));
-  check(local.use_count() >= owners + int(queue.size()) &&
+  check(local.use_count() >= owners + (last + 1) * amColumns &&
             level->renderMesh(last) == local,
         "queued frames did not share the immutable local mesh");
+  check(compact.use_count() >= glbOwners + (last + 1) * (columns - amColumns),
+        "queued GLB instances did not share compact Viewer geometry");
   const auto render = [](const TFxP &fx, int row) {
     auto *source = dynamic_cast<T3DRenderSource *>(fx.getPointer());
     check(source, "queued model lost its 3D source");
@@ -401,8 +420,8 @@ void queuedModelSnapshots(const TFilePath &path) {
   for (int row : {last, 0, last / 2})
     for (int col = 0; col < columns; ++col) {
       const auto result = render(queue[row * columns + col], row);
-      equal(*prepareAMLevelGeometry(sheet, col, row, true), *result);
-      const auto world = prepareAMLevelGeometry(sheet, col, row, false);
+      equal(*prepareNativeModelGeometry(sheet, col, row, true), *result);
+      const auto world = prepareNativeModelGeometry(sheet, col, row, false);
       for (int axis = 0; axis < 3; ++axis) {
         double lo = world->triangles.front().vertices[0][axis], hi = lo;
         for (const auto &face : world->triangles)
@@ -413,10 +432,21 @@ void queuedModelSnapshots(const TFilePath &path) {
         nearlyEqual((*result->worldBounds)[axis], lo);
         nearlyEqual((*result->worldBounds)[axis + 3], hi);
       }
-      check(result->paint == paint, "queued model lost patch paint");
+      check(result->paint == (col < amColumns ? paint : nullptr),
+            "queued model lost or inherited patch paint");
     }
 
   const TRenderSettings settings;
+  {
+    auto face = std::make_shared<otam::Mesh>();
+    face->triangles.push_back(local->triangles.front());
+    auto other = std::make_shared<otam::Mesh>(*face);
+    ++other->triangles.front().colorGroup;
+    TRasterFxP first  = makeAMLevelRenderFx(face);
+    TRasterFxP second = makeAMLevelRenderFx(other);
+    check(first->getAlias(0, settings) != second->getAlias(0, settings),
+          "model alias ignored the palette group of a face");
+  }
   constexpr int middle = last / 2, index = middle * columns + 1;
   const auto alias = queue[index]->getAlias(middle, settings);
   check(alias == build(middle, 1)->getAlias(middle, settings) &&
@@ -425,10 +455,70 @@ void queuedModelSnapshots(const TFilePath &path) {
         "queued model alias ignored placement or changed on rebuild");
   TFxP clone          = queue[index]->clone(false);
   const auto expected = prepareAMLevelGeometry(sheet, 1, middle, true);
-  queue.clear();
+  {
+    const int i    = middle * columns + amColumns;
+    const auto key = queue[i]->getAlias(middle, settings);
+    check(key == build(middle, amColumns)->getAlias(middle, settings) &&
+              key != queue[i + 1]->getAlias(middle, settings) &&
+              key != queue[amColumns]->getAlias(0, settings),
+          "GLB alias ignored placement or changed on rebuild");
+    TFxP saved = queue[i]->clone(false);
+    const auto before =
+        prepareNativeModelGeometry(sheet, amColumns, middle, true);
+    queue.clear();
+    writeGlb(2);
+    glb->load();
+    check(!compact.expired() &&
+              key != build(middle, amColumns)->getAlias(middle, settings),
+          "GLB reload lost queued geometry or reused its alias");
+    set(sheet->getStageObject(TStageObjectId::ColumnId(amColumns)),
+        TStageObject::T_X, 8., middle);
+    const auto result = render(saved, middle);
+    equal(*before, *result);
+    check(!result->triangles.empty() &&
+              result->triangles[0].color == before->triangles[0].color &&
+              saved->getAlias(middle, settings) == key,
+          "GLB clone changed after source reload and placement edit");
+  }
+  check(compact.expired(), "released GLB snapshots retained old geometry");
   check(level->removePaintSurface(revision) &&
             build(middle, 1)->getAlias(middle, settings) != alias,
         "queued model alias ignored paint removal");
+
+  // Color-only animation must not hold a fully recolored triangle array
+  // per frame. The Viewer still needs its ordinary colored mesh on demand.
+  const auto unkeyed = build(last, 1)->getAlias(last, settings);
+  auto *palette      = level->getPalette();
+  palette->setKeyframe(2, 0);
+  palette->getStyle(2)->setMainColor(TPixel32(0, 0, 255, 128));
+  palette->setKeyframe(2, last);
+  check(level->updatePaletteColors(), "set queued palette keys");
+  for (int row = 0; row <= last; ++row) queue.push_back(build(row, 1));
+  check(local.use_count() >= last + 1 &&
+            queue.back()->getAlias(last, settings) != unkeyed,
+        "queued palette keys duplicated geometry or lost cache identity");
+  const otam::Color blue{{0, 0, 1}};
+  check(level->renderMesh(last)->triangles.front().color == blue,
+        "same-frame Viewer lost the deferred palette");
+  auto proxy =
+      prepareNativeModelProxy(sheet, 1, last, false, TDimension(256, 144));
+  check(level->renderMesh(0) == local, "palette keys changed rest geometry");
+  const auto colorful = render(queue.back(), last);
+  check(colorful->triangles.front().color == blue && colorful->sampleShader &&
+            render(queue.front(), 0)->triangles.front().color ==
+                local->triangles.front().color,
+        "out-of-order queued palette mismatch");
+  nearlyEqual(colorful->sampleShader(0, {{1, 0, 0}}).alpha, 128. / 255);
+  check(bool(proxy), "missing queued proxy");
+  const auto image = proxy();
+  bool bluePixel   = false;
+  for (int y = 0; y < image->getLy(); ++y)
+    for (int x = 0; x < image->getLx(); ++x) {
+      const auto &pixel = image->pixels(y)[x];
+      bluePixel |= pixel.m == 128 && pixel.b == 128 && !pixel.r && !pixel.g;
+    }
+  check(bluePixel, "proxy lost queued palette or opacity");
+  queue.clear();
   set(sheet->getStageObject(TStageObjectId::ColumnId(1)), TStageObject::T_X, 6.,
       middle);
   set(sheet->getStageObject(sheet->getStageObjectTree()->getCurrentCameraId()),

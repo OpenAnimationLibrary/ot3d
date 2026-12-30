@@ -815,10 +815,14 @@ std::map<int, TPixel32> TXshAMLevel::paletteColorOverridesLocked(
   return overrides;
 }
 
-bool TXshAMLevel::updateRenderMeshLocked(const TPalette &palette) const {
+bool TXshAMLevel::updateRenderMeshLocked(const TPalette &palette,
+                                         bool deferPalette) const {
   auto overrides = paletteColorOverridesLocked(palette);
   if (overrides == m_colorOverrides) return false;
-  m_renderMesh     = meshWithColorsLocked(m_mesh, overrides);
+  if (deferPalette && !overrides.empty())
+    m_renderMesh.reset();
+  else
+    m_renderMesh = meshWithColorsLocked(m_mesh, overrides);
   m_colorOverrides = std::move(overrides);
   return true;
 }
@@ -889,13 +893,18 @@ std::shared_ptr<const otam::Mesh> TXshAMLevel::renderMesh(
     double seconds, const std::vector<otam::PlasticBone> &bones,
     const std::shared_ptr<const otam::BoneAnimation> &animation,
     double boneFrame, AMLevelCagePose *cagePose, const AMSculptBinding *binding,
-    std::shared_ptr<const otam::Model> *posedModel) const {
+    std::shared_ptr<const otam::Model> *posedModel, bool deferPalette) const {
   std::lock_guard<std::mutex> lock(m_mutex);
+  deferPalette = deferPalette && cagePose && m_editableModel;
   if (m_renderPalette && m_renderPalette->getFrame() != frame) {
     m_renderPalette->setFrame(frame);
-    updateRenderMeshLocked(*m_renderPalette);
+    updateRenderMeshLocked(*m_renderPalette, deferPalette);
   }
+  // A Viewer request can follow a queued sample at the very same frame.
+  if (!deferPalette && !m_renderMesh && m_mesh)
+    m_renderMesh = meshWithColorsLocked(m_mesh, m_colorOverrides);
   if (!m_editableModel) return m_renderMesh;
+  const auto base = deferPalette ? m_mesh : m_renderMesh;
 
   const bool sampleAction = action && !action->channels.empty() && seconds >= 0;
   if (sampleAction) sampleActionLocked(action, seconds);
@@ -967,8 +976,9 @@ std::shared_ptr<const otam::Mesh> TXshAMLevel::renderMesh(
     if (cagePose) cagePose->sculpt = m_deformationSample.sculpt;
     if (m_deformationSample.mesh) {
       if (posedModel) *posedModel = m_deformationSample.model;
-      auto mesh =
-          meshWithColorsLocked(m_deformationSample.mesh, m_colorOverrides);
+      auto mesh = deferPalette ? m_deformationSample.mesh
+                               : meshWithColorsLocked(m_deformationSample.mesh,
+                                                      m_colorOverrides);
       if (!sampleAction || m_actionSample.warning.empty()) return mesh;
       auto fallback = std::make_shared<otam::Mesh>(*mesh);
       fallback->warnings.push_back(m_actionSample.warning);
@@ -976,12 +986,13 @@ std::shared_ptr<const otam::Mesh> TXshAMLevel::renderMesh(
     }
   }
 
-  if (!sampleAction) return m_renderMesh;
+  if (!sampleAction) return base;
   if (!m_actionSample.mesh) {
-    auto fallback = std::make_shared<otam::Mesh>(*m_renderMesh);
+    auto fallback = std::make_shared<otam::Mesh>(*base);
     fallback->warnings.push_back(m_actionSample.warning);
     return fallback;
   }
+  if (deferPalette) return m_actionSample.mesh;
   return meshWithColorsLocked(m_actionSample.mesh, m_colorOverrides);
 }
 

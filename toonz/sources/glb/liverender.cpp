@@ -5,6 +5,7 @@
 #include <cstring>
 #include <limits>
 #include <stdexcept>
+#include <utility>
 
 namespace otglb {
 namespace {
@@ -72,26 +73,24 @@ void append(LiveFrame &out, const RenderScene &scene,
       lo = std::min(lo, v.depth);
       hi = std::max(hi, v.depth);
     }
-  struct Triangle {
-    LiveVertex v[3];
-    double depth;
-    bool opaque;
-  };
-  std::vector<Triangle> transparent;
-  batch.vertices.reserve(scene.triangles.size() * 3);
+  // Pack opaque faces from the front and transparent faces from the back.
+  // Only depth and arrival order need sorting, never a second vertex buffer.
+  std::vector<std::pair<double, std::size_t>> transparent;
+  batch.vertices.resize(scene.triangles.size() * 3);
   for (std::size_t i = 0; i < scene.triangles.size(); ++i) {
     if ((i & 255) == 0 &&
         ((canceled && *canceled) || (obsolete && obsolete->load())))
       return;
     const auto &t = scene.triangles[i];
-    Triangle triangle{};
-    triangle.opaque = !t.textured;
+    LiveVertex triangle[3]{};
+    bool opaque      = !t.textured;
+    double meanDepth = 0;
     require(!t.textured || (batch.texture && batch.textureWidth > 0 &&
                             batch.textureHeight > 0),
             "Live Render image plane has no texture");
     for (int j = 0; j < 3; ++j) {
       const auto &p = t.vertices[j];
-      auto &v       = triangle.v[j];
+      auto &v       = triangle[j];
       std::array<double, 3> bary{};
       bary[j] = 1;
       SurfaceSample s;
@@ -129,24 +128,40 @@ void append(LiveFrame &out, const RenderScene &scene,
       v.reflection[2] = surface ? 1 : 0;
       v.uv[0]         = t.textured ? float(t.uv[j][0]) : -1;
       v.uv[1]         = t.textured ? float(t.uv[j][1]) : -1;
-      triangle.opaque &= s.alpha == 1;
-      triangle.depth += p.depth / 3;
+      opaque &= s.alpha == 1;
+      meanDepth += p.depth / 3;
       std::array<float, sizeof(LiveVertex) / sizeof(float)> values;
       std::memcpy(values.data(), &v, sizeof(v));
       for (float value : values)
         require(std::isfinite(value), "Non-finite Live Render surface");
     }
-    if (triangle.opaque)
-      batch.vertices.insert(batch.vertices.end(), triangle.v, triangle.v + 3);
-    else
-      transparent.push_back(triangle);
+    if (opaque) {
+      std::copy_n(triangle, 3, batch.vertices.data() + batch.opaqueVertices);
+      batch.opaqueVertices += 3;
+    } else {
+      transparent.emplace_back(meanDepth, transparent.size());
+      std::copy_n(triangle, 3, batch.vertices.end() - 3 * transparent.size());
+    }
   }
-  batch.opaqueVertices = batch.vertices.size();
-  std::stable_sort(
-      transparent.begin(), transparent.end(),
-      [](const Triangle &a, const Triangle &b) { return a.depth < b.depth; });
-  for (const auto &t : transparent)
-    batch.vertices.insert(batch.vertices.end(), t.v, t.v + 3);
+  if ((canceled && *canceled) || (obsolete && obsolete->load())) return;
+  // The arrival index breaks equal-depth ties in source order. Convert the
+  // reversed source slots to draw order one cycle at a time, marking each
+  // consumed slot with n. No need to shade a vertex twice.
+  std::sort(transparent.begin(), transparent.end());
+  const auto n = transparent.size();
+  auto *faces  = batch.vertices.data() + batch.opaqueVertices;
+  for (std::size_t i = 0; i < n; ++i) {
+    if (transparent[i].second == n) continue;
+    auto slot = i;
+    for (;;) {
+      const auto from          = n - 1 - transparent[slot].second;
+      transparent[slot].second = n;
+      if (from == i) break;
+      std::swap_ranges(faces + 3 * slot, faces + 3 * (slot + 1),
+                       faces + 3 * from);
+      slot = from;
+    }
+  }
   out.batches.push_back(std::move(batch));
 }
 }  // namespace

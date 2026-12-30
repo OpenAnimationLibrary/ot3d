@@ -57,17 +57,23 @@ Render is turned off. Background color/transparency follows the scene settings.
 These controls affect rendered output and rendered preview. The interactive
 camera-stand viewer keeps its existing display behavior.
 
-## Rendering long shots with native A:M models
+## Rendering long shots with native A:M and GLB models
 
 Normal Render prepares the requested frame range before it writes the first
-image. Unchanged A:M meshes are shared across queued frames and instances.
-The renderer applies each column's placement when evaluating the frame, so
-camera moves and stage animation can use full model detail without queuing a
-copy of every triangle for every frame.
+image. Frames and columns that use the same level share its unchanged A:M
+mesh or compact GLB geometry. Each queued instance records its placement.
+For A:M palette animation, the render and proxy queues keep the changed
+colors and opacity alongside the source mesh. Moving the camera, moving
+a column or keying palette colors no longer requires a separate copy of
+every triangle for each frame.
 
-Deformations, animated surface colors and other changes to the mesh can still
-require distinct samples. Rendering several frames at once also uses memory
-for the active images and 3D effects. If a short range works but a long one
+During rendering, each worker applies transforms to its own working mesh.
+Per-pixel lighting keeps the original colors and clipped face indices.
+Live Render sorts translucent triangles in a single vertex buffer.
+
+Deformations that change the mesh can still require distinct samples.
+Rendering several frames at once also uses memory for the active meshes,
+images and 3D effects. If a short range works but a long one
 runs out of memory, render to an image sequence and set **Frames per Chunk**
 in the Tasks panel. Start with a range you know fits in memory. Movie output
 requires a single chunk. Changing **Shrink** changes the pixel count but

@@ -467,6 +467,48 @@ void testInk(const otam::Mesh &filled) {
   check(otam::strokeSplines(mesh, {ink}, nullptr, identity, &canceled).empty(),
         "ink ignored cancellation");
 }
+void testWorkingMeshStorage(const otam::Mesh &sourceMesh) {
+  using namespace otam;
+  auto mesh             = sourceMesh;
+  const auto *triangles = mesh.triangles.data();
+  const auto *curves    = mesh.splines.at(0).curves.data();
+  const auto placement  = multiply(translation(2, 3, -4), scaling(2, 3, 4));
+  transformInPlace(mesh, placement);
+  const auto &face = mesh.triangles.front();
+  check(face.vertices[0] ==
+                transform(placement, sourceMesh.triangles[0].vertices[0]) &&
+            mesh.splines[0].curves[0].points[0] ==
+                transform(placement, sourceMesh.splines[0].curves[0].points[0]),
+        "in-place transform lost a vertex or spline");
+  near(face.normals[0][2], .25);
+  transformInPlace(mesh, scaling(1, 1, 0));
+  check(mesh.triangles.data() == triangles &&
+            mesh.splines[0].curves.data() == curves &&
+            !mesh.triangles[0].hasNormals && sourceMesh.triangles[0].hasNormals,
+        "working transforms replaced storage or changed shared normals");
+
+  // A fully clipped face, a face split in two and an untouched face.
+  Mesh input;
+  input.triangles.assign(3, sourceMesh.triangles.front());
+  for (auto &v : input.triangles[0].vertices) v[2] = 100;
+  input.triangles[1].vertices[0][2] = 100;
+  input.triangles[1].color          = {0, 1, 0};
+  std::vector<std::size_t> faces{99};
+  const auto camera = translation(0, 0, 100);
+  const auto mapped = projected(input, camera, identity(), 100, 1, &faces);
+  const auto plain  = projected(input, camera, identity(), 100, 1);
+  check(faces == std::vector<std::size_t>{1, 1, 2} &&
+            mapped.triangles.size() == faces.size() &&
+            plain.triangles.size() == faces.size(),
+        "projection lost source faces at the near plane");
+  for (std::size_t i = 0; i < faces.size(); ++i)
+    check(mapped.triangles[i].color == input.triangles[faces[i]].color &&
+              mapped.triangles[i].vertices == plain.triangles[i].vertices,
+          "source mapping changed projection or selected the wrong color");
+  input.triangles.resize(1);
+  projected(input, camera, identity(), 100, 1, &faces);
+  check(faces.empty(), "fully clipped mesh retained stale source faces");
+}
 void testSurfaceSmoothing() {
   otam::Mesh original;
   const double depth = std::sqrt(1.0 / 3.0);
@@ -658,6 +700,7 @@ int main() {
     testPlasticBones();
     testSpatialPlasticBones();
     testSplineProfile();
+    testWorkingMeshStorage(mesh);
     testSurfaceSmoothing();
     near(mesh.triangles[0].color[0], 1);
     near(mesh.triangles[0].color[1], 0);
