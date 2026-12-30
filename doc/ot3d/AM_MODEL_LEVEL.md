@@ -222,7 +222,8 @@ comparison in A:M remains part of interchange validation.
 1. Load a rigged `.mdl` as a native level and expose it over the frames you
    want to animate. Select a cell in the top Xsheet and turn off Preview.
    With the Animate Tool active, click **A:M Bones** in its Tool Options bar.
-   You can also right-click in the Viewer and choose **A:M Bones Tool**.
+   You can also choose **Level → A:M Bones Tool** in the default room
+   or right-click the Viewer and choose **A:M Bones Tool**.
 2. Click a bone at its pivot or tip. Drag a colored ring in **Rotate** mode,
    or a labeled axis handle in **Move** mode. Red, green, and blue correspond
    to the selected bone's local X, Y, and Z axes. Hold **Shift** for
@@ -313,7 +314,8 @@ with 25 welded positions, 16 patches and one rigid bone on the upper two rows.
 
 1. Extend the model through frame 25. With Preview off, use **A:M Bones Tool**
    to key the rest pose at frame 1 and a small Z rotation at frame 13.
-2. Return to frame 1. Right-click the Viewer, choose **A:M Sculpt Tool**, then
+2. Return to frame 1. Choose **Level → A:M Sculpt Tool** in the default room
+   or **A:M Sculpt Tool** from the Viewer context menu, then
    right-click again and choose **Set Neutral Sculpt Key**.
 3. At frame 13, place the brush over a point on the rotated upper edge. Drag
    with **Grab**. The amber points move with a soft falloff. Try **Bias** on

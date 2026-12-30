@@ -1,10 +1,17 @@
 <menubar>
   <menu title="File">
+    <command>MI_NewScene</command>
+    <command>MI_LoadScene</command>
+    <command>MI_SaveAll</command>
+    <command>MI_ReloadScene</command>
+    <command>MI_SaveScene</command>
+    <command>MI_SaveSceneAs</command>
+    <command>MI_OpenRecentScene</command>
+    <separator/>
     <command>MI_LoadLevel</command>
     <command>MI_LoadFolder</command>
     <command>MI_SaveLevel</command>
     <command>MI_SaveLevelAs</command>
-    <command>MI_SaveAll</command>
     <command>MI_OpenRecentLevel</command>
     <command>MI_ExportLevel</command>
     <command>MI_LevelSettings</command>
@@ -22,13 +29,6 @@
     <command>MI_DeleteInk</command>
     <command>MI_MergeCmapped</command>
     <command>MI_MergeColumns</command>
-    <separator/>
-    <command>MI_LoadScene</command>
-    <command>MI_SaveScene</command>
-    <command>MI_SaveSceneAs</command>
-    <command>MI_OpenRecentScene</command>
-    <separator/>
-    <command>MI_NewScene</command>
     <separator/>
     <command>MI_Quit</command>
   </menu>
@@ -61,6 +61,8 @@
       <command>T_Tracker</command>
       <command>T_Hook</command>
       <command>T_Plastic</command>
+      <command>T_AMBones</command>
+      <command>T_AMSculpt</command>
       <separator/>
       <command>T_Zoom</command>
       <command>T_Rotate</command>
@@ -116,6 +118,7 @@
     <command>MI_OpenXshView</command>
     <command>MI_OpenColorModel</command>
     <command>MI_OpenFileBrowser</command>
+    <command>MI_OpenPrimitiveLibrary</command>
     <command>MI_OpenFilmStrip</command>
     <command>MI_OpenToolbar</command>
     <command>MI_OpenToolOptionBar</command>
@@ -138,6 +141,8 @@
     <separator/>
     <menu title="View">
       <command>MI_ViewCamera</command>
+      <command>MI_3DWireframe</command>
+      <command>MI_Frame3DGroupCamera</command>
       <command>MI_ViewTable</command>
       <command>MI_FieldGuide</command>
       <command>MI_SafeArea</command>

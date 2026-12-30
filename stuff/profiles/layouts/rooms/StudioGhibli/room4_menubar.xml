@@ -50,6 +50,8 @@
     <command>MI_ConvertToVectors</command>
     <command>MI_ConvertFileWithInput</command>
     <command>MI_Tracking</command>
+    <command>T_AMBones</command>
+    <command>T_AMSculpt</command>
     <command>MI_ExposeResource</command>
     <command>MI_EditLevel</command>
     <command>MI_RemoveUnused</command>
@@ -114,6 +116,7 @@
     <command>MI_OpenSchematic</command>
     <command>MI_OpenComboViewer</command>
     <command>MI_OpenFileBrowser</command>
+    <command>MI_OpenPrimitiveLibrary</command>
     <command>MI_OpenFunctionEditor</command>
     <command>MI_OpenFileViewer</command>
     <command>MI_OpenFilmStrip</command>
@@ -141,6 +144,8 @@
     <separator/>
     <menu title="View">
       <command>MI_ViewCamera</command>
+      <command>MI_3DWireframe</command>
+      <command>MI_Frame3DGroupCamera</command>
       <command>MI_ViewTable</command>
       <command>MI_FieldGuide</command>
       <command>MI_SafeArea</command>

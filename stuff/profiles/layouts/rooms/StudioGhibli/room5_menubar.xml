@@ -1,9 +1,13 @@
 <menubar>
   <menu title="File">
+    <command>MI_SaveAll</command>
+    <command>MI_ReloadScene</command>
+    <separator/>
     <command>MI_Quit</command>
   </menu>
   <menu title="Windows">
     <command>MI_OpenFileBrowser</command>
+    <command>MI_OpenPrimitiveLibrary</command>
     <command>MI_OpenBatchServers</command>
     <command>MI_OpenTasks</command>
   </menu>
@@ -13,9 +17,9 @@
     <separator/>
     <command>MI_DockingCheck</command>
     <separator/>
-    <command>"MI_RunScript"</command>
-    <command>"MI_OpenScriptConsole"</command>
-    <command_debug>"MI_ReloadStyle"</command_debug>
+    <command>MI_RunScript</command>
+    <command>MI_OpenScriptConsole</command>
+    <command_debug>MI_ReloadStyle</command_debug>
   </menu>
   <menu title="Help">
     <command>MI_About</command>

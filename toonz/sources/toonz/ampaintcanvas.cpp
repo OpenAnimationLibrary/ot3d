@@ -355,6 +355,7 @@ public:
     if (m_image.isNull())
       throw std::runtime_error("Could not allocate paint layer.");
     setObjectName("AMModelPaintCanvas");
+    setAccessibleName(QObject::tr("Model painting canvas"));
     setCursor(Qt::CrossCursor);
     setMinimumSize(240, 240);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
@@ -397,6 +398,7 @@ public:
       m_notice = QObject::tr("Cannot paint this view. %1")
                      .arg(QString::fromUtf8(e.what()));
     }
+    setAccessibleDescription(m_notice);
     update();
   }
 };
@@ -417,15 +419,25 @@ bool editAMPaintSurface(QWidget *parent, const otam::Mesh &mesh,
   for (int i = 0; i < 3; ++i) grid->setColumnStretch(i, 1);
   auto *tool = new QComboBox;
   tool->setObjectName("AMPaintTool");
+  tool->setAccessibleName(QObject::tr("Painting tool"));
+  tool->setToolTip(QObject::tr(
+      "Brush and Eraser affect visible areas. Patch Fill and Clear Patch "
+      "affect the entire patch, including hidden areas."));
   tool->addItems({QObject::tr("Brush"), QObject::tr("Eraser"),
                   QObject::tr("Patch Fill"), QObject::tr("Clear Patch")});
   auto *view = new QComboBox;
   view->setObjectName("AMPaintView");
+  view->setAccessibleName(QObject::tr("Model view"));
+  view->setToolTip(QObject::tr(
+      "Choose which side to paint without moving the model in the scene."));
   view->addItems({QObject::tr("Front"), QObject::tr("Right"),
                   QObject::tr("Back"), QObject::tr("Left"), QObject::tr("Top"),
                   QObject::tr("Bottom"), QObject::tr("Oblique")});
   auto *size = new QSpinBox;
   size->setObjectName("AMPaintSize");
+  size->setAccessibleName(QObject::tr("Brush and eraser size"));
+  size->setToolTip(QObject::tr(
+      "Set the brush or eraser diameter in pixels on the painting canvas."));
   size->setRange(1, 128);
   size->setSuffix(QObject::tr(" px"));
   size->setValue(12);
@@ -439,10 +451,14 @@ bool editAMPaintSurface(QWidget *parent, const otam::Mesh &mesh,
   back->setShortcut(QKeySequence::Undo);
   forward->setShortcut(QKeySequence::Redo);
   auto *atlas = new QLabel;
+  atlas->setObjectName("AMPaintTexture");
+  atlas->setAccessibleName(QObject::tr("Painted texture preview"));
   atlas->setFixedSize(208, 208);
   auto *canvas = new PaintCanvas(mesh, layout, pixels, atlas, back, forward);
   const auto syncColor = [&](QColor c) {
     canvas->color = c;
+    color->setAccessibleDescription(
+        QObject::tr("Current color %1").arg(c.name()));
     QPixmap sample(26, 20);
     sample.fill(c);
     color->setIconSize(sample.size());
