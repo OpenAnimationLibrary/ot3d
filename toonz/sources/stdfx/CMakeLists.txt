@@ -179,6 +179,7 @@ set(SOURCES
     environmentreflectionfx.cpp
     environmentfx.h
     surfacesmoothing3dfx.cpp
+    whiterenderfx.cpp
     pointlightfx.cpp
     threepointlightfx.cpp
     merge3dfx.cpp
@@ -187,6 +188,7 @@ set(SOURCES
     tilefx.cpp
     tonecurvefx.cpp
     transform3dfx.cpp
+    ssaofx.cpp
     unmultiplyfx.cpp
     warp.cpp
     warpfx.cpp

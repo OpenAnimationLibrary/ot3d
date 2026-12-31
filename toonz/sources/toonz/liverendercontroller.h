@@ -21,7 +21,8 @@ public:
   ~LiveRenderController();
   void invalidate();
   bool busy() const { return bool(m_job); }
-  void prepare(TFxP root, double frame, const TRenderSettings &settings);
+  void prepare(TFxP root, double frame, const TRenderSettings &settings,
+               bool previewSsao = false);
   std::function<void(std::shared_ptr<const otglb::LiveFrame>, const QString &)>
       completed;
 };

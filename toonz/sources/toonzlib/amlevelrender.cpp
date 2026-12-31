@@ -1,4 +1,5 @@
 #include "toonz/amlevelrender.h"
+#include "whiterender.h"
 #include "ambones.h"
 #include "amproxy.h"
 #include "amrigidview.h"
@@ -736,6 +737,35 @@ static otam::Color litPaletteColor(const otam::Color &color,
   return result;
 }
 
+TWhiteRenderData::TWhiteRenderData(const otglb::WhiteRender &style)
+    : m_style(style) {}
+
+TWhiteRenderData::~TWhiteRenderData() = default;
+
+std::optional<otglb::WhiteRender> TWhiteRenderData::find(
+    const TRenderSettings *settings) {
+  if (settings && !settings->m_flatRender)
+    for (const auto &item : settings->m_data)
+      if (const auto *data =
+              dynamic_cast<const TWhiteRenderData *>(item.getPointer()))
+        return data->m_style;
+  return std::nullopt;
+}
+
+bool TWhiteRenderData::operator==(const TRasterFxRenderData &other) const {
+  const auto *data = dynamic_cast<const TWhiteRenderData *>(&other);
+  return data && m_style == data->m_style;
+}
+
+std::string TWhiteRenderData::toString() const {
+  // Round-trip precision keeps animated swatches and strength cache-safe.
+  auto key = QString("whiteRender[%1").arg(int(m_style.lighting));
+  for (const float value : m_style.tint)
+    key += "," + QString::number(value, 'g', 9);
+  return (key + "," + QString::number(m_style.strength, 'g', 9) + "]")
+      .toStdString();
+}
+
 // Render-tree snapshots own immutable geometry and the camera state.
 // Neither downstream FX nor worker threads retain mutable A:M
 // documents, GLB assets or columns.
@@ -1111,6 +1141,8 @@ public:
       const otam::MaterialBindings *materials              = nullptr,
       const otam::InkBindings *ink                         = nullptr,
       const otam::NormalSmoothingStack *smoothing = nullptr) const override {
+    const auto white = TWhiteRenderData::find(settings);
+    if (white) otglb::validateWhiteRender(*white);
     auto geometry = cageGeometry(settings, canceled);
     if ((!geometry && !m_glb) || (canceled && *canceled)) return {};
     const otglb::LightingRig dark;
@@ -1270,7 +1302,11 @@ public:
     // Near-plane clipping can drop a face or emit two from the same source.
     std::vector<otam::Color> unlitColors;
     std::vector<std::size_t> sourceFaces;
-    if (sampleLights) {
+    const bool retainFill =
+        lighting && !lighting->preserveDefaultLighting && !smoothLighting &&
+        !hasEnvironment &&
+        (lighting->ambient > 0 || lighting->includeDefaultLighting);
+    if (sampleLights || retainFill) {
       unlitColors.reserve(mesh.triangles.size());
       for (const auto &t : mesh.triangles) unlitColors.push_back(t.color);
     }
@@ -1280,7 +1316,7 @@ public:
         throw std::runtime_error("Invalid A:M preview lighting");
       for (const auto &light : lighting->lights) light.validate();
       for (auto &triangle : mesh.triangles) {
-        if (smoothLighting || assigned.count(triangle.patch) ||
+        if (white || smoothLighting || assigned.count(triangle.patch) ||
             hasEnvironment || lighting->preserveDefaultLighting)
           continue;
         if (canceled && *canceled) return {};
@@ -1327,8 +1363,9 @@ public:
         orbit ? otam::multiply(m_camera.imageToStage, otam::inverse(cameraPose))
               : otam::identity();
     if (perspective)
-      mesh = otam::projected(mesh, cameraPose, m_camera.imageToStage, 1000, 1,
-                             sampleLights ? &sourceFaces : nullptr);
+      mesh = otam::projected(
+          mesh, cameraPose, m_camera.imageToStage, 1000, 1,
+          (sampleLights || retainFill) ? &sourceFaces : nullptr);
     auto scene        = std::make_shared<otglb::RenderScene>();
     scene->paint      = mesh.paint;
     scene->warnings   = mesh.warnings;
@@ -1394,7 +1431,7 @@ public:
       return otam::transform(cameraPose,
                              {{screen[0] / k, screen[1] / k, v[2]}});
     };
-    scene->linearSampling = hasEnvironment;
+    scene->linearSampling = hasEnvironment || white.has_value();
     std::set<std::string> groups;
     for (const auto &patch : mesh.patchGroups)
       groups.insert(patch.begin(), patch.end());
@@ -1440,9 +1477,23 @@ public:
         scene->triangles.back().uv = otam::atlasUV(mesh.paint->layout, t);
       scene->triangles.back().toonSurface  = true;
       scene->triangles.back().illumination = t.illumination;
+      if (lighting && !lighting->preserveDefaultLighting) {
+        auto &ambient = scene->triangles.back().ambient;
+        ambient       = {};
+        if (retainFill) {
+          const auto i = scene->triangles.size() - 1;
+          const auto &color =
+              unlitColors.at(perspective ? sourceFaces.at(i) : i);
+          const double fill =
+              lighting->ambient + (lighting->includeDefaultLighting ? 1. : 0.);
+          for (int k = 0; k < 3; ++k)
+            ambient[k] =
+                float(otglb::srgbToLinear(color[k]) * fill * lighting->master);
+        }
+      }
     }
     if (mesh.paint || translucent || !assigned.empty() || smoothLighting ||
-        hasEnvironment || sampleLights) {
+        hasEnvironment || sampleLights || white) {
       struct MaterialSample {
         std::array<otam::Vec3, 3> positions, normals;
         bool hasNormals = false;
@@ -1499,7 +1550,7 @@ public:
       const bool useRig      = lighting && !lighting->preserveDefaultLighting;
       const auto rig         = lighting ? *lighting : otglb::LightingRig();
       const otam::Vec3 eye{{cameraPose[3], cameraPose[7], cameraPose[11]}};
-      scene->environments       = rig.environments;
+      if (!white) scene->environments = rig.environments;
       scene->surfaceCount       = scene->triangles.size();
       scene->surfacePerspective = perspective;
       std::vector<std::array<double, 3>> depths;
@@ -1520,6 +1571,7 @@ public:
       auto shade = [samples  = std::move(samples),
                     surfaces = std::move(surfaces), perspective, useRig, rig,
                     eye, orbit, towardViewer, sampleLights, smoothLighting,
+                    white, cameraPose, hasLighting = bool(lighting),
                     paint = mesh.paint, paintUV = std::move(paintUV),
                     depths = std::move(depths)](
                        std::size_t index, const std::array<double, 3> &bary) {
@@ -1540,7 +1592,7 @@ public:
             sample.binding < 0 ? fallback : surfaces.at(sample.binding);
         const auto &surface = binding.surface;
         auto diffuse        = sample.color;
-        if (paint) {
+        if (paint && (!white || white->strength < 1)) {
           const auto &uv  = paintUV[index];
           auto coordinate = [&](int axis) {
             double n = 0;
@@ -1554,8 +1606,8 @@ public:
                                  qGreen(px) / 255.f + remain * diffuse[1],
                                  qBlue(px) / 255.f + remain * diffuse[2]}};
         }
-        if (sample.binding < 0 && rig.environments.empty() && !sampleLights &&
-            !smoothLighting) {
+        if (!white && sample.binding < 0 && rig.environments.empty() &&
+            !sampleLights && !smoothLighting) {
           otglb::SurfaceSample result;
           result.local = {{otglb::srgbToLinear(diffuse[0]),
                            otglb::srgbToLinear(diffuse[1]),
@@ -1604,13 +1656,37 @@ public:
                 ? (sample.binding >= 0 ? facingLight
                                        : (smoothLighting ? headlight : 1.0))
                 : 0.0;
+        // Resolve the override before the ink and visible-light passes. The
+        // camera pose maps camera to world, so its transpose maps a world
+        // normal to camera space, including nonuniform scale.
+        const auto finish = [&](otglb::SurfaceSample result) {
+          if (white) {
+            otam::Vec3 cn{};
+            for (int i = 0; i < 3; ++i)
+              for (int j = 0; j < 3; ++j)
+                cn[i] += cameraPose[4 * j + i] * normal[j];
+            const double length = std::sqrt(dot(cn, cn));
+            if (length > 0)
+              for (double &v : cn) v /= length;
+            result.normal = normal;
+            result.view   = view;
+            for (auto &v : result.view) v *= vl;
+            result.alpha = sample.opacity;
+            otglb::applyWhiteRender(result, *white, cn,
+                                    hasLighting ? &rig : nullptr, position,
+                                    smoothLighting ? headlight : 1.,
+                                    smoothLighting ? .2 : 1., false);
+          }
+          return result;
+        };
+        if (white && white->strength >= 1) return finish({});
         if (sample.binding < 0 && rig.environments.empty()) {
           auto color         = diffuse;
           float illumination = -1;
           if (useRig) {
             color = litPaletteColor(color, normal, position, rig, illumination,
                                     defaultEnergy);
-          } else {
+          } else if (!white || smoothLighting) {
             for (float &channel : color)
               channel = otglb::linearToSrgb(
                    float(otglb::srgbToLinear(channel) * headlight));
@@ -1619,9 +1695,17 @@ public:
           result.local        = {{otglb::srgbToLinear(color[0]),
                                   otglb::srgbToLinear(color[1]),
                                   otglb::srgbToLinear(color[2])}};
+          const double fill =
+              useRig ? (rig.ambient + (rig.includeDefaultLighting
+                                           ? (smoothLighting ? .2 : 1.)
+                                           : 0.)) *
+                           rig.master
+                     : .2;
+          for (int k = 0; k < 3; ++k)
+            result.ambient[k] = float(otglb::srgbToLinear(diffuse[k]) * fill);
           result.illumination = illumination;
           result.alpha        = sample.opacity;
-          return result;
+          return finish(result);
         }
         std::vector<otam::SurfaceLight> lights;
         if (!useRig || (rig.includeDefaultLighting && sample.binding >= 0))
@@ -1657,6 +1741,17 @@ public:
         otglb::SurfaceSample result;
         result.local   = color;
         result.diffuse = albedo;
+        // Ambiance is self illumination. Only the scene fill and diffuse IBL
+        // respond to ambient visibility, independent of the specular lobe.
+        const double fill =
+            sample.binding < 0 && !useRig
+                ? (smoothLighting ? .2 : 1.)
+                : (rig.ambient +
+                   (sample.binding < 0 && rig.includeDefaultLighting
+                        ? (smoothLighting ? .2 : 1.)
+                        : 0.)) *
+                      rig.master;
+        for (int k = 0; k < 3; ++k) result.ambient[k] = float(albedo[k] * fill);
         result.normal  = normal;
         result.view    = view;
         for (auto &component : result.view) component *= vl;
@@ -1673,7 +1768,7 @@ public:
               otglb::lightLuminance(energy[0], energy[1], energy[2]) *
               rig.master;
         }
-        return result;
+        return finish(result);
       };
       scene->setSurfaceShader(std::move(shade));
       if (reflective && rig.environments.empty())

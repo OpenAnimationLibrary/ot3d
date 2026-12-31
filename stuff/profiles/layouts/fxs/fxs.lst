@@ -196,9 +196,11 @@
   <3D>
     STD_glbModelFx
     STD_imagePlaneFx
+    STD_ssaoFx
     STD_transform3DFx
     STD_amMaterialFx
     STD_surfaceSmoothing3DFx
+    STD_whiteRenderFx
     STD_amDistortionCageFx
     STD_inkLineFx
     STD_toonLineFx

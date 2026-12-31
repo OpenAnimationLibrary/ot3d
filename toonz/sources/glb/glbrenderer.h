@@ -98,6 +98,19 @@ struct ModelTransform {
   }
 };
 
+// Per-request matte surface override. Tint and strength are linear.
+struct WhiteRender {
+  enum Lighting { Studio, Scene, Uniform };
+  Lighting lighting = Studio;
+  EnvironmentColor tint{{1, 1, 1}};
+  float strength = 1;
+
+  bool operator==(const WhiteRender &other) const {
+    return lighting == other.lighting && tint == other.tint &&
+           strength == other.strength;
+  }
+};
+
 struct RenderOptions {
   std::array<double, 3> position{}, rotation{};  // Degrees, applied X then Y then Z.
   double scale = 1.0;
@@ -123,6 +136,7 @@ struct RenderOptions {
   // seconds.
   int animation = NoIndex;
   double sourceSeconds = 0.0;
+  std::optional<WhiteRender> whiteRender;
 
   bool operator==(const RenderOptions &other) const;
 };
@@ -138,6 +152,8 @@ struct RenderTriangle {
   bool textured = false;
   bool toonSurface   = false;
   float illumination = -1;  // Linear diffuse energy; -1 means no lighting FX.
+  // Linear diffuse fill. Negative selects the unlit base color.
+  EnvironmentColor ambient{{-1, -1, -1}};
 };
 struct ColorPixel {
   float r = 0, g = 0, b = 0, alpha = 0;  // Premultiplied sRGB.
@@ -150,6 +166,7 @@ struct SurfaceSample {
   double reflectivity = 0, blend = 0, distanceFalloff = 0, diffuseFalloff = 1;
   float alpha = 1;
   float illumination = -1;
+  EnvironmentColor ambient{{-1, -1, -1}};
 };
 ColorPixel shadeSurfaceSample(const SurfaceSample &sample,
                               const std::vector<EnvironmentLayer> &layers);
@@ -167,6 +184,13 @@ struct ToonLineStyle {
   double maximumRadius() const {
     return 0.5 * width * (1 + lightingInfluence + bottomWeight);
   }
+};
+
+struct AmbientOcclusion {
+  double radius = 0.25, strength = 1.0, bias = 0.035;
+  int taps = 24, smoothing = 1;
+  bool visibilityOnly = false;
+  bool studio         = false;
 };
 
 struct RenderScene;
@@ -227,6 +251,7 @@ struct RenderScene {
   // wireframe and color filter. Groups contain layers instead of triangles.
   std::vector<RenderLayer> layers;
   std::optional<ToonLineStyle> toonLine;
+  std::optional<AmbientOcclusion> ambientOcclusion;
   // Native patch paint is sampled as part of the material. The interactive
   // Viewer can also display it on an unshaded 3D group using triangle UVs.
   std::shared_ptr<const otam::PaintTexture> paint;
@@ -239,6 +264,7 @@ struct RenderTile {
   std::array<double, 6> affine{{1, 0, 0, 0, 1, 0}};
   bool depthPass    = false;
   double depthBlack = -10, depthWhite = 0;
+  std::optional<AmbientOcclusion> ambientVisibility;
 };
 
 struct SceneSource {

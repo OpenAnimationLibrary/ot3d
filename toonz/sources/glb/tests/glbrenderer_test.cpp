@@ -79,6 +79,103 @@ int main() {
   auto run = [&](const char *name, auto test) {
     test(); ++passed; std::cout << "PASS " << name << '\n';
   };
+  run("SSAO uses opaque depth, respects direct light, and is tile independent",
+      [] {
+        for (bool perspective : {false, true}) {
+          RenderOptions o;
+          o.perspective = perspective;
+          auto back =
+              std::make_shared<RenderScene>(prepareRender(triangle(), o));
+          o.scale       = .45;
+          o.position[2] = .15;
+          auto front =
+              std::make_shared<RenderScene>(prepareRender(triangle(), o));
+          RenderScene scene;
+          scene.sharedDepth  = true;
+          scene.layers       = {{back}, {front}};
+          RenderTile request = tile(56);
+          auto original      = renderTile(scene, request);
+          AmbientOcclusion params;
+          params.radius          = .55;
+          scene.ambientOcclusion = params;
+          auto shaded            = renderTile(scene, request);
+          bool darkened          = false;
+          for (std::size_t i = 0; i < shaded.size(); ++i) {
+            near(shaded[i].alpha, original[i].alpha);
+            darkened |= shaded[i].r < original[i].r - .05;
+          }
+          check(darkened, "missing contact across two models");
+          std::reverse(scene.layers.begin(), scene.layers.end());
+          equal(shaded, renderTile(scene, request));
+          // Deliberately split a contact area at a non-power-of-two position.
+          for (int x : {0, 23}) {
+            auto part  = request;
+            part.width = x ? 33 : 23;
+            part.x     = x;
+            auto px    = renderTile(scene, part);
+            for (int y = 0; y < part.height; ++y)
+              for (int u = 0; u < part.width; ++u) {
+                const auto &expected = shaded[y * request.width + x + u];
+                near(px[y * part.width + u].r, expected.r);
+                near(px[y * part.width + u].alpha, expected.alpha);
+              }
+          }
+          auto data              = request;
+          data.ambientVisibility = params;
+          const auto mask        = renderTile(scene, data);
+          bool covered           = false;
+          for (std::size_t i = 0; i < mask.size(); ++i) {
+            near(mask[i].alpha, original[i].alpha);
+            near(mask[i].r, mask[i].g);
+            covered |= mask[i].r < mask[i].alpha - .1f;
+          }
+          check(covered, "linear visibility pass did not contain contact");
+          data.ambientVisibility->studio = true;
+          const auto studio              = renderTile(scene, data);
+          near(coverage(mask), coverage(studio));
+          scene.ambientOcclusion->strength = 0;
+          equal(original, renderTile(scene, request));
+          scene.ambientOcclusion = params;
+          for (auto &t : back->triangles) t.ambient = {{0, 0, 0}};
+          for (auto &t : front->triangles) t.ambient = {{0, 0, 0}};
+          equal(original, renderTile(scene, request));
+          // A transparent front surface must neither block nor darken the
+          // plane.
+          front->sampleShader = [](std::size_t, const std::array<double, 3> &) {
+            return ColorPixel{.3f, .2f, .1f, .5f};
+          };
+          data.ambientVisibility->studio = false;
+          const auto clear               = renderTile(scene, data);
+          for (const auto &p : clear) near(p.r, p.alpha);
+          scene.ambientOcclusion->bias =
+              std::numeric_limits<double>::quiet_NaN();
+          rejects([&] { renderTile(scene, request); });
+          const int canceled = 1;
+          check(renderTile(scene, request, &canceled).empty(),
+                "SSAO ignored cancellation");
+        }
+      });
+  run("SSAO keeps a coplanar surface open and leaves depth extraction "
+      "unchanged",
+      [] {
+        const auto model =
+            std::make_shared<RenderScene>(prepareRender(triangle(), {}));
+        RenderScene effect;
+        effect.layers.push_back({model});
+        effect.ambientOcclusion = AmbientOcclusion{};
+        auto request            = tile(41);
+        equal(renderTile(*model, request), renderTile(effect, request));
+        request.depthPass  = true;
+        request.depthWhite = -9.;
+        equal(renderTile(*model, request), renderTile(effect, request));
+        request.depthPass                       = false;
+        effect.ambientOcclusion->visibilityOnly = true;
+        for (const auto &p : renderTile(effect, request)) near(p.r, p.alpha);
+        effect.ambientOcclusion->radius    = 10000.;
+        effect.ambientOcclusion->smoothing = 2;
+        request.affine                     = {{-.2, .03, 22, .01, .18, 18}};
+        for (const auto &p : renderTile(effect, request)) near(p.r, p.alpha);
+      });
   run("shared depth merges 49 models without source-order stacking or geometry "
       "copies",
       [] {

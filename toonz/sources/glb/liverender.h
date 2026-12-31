@@ -5,10 +5,21 @@
 
 namespace otglb {
 // GPU-ready, immutable camera-view batches. The initial live path retains the
-// existing per-source camera/depth conventions; it is not a shared world scene.
+// existing per-source depth conventions outside shared SSAO groups.
 struct LiveVertex {
   float position[4];  // Projected x/y, normalized depth, clip w.
   float normal[3], view[3], color[4], reflection[3], uv[2];
+};
+// Separate attributes leave ordinary batches at their original vertex size.
+// xyz are relative positions in the common camera's world space. Signed w
+// gives world units per projected image unit and the camera orientation.
+struct LiveOcclusionVertex {
+  float world[4], ambient[3];
+};
+struct LiveOcclusionGroup {
+  AmbientOcclusion settings;
+  std::array<double, 6> affine{{1, 0, 0, 0, 1, 0}};
+  std::size_t first = 0, count = 0;
 };
 struct LiveBatch {
   std::vector<LiveVertex> vertices;
@@ -19,6 +30,8 @@ struct LiveBatch {
   std::array<double, 6> affine{{1, 0, 0, 0, 1, 0}};
   std::size_t opaqueVertices = 0;
   bool wireframe             = false;
+  std::shared_ptr<const LiveOcclusionGroup> occlusion;
+  std::vector<LiveOcclusionVertex> occlusionVertices;
 };
 struct LiveFrame {
   static constexpr std::size_t MaxVertices    = 1500000;
@@ -30,5 +43,7 @@ struct LiveFrame {
 // environment lookup for the fragment shader. Throws rather than truncating.
 LiveFrame prepareLiveFrame(const RenderScene &scene,
                            const int *canceled               = nullptr,
-                           const std::atomic<bool> *obsolete = nullptr);
+                           const std::atomic<bool> *obsolete = nullptr,
+                           bool previewSsao                  = false);
+
 }  // namespace otglb

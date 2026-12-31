@@ -246,6 +246,7 @@ class GlbModelFx final : public TStandardZeraryFx,
       settings.lighting       = {};
       settings.headlight      = false;
     }
+    settings.whiteRender = TWhiteRenderData::find(renderSettings);
     if (transforms) settings.transforms = *transforms;
     if (!m_cache->projected || !(settings == m_cache->options)) {
       auto scene = std::make_shared<otglb::RenderScene>(

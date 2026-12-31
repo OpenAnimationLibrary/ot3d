@@ -1,5 +1,7 @@
 #include "glbrenderer.h"
+#include "ambientocclusion.h"
 #include "glbpose.h"
+#include "whiterender.h"
 
 #include <algorithm>
 #include <cmath>
@@ -139,7 +141,7 @@ bool RenderOptions::operator==(const RenderOptions &b) const {
          materialColors == b.materialColors && colors == b.colors &&
          useLightingRig == b.useLightingRig && lighting == b.lighting &&
          transforms == b.transforms && animation == b.animation &&
-         sourceSeconds == b.sourceSeconds;
+         sourceSeconds == b.sourceSeconds && whiteRender == b.whiteRender;
 }
 
 float linearToSrgbExtended(float v) {
@@ -275,6 +277,8 @@ std::vector<SceneSource> depthSources(const RenderScene &root,
     require(depth < 64, "3D group nesting exceeds 64");
     require(result.size() < 10000, "3D group exceeds 10000 model sources");
     if (depth) {
+      require(!scene.ambientOcclusion,
+              "Place SSAO after 3D Merge when Shared Depth is enabled");
       for (int k = 0; k < 3; ++k)
         placement.colorScale[k] =
             1 - (1 - placement.colorScale[k]) * (1 - scene.colorScale[k]);
@@ -360,6 +364,9 @@ RenderScene prepareRender(const Asset &asset, const RenderOptions &o,
   for (const auto &color : o.colors)
     for (float v : color) require(std::isfinite(v) && v >= 0 && v <= 1,
                                  "Invalid GLB material color.");
+  if (o.whiteRender) validateWhiteRender(*o.whiteRender);
+  const bool white =
+      o.whiteRender && o.whiteRender->strength > 0 && !o.wireframe;
   const bool hasEnvironment =
       o.useLightingRig && !o.lighting.environments.empty();
   const bool sampleLights =
@@ -367,12 +374,13 @@ RenderScene prepareRender(const Asset &asset, const RenderOptions &o,
       std::any_of(o.lighting.lights.begin(), o.lighting.lights.end(),
                   [](const DiffuseLight &l) { return l.point.has_value(); });
   const bool sampleShading = hasEnvironment || sampleLights;
-  out.linearSampling = hasEnvironment;
+  out.linearSampling       = hasEnvironment || white;
   struct EnvironmentSample {
     std::array<EnvironmentDirection, 3> positions;
     EnvironmentDirection normal;
     EnvironmentColor albedo;
     double defaultEnergy;
+    double whiteDefault;
   };
   std::vector<EnvironmentSample> environmentSamples;
   bool hasPointLights = false;
@@ -554,6 +562,7 @@ RenderScene prepareRender(const Asset &asset, const RenderOptions &o,
             for (auto &v : color) v = linearToSrgb(srgbToLinear(v) * gray);
         }
 
+        const double whiteDefault = o.headlight ? gray : 1.0;
         double defaultEnergy = 0.0;
         if (o.useLightingRig && o.lighting.includeDefaultLighting) {
           // Reproduce the unrigged source color at zero explicit intensity.
@@ -608,6 +617,33 @@ RenderScene prepareRender(const Asset &asset, const RenderOptions &o,
           }
         }
 
+        // Keep flat models on the triangle path. Point and environment lights
+        // use the sample shader below after perspective-correct interpolation.
+        EnvironmentColor whiteAmbient{};
+        if (white && !sampleShading) {
+          SurfaceSample surface;
+          const double sign = dot(normal, view) < 0 ? -1 : 1;
+          const EnvironmentDirection cn{{sign * normal.x / length,
+                                         sign * normal.y / length,
+                                         sign * normal.z / length}};
+          surface.normal = cn;
+          if (hasPointLights) {
+            const auto n   = cross(sub(worldB, worldA), sub(worldC, worldA));
+            const double l = std::hypot(n.x, n.y, n.z);
+            if (l > 0)
+              surface.normal = {
+                  {sign * n.x / l, sign * n.y / l, sign * n.z / l}};
+          }
+          surface.illumination = lineIllumination;
+          for (int k = 0; k < 3; ++k) surface.local[k] = srgbToLinear(color[k]);
+          applyWhiteRender(surface, *o.whiteRender, cn,
+                           o.useLightingRig ? &o.lighting : nullptr, {},
+                           whiteDefault, o.headlight ? .2 : 1., true);
+          for (int k = 0; k < 3; ++k)
+            color[k] = linearToSrgbExtended(surface.local[k]);
+          whiteAmbient     = surface.ambient;
+          lineIllumination = surface.illumination;
+        }
         const auto polygon = clip(clip({a, b, c}, o.nearClip, true), o.farClip, false);
         for (std::size_t j = 1; j + 1 < polygon.size(); ++j) {
           // Include both old and new allocations during vector growth.
@@ -626,12 +662,31 @@ RenderScene prepareRender(const Asset &asset, const RenderOptions &o,
             out.bounds[2] = std::max(out.bounds[2], v.x);
             out.bounds[3] = std::max(out.bounds[3], v.y);
           }
+          // Retain only the diffuse fill for contact shading. The rest of a
+          // headlight follows the normal and is direct illumination.
+          if (o.useLightingRig && !o.lighting.preserveDefaultLighting) {
+            const double fill =
+                o.lighting.ambient + (o.lighting.includeDefaultLighting
+                                          ? (o.headlight ? .2 : 1.)
+                                          : 0.);
+            for (int k = 0; k < 3; ++k)
+              triangle.ambient[k] =
+                  float(srgbToLinear(o.materialColors ? base[k] : .75f) * fill *
+                        o.lighting.master);
+          } else if (o.headlight) {
+            for (int k = 0; k < 3; ++k)
+              triangle.ambient[k] = o.materialColors
+                                        ? .2f * srgbToLinear(base[k])
+                                        : srgbToLinear(.2f);
+          }
           triangle.toonSurface  = true;
           triangle.illumination = lineIllumination;
+          if (white && !sampleShading) triangle.ambient = whiteAmbient;
           out.triangles.push_back(triangle);
           if (sampleShading) {
             EnvironmentSample sample;
             sample.defaultEnergy = defaultEnergy;
+            sample.whiteDefault  = whiteDefault;
             for (int k = 0; k < 3; ++k)
               sample.albedo[k] =
                   srgbToLinear(o.materialColors ? base[k] : .75f);
@@ -659,13 +714,14 @@ RenderScene prepareRender(const Asset &asset, const RenderOptions &o,
     // Cofactor columns transform normals correctly under camera scaling.
     const std::array<Vec, 3> cameraNormals{
         {cross(axisY, axisZ), cross(axisZ, axisX), cross(axisX, axisY)}};
-    out.environments       = o.lighting.environments;
+    if (!white) out.environments = o.lighting.environments;
     out.surfaceCount       = out.triangles.size();
     out.surfacePerspective = o.perspective;
     out.setSurfaceShader(
         [samples = std::move(environmentSamples), triangles = out.triangles,
          rig = o.lighting, sampleLights, perspective = o.perspective, eye,
-         ortho,
+         ortho, whiteStyle = white ? o.whiteRender : std::nullopt,
+         headlight = o.headlight,
          cameraNormals](std::size_t index, const std::array<double, 3> &bary) {
           const auto &s = samples.at(index);
           auto weights  = bary;
@@ -701,19 +757,21 @@ RenderScene prepareRender(const Asset &asset, const RenderOptions &o,
           for (int k = 0; k < 3; ++k)
             color[k] = srgbToLinear(triangles[index].color[k]);
           float lineIllumination = triangles[index].illumination;
-          if (sampleLights && !rig.preserveDefaultLighting) {
+          EnvironmentDirection cn{};
+          if ((sampleLights && !rig.preserveDefaultLighting) || whiteStyle) {
             // World-space for new individual lights; preserve legacy camera
             // directions by converting the normal back to camera space.
-            std::array<double, 3> cn{
-                {cameraNormals[0].x * n[0] + cameraNormals[1].x * n[1] +
-                     cameraNormals[2].x * n[2],
-                 cameraNormals[0].y * n[0] + cameraNormals[1].y * n[1] +
-                     cameraNormals[2].y * n[2],
-                 cameraNormals[0].z * n[0] + cameraNormals[1].z * n[1] +
-                     cameraNormals[2].z * n[2]}};
+            cn = {{cameraNormals[0].x * n[0] + cameraNormals[1].x * n[1] +
+                       cameraNormals[2].x * n[2],
+                   cameraNormals[0].y * n[0] + cameraNormals[1].y * n[1] +
+                       cameraNormals[2].y * n[2],
+                   cameraNormals[0].z * n[0] + cameraNormals[1].z * n[1] +
+                       cameraNormals[2].z * n[2]}};
             const double cnLength = std::hypot(cn[0], cn[1], cn[2]);
             if (cnLength > 0)
               for (auto &value : cn) value /= cnLength;
+          }
+          if (sampleLights && !rig.preserveDefaultLighting) {
             const float baseline = float(rig.ambient + s.defaultEnergy);
             EnvironmentColor energy{{baseline, baseline, baseline}};
             for (const auto &light : rig.lights) {
@@ -731,10 +789,14 @@ RenderScene prepareRender(const Asset &asset, const RenderOptions &o,
           SurfaceSample result;
           result.local  = color;
           result.illumination = lineIllumination;
+          result.ambient      = triangles[index].ambient;
           result.normal = n;
           result.view   = v;
           for (auto &component : result.view) component *= l;
           result.diffuse = s.albedo;
+          if (whiteStyle)
+            applyWhiteRender(result, *whiteStyle, cn, &rig, p, s.whiteDefault,
+                             headlight ? .2 : 1., true);
           return result;
         });
   }
@@ -1159,33 +1221,41 @@ bool drawContours(const RenderScene &scene, const ToonLineRaster &toon,
 
 std::vector<ColorPixel> renderLayeredTile(
     const RenderScene &scene, const RenderTile &tile, const int *canceled,
-    int nesting, const ToonLineRaster *inherited = nullptr,
-    bool padded = false);
+    int nesting, const ToonLineRaster *inherited = nullptr, bool padded = false,
+    const AmbientOcclusion *inheritedAO = nullptr);
 
-std::vector<ColorPixel> renderToonTile(const RenderScene &scene,
-                                       const RenderTile &tile,
-                                       const int *canceled, int nesting,
-                                       const ToonLineRaster &toon) {
-  const double scale = std::max(toon.scaleX, toon.scaleY);
-  // Each width-smoothing pass can reach another half pixel along the contour.
-  // Include that support so independently rendered tiles agree at their edges.
-  const int margin =
-      int(std::ceil(toon.radius(toon.style.maximumRadius()) * scale)) + 2 +
-      MinContourSpan / 4 + (toon.smoothingPasses() + 1) / 2;
+std::vector<ColorPixel> renderPaddedTile(const RenderScene &scene,
+                                         const RenderTile &tile,
+                                         const int *canceled, int nesting,
+                                         const ToonLineRaster *outline,
+                                         const AmbientOcclusion *ao) {
+  int margin = ao ? ssao::Margin : 0;
+  if (outline) {
+    const auto &toon   = *outline;
+    const double scale = std::max(toon.scaleX, toon.scaleY);
+    // Each width-smoothing pass can reach another half pixel along the contour.
+    // Include that support so independently rendered tiles agree at their
+    // edges.
+    const int strokeMargin =
+        int(std::ceil(toon.radius(toon.style.maximumRadius()) * scale)) + 2 +
+        MinContourSpan / 4 + (toon.smoothingPasses() + 1) / 2;
+    margin = std::max(margin, strokeMargin);
+  }
   std::vector<ColorPixel> result(std::size_t(tile.width) * tile.height);
   // Bound scratch space for the depth, coverage and transparency buffers, even
   // when a caller supplies a full frame or a wide film-resolution tile.
   for (int y = 0; y < tile.height; y += 128) {
     const int rows = std::min(128, tile.height - y);
-    for (int x = 0; x < tile.width; x += 512) {
-      const int columns = std::min(512, tile.width - x);
+    const int chunk = ao && outline ? 256 : 512;
+    for (int x = 0; x < tile.width; x += chunk) {
+      const int columns = std::min(chunk, tile.width - x);
       auto request      = tile;
       request.x += x - margin;
       request.y += y - margin;
       request.width  = columns + 2 * margin;
       request.height = rows + 2 * margin;
-      const auto pixels =
-          renderLayeredTile(scene, request, canceled, nesting, &toon, true);
+      const auto pixels = renderLayeredTile(scene, request, canceled, nesting,
+                                            outline, true, ao);
       if (pixels.empty()) return {};
       for (int row = 0; row < rows; ++row)
         std::copy_n(
@@ -1200,7 +1270,8 @@ std::vector<ColorPixel> renderLayeredTile(const RenderScene &scene,
                                           const RenderTile &tile,
                                           const int *canceled, int nesting,
                                           const ToonLineRaster *inherited,
-                                          bool padded) {
+                                          bool padded,
+                                          const AmbientOcclusion *inheritedAO) {
   require(tile.width >= 0 && tile.height >= 0, "Invalid GLB tile dimensions.");
   if (canceled && *canceled) return {};
   const std::size_t count = std::size_t(tile.width) * std::size_t(tile.height);
@@ -1217,6 +1288,23 @@ std::vector<ColorPixel> renderLayeredTile(const RenderScene &scene,
   if (!count || scene.empty()) return std::vector<ColorPixel>(count);
   require(nesting < 64, "3D Merge nesting exceeds the render limit.");
   const bool grouped = !scene.layers.empty() && !scene.sharedDepth;
+  const auto *ao     = tile.depthPass           ? nullptr
+                       : tile.ambientVisibility ? &*tile.ambientVisibility
+                       : inheritedAO            ? inheritedAO
+                       : scene.ambientOcclusion ? &*scene.ambientOcclusion
+                                                : nullptr;
+  if (ao) {
+    ssao::validate(*ao);
+    if (!tile.ambientVisibility && !ao->visibilityOnly &&
+        (ao->strength == 0 || ao->radius == 0))
+      ao = nullptr;
+  }
+  // SSAO metadata must never prevent a downstream projected-depth pass.
+  if (tile.depthPass && grouped && scene.ambientOcclusion &&
+      scene.layers.size() == 1 && scene.layers[0].scene)
+    return renderLayeredTile(*scene.layers[0].scene, tile, canceled,
+                             nesting + 1);
+  const bool mask = ao && (tile.ambientVisibility || ao->visibilityOnly);
   if (tile.depthPass) {
     require(!grouped, "Use Shared Depth before extracting a depth pass.");
     require(std::isfinite(tile.depthBlack) && std::isfinite(tile.depthWhite) &&
@@ -1247,8 +1335,9 @@ std::vector<ColorPixel> renderLayeredTile(const RenderScene &scene,
        !std::any_of(scene.triangles.begin(), scene.triangles.end(),
                     [](const auto &t) { return t.toonSurface; })))
     toon = nullptr;
-  if (toon && !grouped && !padded)
-    return renderToonTile(scene, tile, canceled, nesting, *toon);
+  if (mask) toon = nullptr;
+  if ((toon || ao) && !grouped && !padded)
+    return renderPaddedTile(scene, tile, canceled, nesting, toon, ao);
 
   // Four hits per pixel, a quarter-pixel edge grid, component indices and
   // radius-smoothing buffers (including vector growth).
@@ -1259,14 +1348,15 @@ std::vector<ColorPixel> renderLayeredTile(const RenderScene &scene,
           : 0;
   const std::size_t bytesPerPixel =
       std::size_t(nesting + 2) * sizeof(ColorPixel) + 4 * sizeof(Sample) +
-      contourMemory;
+      contourMemory + (ao && !grouped ? 4 * sizeof(ssao::Hit) : 0);
   require(count <= MemoryLimit / bytesPerPixel,
-          "Toon Line tile exceeds the render budget.");
+          "3D tile exceeds the render budget.");
   std::vector<ColorPixel> output(count);
   bool linearSampling = scene.linearSampling;
   for (const auto &layer : scene.layers)
     linearSampling |= layer.scene && layer.scene->linearSampling;
   if (grouped) {
+    if (tile.ambientVisibility) linearSampling = false;
     require(scene.triangles.empty(),
             "3D groups cannot also contain triangles.");
     for (const auto &layer : scene.layers) {
@@ -1279,8 +1369,8 @@ std::vector<ColorPixel> renderLayeredTile(const RenderScene &scene,
                          a[0] * b[2] + a[1] * b[5] + a[2],
                          a[3] * b[0] + a[4] * b[3], a[3] * b[1] + a[4] * b[4],
                          a[3] * b[2] + a[4] * b[5] + a[5]}};
-      const auto pixels =
-          renderLayeredTile(*layer.scene, request, canceled, nesting + 1, toon);
+      const auto pixels = renderLayeredTile(*layer.scene, request, canceled,
+                                            nesting + 1, toon, false, ao);
       if (pixels.empty()) return {};
       for (std::size_t i = 0; i < count; ++i) {
         const auto p          = outputPixel(pixels[i], linearSampling);
@@ -1292,10 +1382,14 @@ std::vector<ColorPixel> renderLayeredTile(const RenderScene &scene,
     }
     if (linearSampling)
       for (auto &p : output) p = displayPixel(p);
-    applyColorScale(scene, output);
+    if (!mask) applyColorScale(scene, output);
+    if (tile.ambientVisibility && tile.ambientVisibility->studio &&
+        nesting == 0)
+      for (auto &p : output) p = displayPixel(p);
     return output;
   }
   std::vector<Sample> samples(count * 4);
+  std::vector<ssao::Hit> aoHits(ao ? count * 4 : 0);
   std::vector<ContourSample> contourHits(toon ? count * 4 : 0);
   struct Fragment {
     std::size_t sample;
@@ -1311,7 +1405,7 @@ std::vector<ColorPixel> renderLayeredTile(const RenderScene &scene,
                                          : std::vector<SceneSource>{{&scene}};
   for (const auto &view : sources) {
     const auto &source = *view.scene;
-    require(!source.toonLine || toon || !scene.sharedDepth,
+    require(!source.toonLine || toon || !scene.sharedDepth || mask,
             "Place Toon Line after a Shared Depth merge for a common contour");
     const auto &a = tile.affine;
     const auto &b = view.affine;
@@ -1409,8 +1503,38 @@ std::vector<ColorPixel> renderLayeredTile(const RenderScene &scene,
                   }
                 }
               }
+              auto ambient = triangle.ambient;
               if (source.sampleShader) {
-                color = source.sampleShader(shaderIndex, {{a, b, c}});
+                if (ao && !mask && source.surfaceShader &&
+                    shaderIndex < source.surfaceCount && triangle.toonSurface) {
+                  const auto surface =
+                      source.surfaceShader(shaderIndex, {{a, b, c}});
+                  color = shadeSurfaceSample(surface, source.environments);
+                  if (surface.ambient[0] >= 0) ambient = surface.ambient;
+                  if (ambient[0] < 0) ambient = surface.local;
+                  // IBL contributes to diffuse fill. Reflection layers reduce
+                  // the fill by their replacement fraction but keep reflected
+                  // light.
+                  for (const auto &env : source.environments) {
+                    if (!env.map || !env.diffuseLighting) continue;
+                    const auto e = env.map->irradiance(
+                        env.direction(surface.normal), surface.diffuseFalloff);
+                    for (int k = 0; k < 3; ++k)
+                      ambient[k] += surface.diffuse[k] * env.gain[k] * e[k];
+                  }
+                  for (const auto &env : source.environments) {
+                    if (!env.map || env.diffuseLighting) continue;
+                    const double r = env.overrideMaterial
+                                         ? env.reflectivity
+                                         : (surface.distanceFalloff > 0
+                                                ? 0
+                                                : surface.reflectivity);
+                    const double blend =
+                        env.overrideMaterial ? env.blend : surface.blend;
+                    for (auto &v : ambient) v *= float(1 - r * blend);
+                  }
+                } else
+                  color = source.sampleShader(shaderIndex, {{a, b, c}});
                 require(std::isfinite(color.alpha) && color.alpha >= 0 &&
                             color.alpha <= 1 && std::isfinite(color.r) &&
                             std::isfinite(color.g) && std::isfinite(color.b),
@@ -1429,6 +1553,20 @@ std::vector<ColorPixel> renderLayeredTile(const RenderScene &scene,
                     filter[3];
                 color.alpha *= filter[3];
               }
+              if (ao && color.alpha == 1 && depth > sample.depth + epsilon) {
+                auto &hit = aoHits[site];
+                hit.valid = line && !source.wireframe && triangle.toonSurface &&
+                            !triangle.textured;
+                if (hit.valid && !mask) {
+                  if (ambient[0] < 0)
+                    ambient = {{srgbToLinear(color.r), srgbToLinear(color.g),
+                                srgbToLinear(color.b)}};
+                  if (scene.sharedDepth)
+                    for (int k = 0; k < 3; ++k)
+                      ambient[k] *= 1 - view.colorScale[k];
+                  hit.ambient = ambient;
+                }
+              }
               if (toon && color.alpha > 0 &&
                   depth > contourHits[site].depth + epsilon)
                 contourHits[site] = {depth,       depthX,   depthY,
@@ -1444,7 +1582,7 @@ std::vector<ColorPixel> renderLayeredTile(const RenderScene &scene,
                   else if (source.wireframe && line &&
                            std::abs(depth - sample.depth) <= epsilon)
                     sample.color = color;
-                } else if (line && color.alpha > 0 &&
+                } else if (!mask && line && color.alpha > 0 &&
                            depth > sample.depth + epsilon) {
                   require(
                       fragments.size() < fragmentLimit,
@@ -1466,6 +1604,24 @@ std::vector<ColorPixel> renderLayeredTile(const RenderScene &scene,
             }
           }
       }
+    }
+  }
+  if (ao) {
+    if (!sources.empty() && !ssao::resolve(*ao, tile, *sources.front().scene,
+                                           aoHits, samples, canceled))
+      return {};
+    if (tile.ambientVisibility) {
+      for (std::size_t i = 0; i < count; ++i) {
+        float gray = 0, alpha = 0;
+        for (int j = 0; j < 4; ++j) {
+          const auto &p = samples[i * 4 + j].color;
+          gray += .25f * p.r;
+          alpha += .25f * p.alpha;
+        }
+        output[i] = {gray, gray, gray, alpha};
+        if (ao->studio && nesting == 0) output[i] = displayPixel(output[i]);
+      }
+      return output;
     }
   }
   if (scene.sharedDepth || scene.sampleShader) {
@@ -1569,7 +1725,7 @@ std::vector<ColorPixel> renderLayeredTile(const RenderScene &scene,
     }
   if (linearSampling)
     for (auto &p : output) p = displayPixel(p);
-  applyColorScale(scene, output);
+  if (!mask) applyColorScale(scene, output);
   return output;
 }
 }  // namespace

@@ -28,7 +28,8 @@ class HybridSceneViewer final : public SceneViewer {
   QSet<QString> m_reportedDiagnostics;
 
   bool m_liveRender = false, m_liveDirty = true, m_liveFailed = false;
-  bool m_livePaused = false;
+  bool m_livePaused     = false;
+  bool m_liveSsao       = false;
   bool m_modelWireframe = true;
   std::unique_ptr<LiveRenderController> m_liveController;
   std::unique_ptr<otglb::LiveGpu> m_liveGpu;
@@ -67,6 +68,8 @@ public:
   AMPaintView &paintView() { return m_paintView; }
   bool isLiveRenderEnabled() const { return m_liveRender; }
   void setLiveRenderEnabled(bool enabled);
+  bool isLiveSsaoEnabled() const { return m_liveSsao; }
+  void setLiveSsaoEnabled(bool enabled);
   bool is3DWireframeEnabled() const { return m_modelWireframe; }
   void set3DWireframeEnabled(bool enabled) {
     m_modelWireframe = enabled;

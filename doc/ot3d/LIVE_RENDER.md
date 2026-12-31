@@ -1,4 +1,4 @@
-# Live Render: first GPU milestone
+# Live Render
 
 Use the **Live Render** button beside the Viewer’s Preview buttons,
 **Render > Live Render**, or the Viewer context menu.
@@ -15,6 +15,43 @@ image. Existing reflection intensity, tint, exposure, rotation, material overrid
 A:M Reflectivity/ReflectiveBlend and finite reflection-distance behavior apply.
 A room or studio panorama with broad bright windows produces readable reflections
 on curved surfaces. The camera background remains independently composited.
+
+## Preview screen-space ambient occlusion
+
+In camera view, enable **Live Render**, then right-click the Viewer and check
+**Live Render SSAO**. This optional preview darkens contacts and recesses on
+solid models. The switch starts off in each Viewer. It does not add an FX,
+edit the model or change Preview, Task Rendering, or final output.
+
+For contact between two models, connect native model columns to **3D Merge**
+with **Shared Depth** enabled. Try a ball touching a floor and move it away.
+The contact should fade. Separate layers each have their own depth and do not
+occlude each other. Camera and framing matter because only visible surfaces
+can contribute. A contact near a viewport edge may fade as its neighbor leaves
+the screen.
+
+The Viewer uses a radius of 6% of the model or shared group's longest bounding
+box dimension, 24 samples, and light smoothing. If a saved SSAO FX is active,
+its settings take precedence over the Viewer switch, even at zero strength.
+For explicit control with that FX installed, connect **model or shared merge
+→ optional White Render → SSAO**. Visibility Only shows the occlusion factor,
+with white for exposed surfaces. Outside the geometry remains transparent.
+Unlit color serves as ambient fill. Shaders reporting a separate ambient
+component keep direct light and highlights, and environment reflections are
+applied after occlusion.
+
+Live SSAO requires opaque model geometry with one camera per shared group.
+For translucent materials, model opacity below 100%, ink, visible emitters,
+painted models, wireframe, Toon Line or unsupported group layouts, use
+**Preview** to check the complete scene. The Viewer reports unsupported
+combinations. Ordinary 2D drawings do not cast contact shadows.
+
+The GPU evaluates a position buffer, samples neighboring positions in a
+spiral, then filters across similar normals and depths. The preview uses one
+sample site per pixel, a maximum search radius of 96 screen pixels, and a
+maximum viewport of 8,388,608 pixels. The two extra floating-point buffers
+are reused across groups. No framebuffer readback or previous frame is needed.
+Pixel values may differ from the four-sample software renderer.
 
 ## Implemented
 
@@ -44,14 +81,15 @@ back to the CPU during ordinary drawing. Preparation stops between sources and
 live vertex batches when superseded; a panorama/source evaluation already in
 progress must finish its bounded request before the pending snapshot starts.
 
-## Deliberate first-milestone boundaries
+## Limits
 
 This is a camera-view GPU renderer, not yet the shared unprojected world-scene
 architecture. CPU scene snapshot construction and projection remain necessary
 when model/camera state changes. GPU transforms, GPU skinning, adaptive patch
 subdivision and independent camera navigation are follow-up work.
 
-The existing per-source depth and Merge 3D branch composition are retained.
+With SSAO inactive the existing per-source depth and Merge 3D branch
+composition are retained. Shared Depth groups require Live SSAO or Preview.
 Other scene objects do not appear in reflections. Rough reflections, probes,
 planar mirrors, cast shadows, ray tracing and idle sample accumulation are not
 part of this milestone. Local shading is interpolated from vertices, while
@@ -82,7 +120,9 @@ cmake --build live-build --parallel 2
 xvfb-run -a env LIBGL_ALWAYS_SOFTWARE=1 ctest --test-dir live-build --output-on-failure
 ```
 
-It checks reflected HDR values against CPU surface evaluation, rotation, tint,
+It checks SSAO contact darkening, input-order independence, direct-light
+preservation, visibility output, mirrored views, radius cutoff, and the switch
+back to ordinary shading. It also checks reflected HDR values against CPU surface evaluation, rotation, tint,
 material overrides, IBL ordering, transparency, graphics-state restoration,
 resource reuse and capacity failures. Native A:M FX regression coverage checks
 surface export, asynchronous preparation and rejection of obsolete results.
