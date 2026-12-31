@@ -18,7 +18,7 @@
 using namespace ToolUtils;
 using namespace DragSelectionTool;
 
-TEnv::StringVar SelectionType("SelectionType", "Rectangular");
+TEnv::StringVar SelectionType("SelectionType", "Freehand");
 
 //-----------------------------------------------------------------------------
 
