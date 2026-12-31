@@ -4,6 +4,9 @@
 #include "toonz/decalsource.h"
 #include <QImage>
 
+class TXshSimpleLevel;
+class TFrameId;
+
 namespace DecalPreview {
 
 // Scene-thread, flat source art only. Do not retain images across edits.
@@ -14,5 +17,10 @@ QImage compose(const TXsheet &sheet, const DecalLayers &layers,
                double localFrame, const QSize &size,
                std::vector<DecalExposure::State> *states = nullptr,
                bool fitField                             = false);
+
+// Read a single level drawing as bounded reference art (without compositing
+// scene columns, effects or camera placement).
+QImage referenceDrawing(TXshSimpleLevel &level, const TFrameId &fid,
+                        const QSize &bounds);
 
 }  // namespace DecalPreview

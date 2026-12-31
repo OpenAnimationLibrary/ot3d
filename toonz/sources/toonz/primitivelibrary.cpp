@@ -23,6 +23,7 @@
 #include <QDrag>
 #include <QFile>
 #include <QFileInfo>
+#include <QFileSystemWatcher>
 #include <QLabel>
 #include <QMimeData>
 #include <QPushButton>
@@ -107,7 +108,9 @@ void openExample(const QString &folder) {
 }
 
 class LibraryTree final : public QTreeWidget {
-  enum { Primitive = QTreeWidgetItem::UserType, Scene };
+  enum { Primitive = QTreeWidgetItem::UserType, Scene, Model };
+  QTreeWidgetItem *m_models   = nullptr;
+  QFileSystemWatcher *m_watch = nullptr;
   QCheckBox *m_snap;
 
   QTreeWidgetItem *addSection(const QString &label) {
@@ -123,6 +126,28 @@ class LibraryTree final : public QTreeWidget {
     auto *empty =
         new QTreeWidgetItem(addSection(label), {translate("No items yet")});
     empty->setFlags(Qt::NoItemFlags);
+  }
+
+  void refreshModels() {
+    if (!m_models) return;
+    qDeleteAll(m_models->takeChildren());
+    QDir dir(PrimitiveLibrary::modelsFolder());
+    if (dir.exists() && !m_watch->directories().contains(dir.path()))
+      m_watch->addPath(dir.path());
+    for (const auto &file : dir.entryInfoList(
+             {"*.mdl"}, QDir::Files | QDir::Readable | QDir::NoSymLinks,
+             QDir::Name | QDir::IgnoreCase)) {
+      auto *item =
+          new QTreeWidgetItem(m_models, {file.completeBaseName()}, Model);
+      item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+      item->setData(0, Qt::UserRole, file.absoluteFilePath());
+      item->setIcon(0, createQIcon("3dview"));
+      item->setToolTip(0, file.absoluteFilePath());
+    }
+    if (!m_models->childCount()) {
+      auto *empty = new QTreeWidgetItem(m_models, {translate("No items yet")});
+      empty->setFlags(Qt::NoItemFlags);
+    }
   }
 
 public:
@@ -145,7 +170,16 @@ public:
       item->setData(0, Qt::UserRole, QString::fromLatin1(shape));
     }
     primitives->setExpanded(true);
-    addEmptySection(translate("Models"));
+    m_models = addSection(translate("Models"));
+    m_models->setExpanded(true);
+    m_watch = new QFileSystemWatcher(this);
+    // Watching the parent also notices the first creation of models/.
+    const auto parentPath =
+        QFileInfo(PrimitiveLibrary::modelsFolder()).absolutePath();
+    if (QDir(parentPath).exists()) m_watch->addPath(parentPath);
+    connect(m_watch, &QFileSystemWatcher::directoryChanged, this,
+            [this] { refreshModels(); });
+    refreshModels();
     addEmptySection(translate("Character"));
     auto *sets = addSection(translate("Sets"));
     auto *tank = new QTreeWidgetItem(sets, {translate("Badger Tank")}, Scene);
@@ -161,27 +195,51 @@ public:
             [=](QTreeWidgetItem *item) {
               const bool scene     = item && item->type() == Scene;
               const bool primitive = item && item->type() == Primitive;
+              const bool model     = item && item->type() == Model;
               snap->setVisible(primitive);
-              open->setVisible(scene);
-              hint->setVisible(primitive || scene);
-              hint->setText(scene
+              open->setVisible(scene || model);
+              open->setText(model ? translate("Load Model into Xsheet")
+                                  : translate("Open Scene Copy"));
+              open->setToolTip(model
+                                   ? translate("Load into a new Xsheet column.")
+                                   : translate("Open a fresh copy in this "
+                                               "project's scenes folder."));
+              hint->setVisible(primitive || scene || model);
+              hint->setText(scene || model
                                 ? item->toolTip(0)
                                 : translate("Drag into the Viewer. Hold Shift "
                                             "to bypass snapping."));
             });
     connect(this, &QTreeWidget::itemActivated, this,
             [=](QTreeWidgetItem *item) {
-              if (item->type() == Scene) open->click();
+              if (item->type() == Scene || item->type() == Model) open->click();
             });
     connect(open, &QPushButton::clicked, this, [this] {
       auto *item = currentItem();
       if (item && item->type() == Scene)
         openExample(item->data(0, Qt::UserRole).toString());
+      else if (item && item->type() == Model) {
+        try {
+          const auto *frame = TApp::instance()->getCurrentFrame();
+          if (!PrimitiveLibrary::loadModel(
+                  item->data(0, Qt::UserRole).toString(),
+                  frame->isEditingScene() ? frame->getFrame() : 0))
+            DVGui::warning(
+                translate("Could not load the model. Stop playback and select "
+                          "the top-level Xsheet."));
+        } catch (...) {
+          DVGui::error(translate("Could not load the library model."));
+        }
+      }
     });
     setCurrentItem(primitives->child(0));
   }
 
 protected:
+  void showEvent(QShowEvent *event) override {
+    refreshModels();
+    QTreeWidget::showEvent(event);
+  }
   void startDrag(Qt::DropActions) override {
     auto *item = currentItem();
     if (!item || item->type() != Primitive) return;
@@ -247,6 +305,34 @@ bool materialize(const QString &target, const QByteArray &bytes) {
 }
 
 }  // namespace
+
+QString PrimitiveLibrary::modelsFolder() {
+  return (ToonzFolder::getLibraryFolder() + "3d" + "models").getQString();
+}
+
+bool PrimitiveLibrary::canLoadModel() {
+  auto *app         = TApp::instance();
+  const auto *scene = app->getCurrentScene()->getScene();
+  return scene && !app->getCurrentFrame()->isPlaying() &&
+         app->getCurrentXsheet()->getXsheet() == scene->getTopXsheet();
+}
+
+bool PrimitiveLibrary::loadModel(const QString &path, int row) {
+  if (!canLoadModel() || !QFileInfo(path).isFile()) return false;
+  auto *app   = TApp::instance();
+  auto *sheet = app->getCurrentXsheet()->getXsheet();
+  IoCmd::LoadResourceArguments args;
+  args.resourceDatas.emplace_back(TFilePath(path.toStdWString()));
+  args.importPolicy  = IoCmd::LoadResourceArguments::LOAD;
+  args.renamePolicy  = IoCmd::LoadResourceArguments::RenamePolicy::NEVER;
+  args.convertPolicy = IoCmd::LoadResourceArguments::ConvertPolicy::NEVER;
+  args.expose        = true;
+  args.row0          = std::max(0, row);
+  args.col0          = sheet->getColumnCount();
+  if (!IoCmd::loadResources(args, false)) return false;
+  app->getCurrentColumn()->setColumnIndex(args.col0);
+  return true;
+}
 
 bool PrimitiveLibrary::isDrag(const QMimeData *mime) {
   return mime->hasFormat(PrimitiveMime);

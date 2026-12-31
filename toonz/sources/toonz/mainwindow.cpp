@@ -2815,6 +2815,8 @@ void MainWindow::defineActions() {
   createMenuWindowsAction(MI_OpenStopMotionPanel,
                           QT_TR_NOOP("&Stop Motion Controls"), "");
 #endif
+  createMenuWindowsAction(MI_OpenChatGPTModelGenerator,
+                          QT_TR_NOOP("ChatGPT Model Generator"), "");
   createMenuWindowsAction(MI_OpenPrimitiveLibrary, QT_TR_NOOP("3D Library"), "",
                           "library");
   createMenuWindowsAction(MI_OpenDecalManager, QT_TR_NOOP("Decal Manager"), "");

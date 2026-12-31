@@ -41,3 +41,5 @@ ipch/
 
 # generated qm files
 /stuff/config/loc
+# Local credentials for optional ChatGPT model generation
+api_key.txt

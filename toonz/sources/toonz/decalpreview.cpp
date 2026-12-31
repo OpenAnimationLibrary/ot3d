@@ -5,6 +5,7 @@
 #include "tcurves.h"
 #include "timageinfo.h"
 #include "toonz/dpiscale.h"
+#include "toonz/imagemanager.h"
 #include "toonz/svglevelloader.h"
 #include "toonz/tcamera.h"
 #include "toonz/tstageobjecttree.h"
@@ -145,7 +146,8 @@ void paintRegion(QPainter &p, const TRegion &region, const TPaletteP &palette) {
 // A software swatch of the posed drawing, with the evaluated palette's
 // average colors and pressure per curve. No GL context or style changes.
 QImage vectorArt(const TVectorImageP &vi, const TPaletteP &palette,
-                 const QSize &size, double scale) {
+                 const QSize &size, double scale,
+                 const TPointD &center = TPointD()) {
   QImage image(size, QImage::Format_ARGB32_Premultiplied);
   if (!vi || !palette || image.isNull()) return {};
   image.fill(Qt::transparent);
@@ -153,6 +155,7 @@ QImage vectorArt(const TVectorImageP &vi, const TPaletteP &palette,
   p.setRenderHint(QPainter::Antialiasing);
   p.translate(.5 * size.width(), .5 * size.height());
   p.scale(scale, -scale);
+  p.translate(-center.x, -center.y);
   QMutexLocker lock(vi->getMutex());
   for (UINT i = 0; i < vi->getStrokeCount();) {
     for (UINT j = 0; j < vi->getRegionCount(); ++j)
@@ -301,4 +304,52 @@ QImage DecalPreview::compose(const TXsheet &sheet, const DecalLayers &layers,
   }
   painter.end();
   return result;
+}
+
+QImage DecalPreview::referenceDrawing(TXshSimpleLevel &level,
+                                      const TFrameId &fid,
+                                      const QSize &bounds) {
+  if (bounds.isEmpty() || bounds.width() > 2048 || bounds.height() > 2048 ||
+      !level.isFid(fid))
+    return {};
+  const auto flags = ImageManager::dontPutInCache |
+                     ImageManager::is64bitEnabled |
+                     ImageManager::isFloatEnabled;
+  auto image = level.getFullsampledFrame(fid, flags);
+  if (!image) return {};
+  TPaletteP palette;
+  if (auto *source = image->getPalette()) {
+    QMutexLocker lock(source->mutex());
+    palette = source->clone();
+    if (palette && palette->isAnimated())
+      palette->setFrame(level.fid2index(fid));
+  }
+  if (TVectorImageP vi = image) {
+    TRectD box;
+    {
+      QMutexLocker lock(vi->getMutex());
+      box = vi->getBBox();
+    }
+    if (box.isEmpty() || !std::isfinite(box.getLx()) ||
+        !std::isfinite(box.getLy()))
+      return {};
+    box = box.enlarge(std::max(box.getLx(), box.getLy()) * .05 + .1);
+    const auto size = QSizeF(box.getLx(), box.getLy())
+                          .scaled(bounds, Qt::KeepAspectRatio)
+                          .toSize()
+                          .expandedTo(QSize(1, 1))
+                          .boundedTo(bounds);
+    const double scale =
+        std::min(size.width() / box.getLx(), size.height() / box.getLy());
+    return vectorArt(vi, palette, size, scale,
+                     (box.getP00() + box.getP11()) * .5);
+  }
+  if (auto raster = image->raster()) {
+    const auto size = QSize(raster->getLx(), raster->getLy())
+                          .scaled(bounds, Qt::KeepAspectRatio)
+                          .expandedTo(QSize(1, 1))
+                          .boundedTo(bounds);
+    return rasterArt(raster, palette, size);
+  }
+  return {};
 }

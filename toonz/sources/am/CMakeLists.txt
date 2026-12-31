@@ -7,6 +7,7 @@ else()
 endif()
 add_library(otam STATIC
     ammodel.cpp ammodel.h amselection.h
+    amgeneratedmodel.cpp amgeneratedmodel.h
     ampaintsurface.cpp ampaintsurface.h
     amdecalcoverage.cpp amdecalcoverage.h
     amframing.cpp amframing.h
@@ -32,6 +33,11 @@ set_target_properties(otam PROPERTIES POSITION_INDEPENDENT_CODE ON)
 option(BUILD_AM_TESTS "Build native A:M parser/spatial regression tests" ${AM_STANDALONE})
 if(BUILD_AM_TESTS)
     enable_testing()
+    add_executable(amgeneratedmodel_test tests/amgeneratedmodel_test.cpp)
+    target_link_libraries(amgeneratedmodel_test PRIVATE otam)
+    target_compile_definitions(amgeneratedmodel_test PRIVATE
+        SCULPT_PAD_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../../../doc/ot3d/samples/SculptPad.mdl")
+    add_test(NAME amgeneratedmodel COMMAND amgeneratedmodel_test)
     add_executable(amselection_test tests/amselection_test.cpp)
     target_link_libraries(amselection_test PRIVATE otam)
     add_test(NAME amselection COMMAND amselection_test)
