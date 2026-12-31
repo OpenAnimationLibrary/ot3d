@@ -76,16 +76,17 @@ bool VectorActionEditor::refresh(bool sourceChanged) {
   m_row     = row;
   const TImageP image = cell.getImage(false);
   const TVectorImageP source(image);
-  const auto indices = binding.action->strokeIndices(source);
-  std::map<int, int> resolved;
-  for (size_t i = 0; i < indices.size(); ++i)
-    if (indices[i] >= 0) resolved.emplace(indices[i], int(i));
-  if (resolved != m_actionSlots) {
+  VectorAction::PointMap resolved;
+  for (const auto &[key, point] : binding.action->resolvedPoints(source))
+    resolved.emplace(point, key);
+  if (resolved != m_slots) {
     m_selected.clear();
     m_hoveredStroke = -1;
-    m_actionSlots.swap(resolved);
+    m_slots.swap(resolved);
+    m_strokes.clear();
+    for (const auto &entry : m_slots) m_strokes.insert(entry.first.first);
   }
-  if (!m_actionSlots.empty()) {
+  if (!m_slots.empty()) {
     m_pose = TVectorImageP(owner->vectorActionPose(cell, image, row));
   } else {
     m_pose = TVectorImageP();
@@ -106,7 +107,8 @@ void VectorActionEditor::clearGesture() {
 void VectorActionEditor::reset() {
   clearGesture();
   m_column  = TXshLevelColumnP();
-  m_actionSlots.clear();
+  m_strokes.clear();
+  m_slots.clear();
   m_binding = VectorActionBinding();
   m_pose    = TVectorImageP();
   m_selected.clear();
@@ -118,10 +120,10 @@ std::optional<VectorActionEditor::Point> VectorActionEditor::hit(
   if (!m_pose) return {};
   double best = sq(7 * m_tool.getPixelSize());
   std::optional<Point> nearest;
-  for (const auto &entry : m_actionSlots) {
-    const int s        = entry.first;
+  for (int s : m_strokes) {
     const auto &stroke = *m_pose->getStroke(s);
     for (int i = 0; i < editablePointCount(stroke); ++i) {
+      if (!m_slots.count({s, i})) continue;
       const double distance = norm2(stroke.getControlPoint(i) - pos);
       if (distance < best ||
           (nearest && distance == best && i % 2 == 0 && nearest->second % 2)) {
@@ -141,7 +143,7 @@ void VectorActionEditor::mouseMove(const TPointD &pos) {
     double parameter, distance;
     UINT stroke;
     if (m_pose->getNearestStroke(pos, parameter, stroke, distance) &&
-        m_actionSlots.count(int(stroke)) &&
+        m_strokes.count(int(stroke)) &&
         distance < sq(8 * m_tool.getPixelSize()))
       m_hoveredStroke = int(stroke);
   }
@@ -165,6 +167,7 @@ void VectorActionEditor::draw() {
       tglDrawSegment(stroke.getControlPoint(i), stroke.getControlPoint(i + 1));
     }
     for (int i = 0; i < editablePointCount(stroke); ++i) {
+      if (!m_slots.count({s, i})) continue;
       const auto point    = stroke.getControlPoint(i);
       const double radius = (i % 2 ? 3.0 : 4.5) * pixel;
       tglColor(m_selected.count({s, i}) ? TPixel32(109, 79, 230)
@@ -238,7 +241,7 @@ VectorAction::Offsets VectorActionEditor::movement(
     const int before = index == 0 && curve.isSelfLoop() ? count - 1 : index - 1;
     for (int handle : {before, index + 1}) {
       const Point handleId(stroke, handle);
-      if (handle < 0 || handle >= count || m_selected.count(handleId)) continue;
+      if (!m_slots.count(handleId) || m_selected.count(handleId)) continue;
 
       const int otherAnchor =
           handle == before ? handle - 1 : (handle + 1) % count;
@@ -280,8 +283,16 @@ void VectorActionEditor::commit(const VectorAction::Offsets &deltas) {
   const int active   = m_binding.activeIndex();
   const TXshCell cell(m_binding.level, m_binding.fid);
   try {
-    const auto keys = VectorAction::keysForMovement(
-        TVectorImageP(cell.getImage(false)), actions, active, deltas);
+    const TVectorImageP source(cell.getImage(false));
+    const auto current = m_binding.action->resolvedPoints(source);
+    for (const auto &entry : deltas) {
+      const auto slot = m_slots.find(entry.first);
+      if (slot == m_slots.end()) return;
+      const auto match = current.find(slot->second);
+      if (match == current.end() || match->second != entry.first) return;
+    }
+    const auto keys =
+        VectorAction::keysForMovement(source, actions, active, deltas);
     if (keys.empty()) return;
     auto action = std::make_shared<VectorAction>(*m_binding.action);
     action->setKeys(actions[active].seconds, keys);
@@ -300,11 +311,11 @@ void VectorActionEditor::release(const TPointD &pos, bool uniform) {
   if (m_selectionRegion) {
     m_selectionRegion->update(pos);
     if (!m_addToSelection) m_selected.clear();
-    for (const auto &entry : m_actionSlots) {
-      const int s        = entry.first;
+    for (int s : m_strokes) {
       const auto &stroke = *m_pose->getStroke(s);
       for (int i = 0; i < editablePointCount(stroke); i += 2)
-        if (m_selectionRegion->contains(stroke.getControlPoint(i)))
+        if (m_slots.count({s, i}) &&
+            m_selectionRegion->contains(stroke.getControlPoint(i)))
           m_selected.emplace(s, i);
     }
   }

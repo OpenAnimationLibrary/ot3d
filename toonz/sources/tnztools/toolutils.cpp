@@ -811,6 +811,7 @@ ToolUtils::UndoModifyStroke::UndoModifyStroke(TXshSimpleLevel *level,
   for (int i = 0; i < n; i++) m_before.push_back(stroke->getControlPoint(i));
 
   m_selfLoopBefore = stroke->isSelfLoop();
+  m_idsBefore      = stroke->actionPointIds();
 
   TTool::Application *app = TTool::getApplication();
   m_row                   = app->getCurrentFrame()->getFrame();
@@ -834,6 +835,7 @@ void ToolUtils::UndoModifyStroke::onAdd() {
   for (int i = 0; i < n; i++) m_after.push_back(stroke->getControlPoint(i));
 
   m_selfLoopAfter = stroke->isSelfLoop();
+  m_idsAfter      = stroke->actionPointIds();
 }
 
 //-----------------------------------------------------------------------------
@@ -865,6 +867,7 @@ void ToolUtils::UndoModifyStroke::undo() const {
   TStroke *oldStroke = new TStroke(*stroke);
   stroke->reshape(&m_before[0], m_before.size());
   stroke->setSelfLoop(m_selfLoopBefore);
+  stroke->setActionPointIds(m_idsBefore);
   image->notifyChangedStrokes(m_strokeIndex, oldStroke);
   notifyImageChanged();
   delete oldStroke;
@@ -899,6 +902,7 @@ void ToolUtils::UndoModifyStroke::redo() const {
   TStroke *oldStroke = new TStroke(*stroke);
   stroke->reshape(&m_after[0], m_after.size());
   stroke->setSelfLoop(m_selfLoopAfter);
+  stroke->setActionPointIds(m_idsAfter);
   image->notifyChangedStrokes(m_strokeIndex, oldStroke);
   delete oldStroke;
   app->getCurrentXsheet()->notifyXsheetChanged();
@@ -909,6 +913,7 @@ void ToolUtils::UndoModifyStroke::redo() const {
 
 int ToolUtils::UndoModifyStroke::getSize() const {
   return (m_before.capacity() + m_after.capacity()) * sizeof(TThickPoint) +
+         (m_idsBefore.capacity() + m_idsAfter.capacity()) * sizeof(QUuid) +
          sizeof(*this) + 500;
 }
 

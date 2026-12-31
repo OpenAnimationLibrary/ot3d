@@ -13,6 +13,8 @@
 #include "tconvert.h"
 #include "tcontenthistory.h"
 #include "tstroke.h"
+#include "actionpointids.h"
+#include <QList>
 
 typedef TVectorImage::IntersectionBranch IntersectionBranch;
 
@@ -359,6 +361,7 @@ TImageP TImageReaderPli::doLoad() {
 
   ImageTag *imageTag;
   const TextTag *actionIds = nullptr;
+  const TextTag *actionPoints = nullptr;
 
   imageTag = m_lrp->m_pli->loadFrame(m_frameId);
   if (!imageTag)
@@ -372,8 +375,11 @@ TImageP TImageReaderPli::doLoad() {
     switch (imageTag->m_object[i]->m_type) {
     case PliTag::TEXT: {
       const auto *text = static_cast<const TextTag *>(imageTag->m_object[i]);
-      if (text->m_text.compare(0, sizeof(ActionIdsPrefix) - 1,
-                               ActionIdsPrefix) == 0)
+      if (text->m_text.compare(0, sizeof(ActionPointsPrefix) - 1,
+                               ActionPointsPrefix) == 0)
+        actionPoints = text;
+      else if (text->m_text.compare(0, sizeof(ActionIdsPrefix) - 1,
+                                    ActionIdsPrefix) == 0)
         actionIds = text;
       break;
     }
@@ -434,6 +440,26 @@ TImageP TImageReaderPli::doLoad() {
       const auto bytes = QByteArray::fromHex(hex);
       if (bytes.size() == 16 && bytes.toHex() == hex)
         outVectImage->getStroke(s)->setActionId(QUuid::fromRfc4122(bytes));
+    }
+  }
+
+  // Each row also names its stroke. Reject stale, truncated or ambiguous
+  // metadata without shifting point identities onto adjacent strokes.
+  if (actionPoints) {
+    const auto rows = QByteArray::fromStdString(actionPoints->m_text)
+                          .mid(sizeof(ActionPointsPrefix) - 1)
+                          .split(';');
+    if (size_t(rows.size()) == count) {
+      for (size_t i = 0; i < count; ++i) {
+        auto *stroke    = outVectImage->getStroke(i);
+        const auto &row = rows.at(int(i));
+        if (stroke->actionId().isNull() ||
+            !row.startsWith(stroke->actionId().toRfc4122().toHex()))
+          continue;
+        stroke->setActionPointIds(action_points::decode(
+            row.mid(32),
+            stroke->getControlPointCount() - int(stroke->isSelfLoop())));
+      }
     }
   }
 
@@ -631,6 +657,20 @@ solo nel costruttore)
                  .toRfc4122()
                  .toHex()
                  .toStdString();
+    QByteArray points;
+    bool hasPoints = false;
+    for (int j = 0; j < numStrokes; ++j) {
+      const auto *stroke = tempVecImg->getStroke(j);
+      if (j) points.append(';');
+      if (stroke->actionId().isNull() || stroke->actionPointIds().empty())
+        continue;
+      hasPoints = true;
+      points.append(stroke->actionId().toRfc4122().toHex());
+      points.append(action_points::encode(stroke->actionPointIds()));
+    }
+    // Write the original stroke table last for readers that only know v2.
+    if (hasPoints)
+      tags.push_back(new TextTag(ActionPointsPrefix + points.toStdString()));
     tags.push_back(new TextTag(ids));
     break;
   }
