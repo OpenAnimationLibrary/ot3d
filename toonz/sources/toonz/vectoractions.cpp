@@ -11,6 +11,7 @@
 #include "toonz/tframehandle.h"
 #include "toonz/toonzscene.h"
 #include "toonz/tscenehandle.h"
+#include "toonz/tstageobject.h"
 #include "toonz/txsheet.h"
 #include "toonz/txsheethandle.h"
 #include "toonz/txshlevelcolumn.h"
@@ -21,7 +22,12 @@
 #include "tpalette.h"
 #include "tundo.h"
 
+#include <QCheckBox>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QFileInfo>
+#include <QFormLayout>
+#include <QSpinBox>
 #include <QHeaderView>
 #include <QLabel>
 #include <QMessageBox>
@@ -70,9 +76,11 @@ double estimateBytes(const TVectorImageP &drawing,
          (rows.back() - rows.front() + 1.0) * sizeof(TXshCell);
 }
 
-// A bake samples drawing-space poses only. Append the result hidden so the
-// existing composite, column indices and original Actions stay untouched.
-class BakeUndo final : public TUndo {
+enum class Output { Bake, Artwork, ParentedArtwork };
+
+// Append a separate column. Only baked poses are hidden, so the composite
+// stays unchanged until the animator draws on the new artwork level.
+class NewLevelUndo final : public TUndo {
   VectorActionsHandles m_handles;
   ToonzScene *m_scene;
   TXsheetP m_sheet;
@@ -80,6 +88,8 @@ class BakeUndo final : public TUndo {
   TXshLevelColumnP m_output = new TXshLevelColumn;
   int m_index;
   int m_size;
+  TXshLevelColumnP m_source;
+  Output m_kind;
 
   void notify() const {
     m_handles.scene->notifyCastChange();
@@ -89,14 +99,16 @@ class BakeUndo final : public TUndo {
   }
 
 public:
-  BakeUndo(const VectorActionsHandles &handles, TXshLevelColumn *column,
-           const TXshCell &cell, const std::vector<int> &rows,
-           const TImageP &source, int size)
+  NewLevelUndo(const VectorActionsHandles &handles, TXshLevelColumn *column,
+               const TXshCell &cell, const std::vector<int> &rows,
+               const TImageP &source, int size, Output kind)
       : m_handles(handles)
       , m_scene(handles.scene->getScene())
       , m_sheet(column->getXsheet())
       , m_index(m_sheet->getColumnCount())
-      , m_size(size) {
+      , m_size(size)
+      , m_source(column)
+      , m_kind(kind) {
     auto *original = cell.getSimpleLevel();
     const TVectorImageP drawing(source);
     if (!drawing || !original || !original->getPalette() || rows.empty())
@@ -104,13 +116,21 @@ public:
 
     // Use the scene's collision checks, then detach the new level from the
     // cast while preparing the drawings. Redo reuses these same drawings.
-    m_level =
-        m_scene->createNewLevel(PLI_XSHLEVEL, original->getName() + L"Baked")
-            ->getSimpleLevel();
+    const bool bake = kind == Output::Bake;
+    const auto name = original->getName() + (bake ? L"Baked" : L"Artwork");
+    m_level = m_scene->createNewLevel(PLI_XSHLEVEL, name)->getSimpleLevel();
     m_scene->getLevelSet()->removeLevel(m_level.getPointer());
     m_level->clonePropertiesFrom(original);
     m_level->setPalette(original->getPalette()->clone());
     m_level->getPalette()->setPaletteName(m_level->getName());
+    if (!bake) {
+      // A single held drawing can be edited with the regular vector tools.
+      m_level->setFrame(1, TVectorImageP(new TVectorImage));
+      for (int row : rows)
+        if (!m_output->setCell(row, TXshCell(m_level.getPointer(), 1)))
+          throw TException("Could not expose the companion drawing.");
+      return;
+    }
     for (int row : rows) {
       auto pose = column->vectorActionPose(cell, source, row);
       if (!pose) throw TException("Could not sample the Vector Action.");
@@ -132,11 +152,14 @@ public:
     if (m_handles.scene->getScene() != m_scene ||
         m_sheet->getColumn(m_index) != m_output.getPointer())
       return;
-    if (m_handles.level->getLevel() == m_level.getPointer())
+    if (m_handles.level->getLevel() == m_level.getPointer()) {
       m_handles.level->setLevel(nullptr);
+      if (m_handles.frame->isEditingLevel())
+        m_handles.frame->setFrame(m_handles.frame->getFrame());
+    }
     if (m_handles.sheet->getXsheet() == m_sheet.getPointer() &&
         m_handles.column->getColumnIndex() == m_index)
-      m_handles.column->setColumnIndex(m_index - 1);
+      m_handles.column->setColumnIndex(m_source->getIndex());
     m_sheet->removeColumn(m_index);
     auto *cast = m_scene->getLevelSet();
     if (cast->getLevel(m_level->getName()) == m_level.getPointer())
@@ -145,7 +168,9 @@ public:
   }
 
   bool insert() const {
-    if (m_handles.scene->getScene() != m_scene ||
+    const int index = m_source->getIndex();
+    if (m_handles.scene->getScene() != m_scene || index < 0 ||
+        m_sheet->getColumn(index) != m_source.getPointer() ||
         m_sheet->getColumnCount() != m_index)
       return false;
     auto *cast = m_scene->getLevelSet();
@@ -155,6 +180,9 @@ public:
     cast->insertLevel(m_level.getPointer());
     try {
       m_sheet->insertColumn(m_index, m_output.getPointer());
+      if (m_kind == Output::ParentedArtwork)
+        m_sheet->getStageObject(TStageObjectId::ColumnId(m_index))
+            ->setParent(TStageObjectId::ColumnId(index));
     } catch (...) {
       if (m_sheet->getColumn(m_index) == m_output.getPointer())
         m_sheet->removeColumn(m_index);
@@ -168,7 +196,8 @@ public:
   void redo() const override { insert(); }
 
   QString getHistoryString() override {
-    return QObject::tr("Bake Vector Actions");
+    return m_kind == Output::Bake ? QObject::tr("Bake Vector Actions")
+                                  : QObject::tr("Create Companion Artwork");
   }
   int getHistoryType() override { return HistoryType::Xsheet; }
   int getSize() const override { return m_size; }
@@ -185,6 +214,10 @@ class VectorActions final : public QWidget {
   QPushButton *m_solo     = new QPushButton(tr("Solo"), this);
   QPushButton *m_settings = new QPushButton(tr("Settings…"), this);
   QPushButton *m_bake     = new QPushButton(tr("Bake to Level"), this);
+  QPushButton *m_base     = new QPushButton(tr("Edit Base"), this);
+  QPushButton *m_current  = new QPushButton(tr("Edit Current Action"), this);
+  QPushButton *m_create   = new QPushButton(tr("New Action…"), this);
+  QPushButton *m_artwork  = new QPushButton(tr("Companion Artwork…"), this);
   QLabel *m_status        = new QLabel(this);
   TXshLevelColumnP m_column;
   TXshCell m_cell;
@@ -201,10 +234,10 @@ class VectorActions final : public QWidget {
     return column ? column->getLevelColumn() : nullptr;
   }
 
-  bool editable() const {
+  bool editable(bool allowLevel = false) const {
     return m_column && currentColumn() == m_column.getPointer() &&
            !m_column->isLocked() && !m_handles.frame->isPlaying() &&
-           !m_handles.frame->isEditingLevel() &&
+           (allowLevel || !m_handles.frame->isEditingLevel()) &&
            m_row == m_handles.frame->getFrame() &&
            m_cell == m_column->getCell(m_row) &&
            m_column->getVectorAction().revision == m_revision;
@@ -266,9 +299,23 @@ class VectorActions final : public QWidget {
     m_solo->setChecked(bound && binding.playback.solo);
     m_settings->setEnabled(canEdit);
     m_bake->setEnabled(canEdit);
+    const bool base =
+        m_handles.frame->isEditingLevel() && bound &&
+        m_handles.level->getLevel() == m_cell.m_level.getPointer() &&
+        m_handles.frame->getFid() == m_cell.m_frameId;
+    m_base->setEnabled(canEdit && m_cell.getSimpleLevel() &&
+                       !m_cell.getSimpleLevel()->isReadOnly() &&
+                       m_cell.getSimpleLevel()->isFid(m_cell.m_frameId));
+    m_current->setEnabled(canEdit || (base && editable(true)));
+    m_create->setEnabled(writable);
+    m_artwork->setEnabled(canEdit);
     QString note;
     if (m_handles.frame->isPlaying())
       note = tr("Stop playback to edit Actions.");
+    else if (base)
+      note =
+          tr("Editing the base drawing affects every exposure. Return to Edit "
+             "Current Action to animate points.");
     else if (m_handles.frame->isEditingLevel())
       note = tr("Return to the Xsheet to edit Actions.");
     else if (m_column && m_column->isLocked())
@@ -278,6 +325,12 @@ class VectorActions final : public QWidget {
           binding.action
               ? tr("The Actions in this column belong to a different drawing.")
               : tr("Use Action to create or load a Vector Action.");
+    else if (bound && !binding.activeEnabled())
+      note = tr(
+          "The active layer is muted, excluded by Solo or has zero influence.");
+    else if (bound && m_row < binding.startRow)
+      note = tr("Key the active Action from frame %1.")
+                 .arg(qint64(binding.startRow) + 1);
     else if (bound)
       note = tr("Layers play from top to bottom. Select a layer to edit it.");
     m_status->setText(note);
@@ -306,21 +359,103 @@ class VectorActions final : public QWidget {
     });
   }
 
-  void bake() {
+  void editBase() {
     if (!editable() || !m_column->getVectorAction().matches(m_cell)) return;
+    auto *level = m_cell.getSimpleLevel();
+    if (!level || level->isReadOnly() || !level->isFid(m_cell.m_frameId))
+      return;
+    // Native Level mode shows the original without changing scene playback.
+    m_handles.level->setLevel(level);
+    m_handles.frame->setFrameIds(level->getFids());
+    m_handles.frame->setFid(m_cell.m_frameId);
+  }
+
+  void editCurrent() {
+    if (!editable(true) || !m_column->getVectorAction().matches(m_cell)) return;
+    auto *frame = m_handles.frame;
+    if (frame->isEditingLevel() &&
+        (m_handles.level->getLevel() != m_cell.m_level.getPointer() ||
+         frame->getFid() != m_cell.m_frameId))
+      return;
+    frame->setFrame(m_row);
+    m_handles.editPoints();
+  }
+
+  std::vector<int> exposures() const {
     std::vector<int> rows;
     int first, last;
-    if (!m_column->getRange(first, last)) return;
-    for (int row = first; row <= last; ++row)
-      if (m_column->getCell(row) == m_cell) rows.push_back(row);
+    if (m_column->getRange(first, last))
+      for (int row = first; row <= last; ++row)
+        if (m_column->getCell(row) == m_cell) rows.push_back(row);
+    return rows;
+  }
+
+  void newLevel(Output kind) {
+    if (!editable() || !m_column->getVectorAction().matches(m_cell)) return;
+    auto rows = exposures();
+    if (rows.empty()) return;
+    const bool bake = kind == Output::Bake;
+    if (!bake) {
+      const auto column   = m_column;
+      const auto revision = m_revision;
+      const auto row      = m_row;
+      QDialog dialog(this);
+      dialog.setObjectName("companionDialog");
+      dialog.setWindowTitle(tr("Companion Artwork"));
+      QFormLayout form(&dialog);
+      QLabel note(
+          tr("Create one blank vector drawing on the matching exposures in "
+             "this range. The exposure timing is copied once. Later changes to "
+             "the Action will not retime the artwork."));
+      note.setWordWrap(true);
+      form.addRow(&note);
+      QSpinBox start, end;
+      start.setObjectName("artworkStart");
+      end.setObjectName("artworkEnd");
+      start.setRange(rows.front() + 1, rows.back() + 1);
+      end.setRange(start.minimum(), start.maximum());
+      end.setValue(end.maximum());
+      connect(&start, qOverload<int>(&QSpinBox::valueChanged), &end,
+              &QSpinBox::setMinimum);
+      form.addRow(tr("First Frame"), &start);
+      form.addRow(tr("Last Frame"), &end);
+      QCheckBox follow(tr("Follow source column transforms"));
+      follow.setObjectName("artworkFollow");
+      follow.setChecked(true);
+      follow.setToolTip(
+          tr("Parent the new column to this one. Control point deformation "
+             "stays separate."));
+      form.addRow(&follow);
+      QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+      form.addRow(&buttons);
+      connect(&buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+      connect(&buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+      if (dialog.exec() != QDialog::Accepted || !editable() ||
+          column != m_column || row != m_row || revision != m_revision ||
+          rows != exposures())
+        return;
+      kind = follow.isChecked() ? Output::ParentedArtwork : Output::Artwork;
+      const auto first =
+          std::lower_bound(rows.begin(), rows.end(), start.value() - 1);
+      const auto last = std::upper_bound(first, rows.end(), end.value() - 1);
+      rows            = std::vector<int>(first, last);
+      if (rows.empty()) {
+        m_status->setText(
+            tr("This range contains no exposures of the drawing."));
+        return;
+      }
+    }
     try {
       const auto source = m_cell.getImage(false);
       const double bytes =
-          sizeof(BakeUndo) + estimateBytes(TVectorImageP(source), rows);
+          sizeof(NewLevelUndo) +
+          (bake ? estimateBytes(TVectorImageP(source), rows)
+                : sizeof(TVectorImage) +
+                      (rows.back() - rows.front() + 1.0) * sizeof(TXshCell));
       constexpr int MiB = 1024 * 1024;
       const int budget =
           std::max(1, Preferences::instance()->getUndoMemorySize()) * MiB;
-      if (bytes > std::min(budget, 128 * MiB)) {
+      if (bake && bytes > std::min(budget, 128 * MiB)) {
         const auto column   = m_column;
         const auto revision = m_revision;
         const auto row      = m_row;
@@ -335,20 +470,26 @@ class VectorActions final : public QWidget {
             !editable() || m_column != column || m_row != row ||
             m_revision != revision || m_cell.getImage(false) != source)
           return;
-        for (int r : rows)
-          if (m_column->getCell(r) != m_cell) return;
+        if (rows != exposures()) return;
       }
       constexpr int limit = (std::numeric_limits<int>::max)();
-      auto undo           = std::make_unique<BakeUndo>(
+      auto undo           = std::make_unique<NewLevelUndo>(
           m_handles, m_column.getPointer(), m_cell, rows, source,
-          int(std::min<double>(bytes, limit)));
+          int(std::min<double>(bytes, limit)), kind);
       if (!undo->insert())
         throw TException("Could not add the new vector column to this scene.");
       TUndoManager::manager()->add(undo.release());
-      m_status->setText(
-          tr("Baked %1 drawing(s) into hidden column %2.")
-              .arg(int(rows.size()))
-              .arg(m_handles.sheet->getXsheet()->getColumnCount()));
+      const int count = m_handles.sheet->getXsheet()->getColumnCount();
+      if (bake) {
+        m_status->setText(tr("Baked %1 drawing(s) into hidden column %2.")
+                              .arg(int(rows.size()))
+                              .arg(count));
+      } else {
+        m_handles.column->setColumnIndex(count - 1);
+        m_handles.frame->setFrame(rows.front());
+        m_status->setText(
+            tr("Draw on the new companion level in column %1.").arg(count));
+      }
     } catch (const TException &error) {
       m_status->setText(QString::fromStdWString(error.getMessage()));
     } catch (const std::exception &error) {
@@ -378,6 +519,18 @@ public:
     top->addWidget(m_target, 1);
     top->addWidget(m_menu);
     layout->addLayout(top);
+    auto *modes = new QHBoxLayout;
+    m_base->setObjectName("actionBase");
+    m_base->setToolTip(
+        tr("Open the original drawing in Level mode. All exposures share these "
+           "edits."));
+    m_current->setObjectName("actionCurrent");
+    m_current->setToolTip(
+        tr("Use the Control Point Editor in the Xsheet to key the active "
+           "Action."));
+    m_create->setObjectName("actionCreate");
+    for (auto *button : {m_base, m_current, m_create}) modes->addWidget(button);
+    layout->addLayout(modes);
     m_list->setObjectName("actionLayers");
     m_list->setHeaderLabels({tr("Action"), tr("Start"), tr("Loop"), tr("Mix"),
                              tr("Weight"), tr("State")});
@@ -406,6 +559,8 @@ public:
            "Column transforms and effects are excluded."));
     commands->addWidget(m_settings);
     commands->addWidget(m_bake);
+    m_artwork->setObjectName("actionArtwork");
+    commands->addWidget(m_artwork);
     layout->addLayout(commands);
     m_status->setTextFormat(Qt::PlainText);
     m_status->setWordWrap(true);
@@ -445,7 +600,18 @@ public:
     connect(m_settings, &QPushButton::clicked, this, [this] {
       if (editable()) m_handles.settings(m_column.getPointer(), this);
     });
-    connect(m_bake, &QPushButton::clicked, this, &VectorActions::bake);
+    connect(m_base, &QPushButton::clicked, this, &VectorActions::editBase);
+    connect(m_current, &QPushButton::clicked, this,
+            &VectorActions::editCurrent);
+    connect(m_create, &QPushButton::clicked, this, [this] {
+      if (editable()) m_handles.create(m_column.getPointer(), m_row, this);
+    });
+    connect(m_bake, &QPushButton::clicked, this,
+            [this] { newLevel(Output::Bake); });
+    connect(m_artwork, &QPushButton::clicked, this,
+            [this] { newLevel(Output::Artwork); });
+    connect(handles.level, &TXshLevelHandle::xshLevelSwitched, this,
+            &VectorActions::refresh);
     connect(handles.scene, &TSceneHandle::sceneSwitched, this,
             &VectorActions::refresh);
     connect(handles.sheet, &TXsheetHandle::xsheetSwitched, this,

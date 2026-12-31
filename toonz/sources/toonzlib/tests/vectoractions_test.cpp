@@ -5,6 +5,7 @@
 #include "toonz/tframehandle.h"
 #include "toonz/toonzscene.h"
 #include "toonz/tscenehandle.h"
+#include "toonz/tstageobject.h"
 #include "toonz/txsheet.h"
 #include "toonz/txsheethandle.h"
 #include "toonz/txshlevelcolumn.h"
@@ -17,6 +18,10 @@
 #include "tundo.h"
 
 #include <QApplication>
+#include <QCheckBox>
+#include <QDialog>
+#include <QSpinBox>
+#include <QTimer>
 #include <QPushButton>
 #include <QTemporaryDir>
 #include <QTreeWidget>
@@ -76,7 +81,8 @@ void checkVectorActions(const QTemporaryDir &temp) {
   std::unique_ptr<QWidget> panel(createVectorActions(
       nullptr, {&scenes, &sheets, &columns, &frames, &levels,
                 [](QWidget *, TXsheet *, int, int) {},
-                [](TXshLevelColumn *, QWidget *) {}}));
+                [](TXshLevelColumn *, QWidget *) {},
+                [](TXshLevelColumn *, int, QWidget *) {}, [] {}}));
   panel->show();
   QApplication::processEvents();
   auto *list  = panel->findChild<QTreeWidget *>("actionLayers");
@@ -89,6 +95,20 @@ void checkVectorActions(const QTemporaryDir &temp) {
               list->currentItem() == list->topLevelItem(1) &&
               !scenes.getDirtyFlag() && undo->getHistoryCount() == 0,
           "opening the panel changed the scene or layer selection");
+  button("actionBase")->click();
+  require(frames.isEditingLevel() && frames.getFid() == cell.m_frameId &&
+              levels.getLevel() == cell.m_level.getPointer() &&
+              !button("actionBake")->isEnabled() &&
+              !button("actionCreate")->isEnabled(),
+          "Edit Base did not isolate the source drawing");
+  frames.setFid(2);
+  require(!button("actionCurrent")->isEnabled(),
+          "Edit Current Action accepted an unrelated drawing");
+  frames.setFid(1);
+  button("actionCurrent")->click();
+  require(frames.isEditingScene() && frames.getFrame() == 0 &&
+              !scenes.getDirtyFlag() && undo->getHistoryCount() == 0,
+          "switching edit modes changed the pose or scene");
   list->setCurrentItem(list->topLevelItem(0));
   require(column->getVectorAction().activeIndex() == 0 &&
               column->getVectorAction().layers().front().path ==
@@ -156,5 +176,51 @@ void checkVectorActions(const QTemporaryDir &temp) {
               cast->getLevel(start.m_level->getName()) ==
                   start.m_level.getPointer(),
           "undo/redo did not restore the same baked level");
+  auto companion = [&](int first, int last, bool parent) {
+    auto *create = button("actionArtwork");
+    require(create->isEnabled(), "artwork button unavailable");
+    QTimer::singleShot(0, panel.get(), [=, owner = panel.get()] {
+      auto *dialog = owner->findChild<QDialog *>("companionDialog");
+      if (!dialog) return;
+      auto *start  = dialog->findChild<QSpinBox *>("artworkStart");
+      auto *end    = dialog->findChild<QSpinBox *>("artworkEnd");
+      auto *follow = dialog->findChild<QCheckBox *>("artworkFollow");
+      if (!start || !end || !follow) return dialog->reject();
+      start->setValue(first);
+      end->setValue(last);
+      follow->setChecked(parent);
+      dialog->accept();
+    });
+    create->click();
+  };
+  companion(2, 2, true);
+  require(sheet->getColumnCount() == 3, "blank range created artwork");
+  companion(1, 3, true);
+  const auto artwork = sheet->getCell(0, 3);
+  const TVectorImageP blank(artwork.getImage(false));
+  const auto id = TStageObjectId::ColumnId(3);
+  require(
+      blank && blank->getStrokeCount() == 0 &&
+          blank->getPalette() != drawing->getPalette() &&
+          columns.getColumnIndex() == 3 && sheet->getCell(1, 3).isEmpty() &&
+          sheet->getCell(2, 3) == artwork && sheet->getCell(3, 3).isEmpty() &&
+          sheet->getStageObject(id)->getParent() ==
+              TStageObjectId::ColumnId(0) &&
+          !sheet->getColumn(3)->getLevelColumn()->getVectorAction().action &&
+          sheet->getColumn(3)->isPreviewVisible() &&
+          sheet->getColumn(3)->isCamstandVisible(),
+      "companion did not preserve gaps, parent or independent art");
+  require(undo->undo() && columns.getColumnIndex() == 0 &&
+              sheet->getColumnCount() == 3 && undo->redo() &&
+              sheet->getCell(2, 3) == artwork &&
+              sheet->getStageObject(id)->getParent() ==
+                  TStageObjectId::ColumnId(0) &&
+              undo->undo(),
+          "companion undo or redo lost its drawing or parent");
+  companion(3, 3, false);
+  require(sheet->getCell(0, 3).isEmpty() && !sheet->getCell(2, 3).isEmpty() &&
+              frames.getFrame() == 2 &&
+              sheet->getStageObject(id)->getParent() == TStageObjectId::TableId,
+          "single-frame or unparented companion ignored its settings");
   undo->reset();
 }

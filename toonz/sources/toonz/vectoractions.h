@@ -20,6 +20,8 @@ struct VectorActionsHandles {
   TXshLevelHandle *level;
   void (*menu)(QWidget *, TXsheet *, int row, int column);
   void (*settings)(TXshLevelColumn *, QWidget *);
+  void (*create)(TXshLevelColumn *, int row, QWidget *);
+  void (*editPoints)();
 };
 
 QWidget *createVectorActions(QWidget *parent,

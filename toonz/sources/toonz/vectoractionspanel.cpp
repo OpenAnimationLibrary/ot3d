@@ -5,6 +5,8 @@
 #include "menubarcommandids.h"
 #include "pane.h"
 #include "tapp.h"
+#include "tools/toolcommandids.h"
+#include "tools/toolhandle.h"
 
 #include <QMenu>
 
@@ -28,7 +30,11 @@ public:
     panel->setWidget(createVectorActions(
         panel, {app->getCurrentScene(), app->getCurrentXsheet(),
                 app->getCurrentColumn(), app->getCurrentFrame(),
-                app->getCurrentLevel(), showActions, editVectorActionLayer}));
+                app->getCurrentLevel(), showActions, editVectorActionLayer,
+                createVectorAction, [] {
+                  TApp::instance()->getCurrentTool()->setTool(
+                      T_ControlPointEditor);
+                }}));
     panel->setWindowTitle(QObject::tr("Vector Actions"));
     panel->allowMultipleInstances(false);
   }
