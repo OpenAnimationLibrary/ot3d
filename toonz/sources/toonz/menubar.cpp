@@ -447,8 +447,9 @@ QMenuBar *StackedMenuBar::loadMenuBar(const TFilePath &fp) {
             if (title == QStringLiteral("Windows")) {
               ensureAlignmentPanelAction(menu);
               addExrInspector(menu);
-              ensureActionsAfter(menu, MI_OpenFileBrowser,
-                                 {MI_OpenPrimitiveLibrary});
+              ensureActionsAfter(
+                  menu, MI_OpenFileBrowser,
+                  {MI_OpenPrimitiveLibrary, MI_OpenDecalManager});
             }
             if (title == QStringLiteral("Render")) ensureLiveRenderAction(menu);
             menuBar->addMenu(menu);
@@ -623,6 +624,7 @@ QMenuBar *StackedMenuBar::createCleanupMenuBar() {
   QMenu *windowsMenu = addMenu(tr("Windows"), cleanupMenuBar);
   addMenuItem(windowsMenu, MI_OpenFileBrowser);
   addMenuItem(windowsMenu, MI_OpenPrimitiveLibrary);
+  addMenuItem(windowsMenu, MI_OpenDecalManager);
   addExrInspector(windowsMenu);
   addMenuItem(windowsMenu, MI_OpenPreproductionBoard);
   addMenuItem(windowsMenu, MI_OpenStyleControl);
@@ -797,6 +799,7 @@ QMenuBar *StackedMenuBar::createPltEditMenuBar() {
   QMenu *windowsMenu = addMenu(tr("Windows"), pltEditMenuBar);
   addMenuItem(windowsMenu, MI_OpenFileBrowser);
   addMenuItem(windowsMenu, MI_OpenPrimitiveLibrary);
+  addMenuItem(windowsMenu, MI_OpenDecalManager);
   addExrInspector(windowsMenu);
   addMenuItem(windowsMenu, MI_OpenPreproductionBoard);
   addMenuItem(windowsMenu, MI_OpenFileViewer);
@@ -988,6 +991,7 @@ QMenuBar *StackedMenuBar::createInknPaintMenuBar() {
   addMenuItem(windowsMenu, MI_OpenColorModel);
   addMenuItem(windowsMenu, MI_OpenFileBrowser);
   addMenuItem(windowsMenu, MI_OpenPrimitiveLibrary);
+  addMenuItem(windowsMenu, MI_OpenDecalManager);
   addExrInspector(windowsMenu);
   addMenuItem(windowsMenu, MI_OpenPreproductionBoard);
   addMenuItem(windowsMenu, MI_OpenFilmStrip);
@@ -1176,6 +1180,7 @@ QMenuBar *StackedMenuBar::createXsheetMenuBar() {
   addMenuItem(windowsMenu, MI_OpenComboViewer);
   addMenuItem(windowsMenu, MI_OpenFileBrowser);
   addMenuItem(windowsMenu, MI_OpenPrimitiveLibrary);
+  addMenuItem(windowsMenu, MI_OpenDecalManager);
   addExrInspector(windowsMenu);
   addMenuItem(windowsMenu, MI_OpenPreproductionBoard);
   addMenuItem(windowsMenu, MI_OpenFunctionEditor);
@@ -1252,6 +1257,7 @@ QMenuBar *StackedMenuBar::createBatchesMenuBar() {
   QMenu *windowsMenu = addMenu(tr("Windows"), batchesMenuBar);
   addMenuItem(windowsMenu, MI_OpenFileBrowser);
   addMenuItem(windowsMenu, MI_OpenPrimitiveLibrary);
+  addMenuItem(windowsMenu, MI_OpenDecalManager);
   addExrInspector(windowsMenu);
   addMenuItem(windowsMenu, MI_OpenPreproductionBoard);
   addMenuItem(windowsMenu, MI_OpenBatchServers);
@@ -1676,6 +1682,7 @@ QMenuBar *StackedMenuBar::createFullMenuBar() {
   windowsMenu->addSeparator();
   addMenuItem(windowsMenu, MI_OpenFileBrowser);
   addMenuItem(windowsMenu, MI_OpenPrimitiveLibrary);
+  addMenuItem(windowsMenu, MI_OpenDecalManager);
   addExrInspector(windowsMenu);
   addMenuItem(windowsMenu, MI_OpenPreproductionBoard);
   addMenuItem(windowsMenu, MI_OpenFileBrowser2);

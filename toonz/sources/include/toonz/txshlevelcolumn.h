@@ -3,6 +3,7 @@
 #ifndef TXSHLEVELCOLUMN_INCLUDED
 #define TXSHLEVELCOLUMN_INCLUDED
 
+#include "toonz/decalsource.h"
 #include "toonz/txshcolumn.h"
 #include "toonz/txshlevel.h"
 #include "timage.h"
@@ -115,6 +116,7 @@ class DVAPI TXshLevelColumn final : public TXshCellColumn {
       m_actionWriters;
   std::shared_ptr<const VectorActionBinding> m_vectorAction;
   std::shared_ptr<const VectorActionPreview> m_vectorActionPreview;
+  std::shared_ptr<const DecalLayers> m_decalLayers;
 
 public:
   // Icon visibility management
@@ -148,6 +150,10 @@ public:
   void setAMBones(const AMBoneBinding &binding);
   AMSculptBinding getAMSculpt() const;
   void setAMSculpt(const AMSculptBinding &binding);
+
+  // Each column has its own links even when several expose the same model.
+  DecalLayers getDecalLayers() const;
+  void setDecalLayers(const DecalLayers &layers);
 
   bool autoSavesVectorAction() const {
     return m_actionWriters.count(getVectorAction().path) != 0;

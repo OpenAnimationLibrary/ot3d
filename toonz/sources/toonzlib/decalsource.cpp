@@ -2,6 +2,7 @@
 
 #include "toonz/imagemanager.h"
 #include "toonz/tstageobjecttree.h"
+#include "toonz/txsheet.h"
 #include "toonz/txshexrlevel.h"
 #include "toonz/txshlevelcolumn.h"
 #include "toonz/txshleveltypes.h"
@@ -22,11 +23,11 @@ TXshSimpleLevel *drawingLevel(const TXshCell &cell) {
 }
 }  // namespace
 
-DecalSource DecalSource::bind(TXsheet &sheet, int column) {
-  if (column < 0 || column >= sheet.getColumnCount()) return {};
+bool DecalSource::canBind(const TXsheet &sheet, int column) {
+  if (column < 0 || column >= sheet.getColumnCount()) return false;
   auto *track  = sheet.getColumn(column);
   auto *source = track ? track->getLevelColumn() : nullptr;
-  if (!source) return {};
+  if (!source) return false;
   // A mixed column can start with an unsupported drawing. Inspect only
   // level types here, never decode images while choosing a source.
   int first, last;
@@ -34,13 +35,16 @@ DecalSource DecalSource::bind(TXsheet &sheet, int column) {
   for (int row = first; row <= last; ++row) {
     const auto &cell = source->getCell(row);
     if (!cell.isEmpty() && isNativeModelLevel(cell.m_level->getType()))
-      return {};  // Model columns never mix with ordinary image levels.
-    if (drawingLevel(cell)) {
-      auto *object = sheet.getStageObject(TStageObjectId::ColumnId(column));
-      return {object->getConstraintIdentity(), column};
-    }
+      return false;  // Model columns never mix with ordinary image levels.
+    if (drawingLevel(cell)) return true;
   }
-  return {};
+  return false;
+}
+
+DecalSource DecalSource::bind(TXsheet &sheet, int column) {
+  if (!canBind(sheet, column)) return {};
+  auto *object = sheet.getStageObject(TStageObjectId::ColumnId(column));
+  return {object->getConstraintIdentity(), column};
 }
 
 int DecalSource::columnIndex(const TXsheet &sheet) const {
@@ -50,11 +54,12 @@ int DecalSource::columnIndex(const TXsheet &sheet) const {
   auto *object = sheet.getStageObjectTree()->findLinkedObject(hint, identity);
   if (!object || !object->getId().isColumn()) return -1;
   const int index = object->getId().getIndex();
+  if (index < 0 || index >= sheet.getColumnCount()) return -1;
   auto *track     = sheet.getColumn(index);
   return track && track->getLevelColumn() ? index : -1;
 }
 
-DecalExposure DecalSource::read(const TXsheet &sheet, double frame) const {
+DecalExposure DecalSource::resolve(const TXsheet &sheet, double frame) const {
   DecalExposure result;
   result.column = columnIndex(sheet);
   if (result.column < 0) return result;
@@ -69,6 +74,16 @@ DecalExposure DecalSource::read(const TXsheet &sheet, double frame) const {
   result.state = DecalExposure::State::Unsupported;
   auto *level  = drawingLevel(result.cell);
   if (!level) return result;
+  result.state = level->isFid(result.cell.m_frameId)
+                     ? DecalExposure::State::Ready
+                     : DecalExposure::State::MissingDrawing;
+  return result;
+}
+
+DecalExposure DecalSource::read(const TXsheet &sheet, double frame) const {
+  auto result = resolve(sheet, frame);
+  if (result.state != DecalExposure::State::Ready) return result;
+  auto *level = result.cell.getSimpleLevel();
   // Match the full-precision column loader. Never mark a shared drawing as
   // modified or replace its cached preview with a render-sized copy.
   const auto flags = ImageManager::dontPutInCache |
@@ -93,14 +108,29 @@ DecalExposure DecalSource::read(const TXsheet &sheet, double frame) const {
     QMutexLocker lock(palette->mutex());
     if (palette->isAnimated()) {
       result.palette = palette->clone();
-      result.palette->setFrame(row);
+      result.palette->setFrame(static_cast<int>(std::floor(frame)));
     } else {
       result.palette = palette;
     }
   } else if (image->getType() != TImage::RASTER) {
+    result.state = DecalExposure::State::Unsupported;
     return result;
   }
   result.image = image;
-  result.state = DecalExposure::State::Ready;
   return result;
+}
+
+bool DecalLayer::operator==(const DecalLayer &other) const {
+  return source.identity == other.source.identity &&
+         source.columnHint == other.source.columnHint &&
+         enabled == other.enabled && opacity == other.opacity &&
+         offset == other.offset && fixedRow == other.fixedRow;
+}
+
+double DecalLayer::sourceFrame(double localFrame) const {
+  return fixedRow >= 0 ? fixedRow : localFrame + offset;
+}
+
+DecalExposure DecalLayer::read(const TXsheet &sheet, double localFrame) const {
+  return source.read(sheet, sourceFrame(localFrame));
 }

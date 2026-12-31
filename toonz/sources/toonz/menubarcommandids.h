@@ -511,6 +511,7 @@
 #define MI_ZoomOutAndFitPanel "MI_ZoomOutAndFitPanel"
 
 #define MI_OpenPrimitiveLibrary "MI_OpenPrimitiveLibrary"
+#define MI_OpenDecalManager "MI_OpenDecalManager"
 #define MI_OpenCustomPanels "MI_OpenCustomPanels"
 #define MI_CustomPanelEditor "MI_CustomPanelEditor"
 

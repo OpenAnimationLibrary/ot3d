@@ -759,8 +759,13 @@ add_subdirectory(toonzqt)
 add_subdirectory(tnztools)
 
 if(BUILD_AM_LEVEL_TESTS)
-    add_executable(decalsource_test toonzlib/tests/decalsource_test.cpp)
-    target_link_libraries(decalsource_test PRIVATE toonzlib tnzbase tnzcore otam Qt5::Widgets)
+    add_executable(decalsource_test
+        toonzlib/tests/decalsource_test.cpp
+        toonzlib/tests/decalmanager_test.cpp
+        toonz/decalmanager.cpp
+        toonz/decalpreview.cpp
+    )
+    target_link_libraries(decalsource_test PRIVATE toonzlib tnzbase tnzcore otam otglb Qt5::Widgets)
     add_test(NAME decalsource COMMAND decalsource_test)
     ot_configure_native_test_runtime(decalsource)
     set_property(TEST decalsource APPEND PROPERTY ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

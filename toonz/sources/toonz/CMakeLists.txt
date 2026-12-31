@@ -189,6 +189,8 @@ set(HEADERS
     splashimage.h
     splashsettings.h
     curveio.h
+    decalmanager.h
+    decalpreview.h
     drawingdata.h
     exportlevelcommand.h
     filedata.h
@@ -248,6 +250,9 @@ set(SOURCES
     commandbar.cpp
     commandbarpopup.cpp
     history.cpp
+    decalmanager.cpp
+    decalmanagerpanel.cpp
+    decalpreview.cpp
     loadfoldercommand.cpp
     loadfolderpopup.cpp
     main.cpp

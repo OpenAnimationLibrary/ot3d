@@ -128,6 +128,33 @@ TFx *TXshLevelColumn::getFx() const { return m_fx; }
 
 //-----------------------------------------------------------------------------
 
+DecalLayers TXshLevelColumn::getDecalLayers() const {
+  const auto layers = std::atomic_load(&m_decalLayers);
+  return layers ? *layers : DecalLayers{};
+}
+
+void TXshLevelColumn::setDecalLayers(const DecalLayers &layers) {
+  // Validate the whole stack before replacing anything. The linked column
+  // may be missing or still loading, so never resolve links at this point.
+  if (layers.size() > DecalLayer::MaxLayers)
+    throw TException("Too many decal layers on a column.");
+  for (const auto &layer : layers) {
+    if (layer.source.identity.empty() || layer.source.identity.size() > 128 ||
+        layer.source.columnHint < -1 || layer.opacity < 0 ||
+        layer.opacity > 100 || layer.offset < -DecalLayer::MaxRow ||
+        layer.offset > DecalLayer::MaxRow || layer.fixedRow < -1 ||
+        layer.fixedRow > DecalLayer::MaxRow)
+      throw TException("Invalid decal layer settings.");
+  }
+
+  std::shared_ptr<const DecalLayers> replacement;
+  if (!layers.empty())
+    replacement = std::make_shared<const DecalLayers>(layers);
+  std::atomic_store(&m_decalLayers, std::move(replacement));
+}
+
+//-----------------------------------------------------------------------------
+
 AMActionBinding TXshLevelColumn::getAMAction() const {
   const auto binding = std::atomic_load(&m_amAction);
   return binding ? *binding : AMActionBinding{};
@@ -354,6 +381,7 @@ TXshColumn *TXshLevelColumn::clone() const {
   column->setAMBones(getAMBones());
   column->setAMSculpt(getAMSculpt());
   column->setVectorAction(getVectorAction());
+  column->setDecalLayers(getDecalLayers());
 
   return column;
 }
@@ -364,6 +392,7 @@ void TXshLevelColumn::loadData(TIStream &is) {
   m_modelProxyEnabled = false;
   m_modelProxyId      = 0;
   VectorActionBinding stack;
+  DecalLayers decals;
   std::string tagName;
   while (is.openChild(tagName)) {
     if (tagName == "status") {
@@ -411,6 +440,20 @@ void TXshLevelColumn::loadData(TIStream &is) {
         }
         is.closeChild();
       }
+    } else if (tagName == "decalLayer") {
+      if (decals.size() >= DecalLayer::MaxLayers)
+        throw TException("Too many decal layers on a column.");
+      DecalLayer layer;
+      int enabled = 0;
+      is >> layer.source.columnHint >> enabled >> layer.opacity >>
+          layer.offset >> layer.fixedRow;
+      if (!is || (enabled != 0 && enabled != 1))
+        throw TException("Invalid decal layer.");
+      if (is.matchEndTag() || !is)
+        throw TException("Missing decal source identity.");
+      is >> layer.source.identity;
+      layer.enabled = enabled != 0;
+      decals.push_back(std::move(layer));
     } else if (tagName == "vectorAction" || tagName == "vectorActionLayer") {
       if (tagName == "vectorAction" && stack.action)
         throw TException("Duplicate vector Action attachment.");
@@ -522,6 +565,7 @@ void TXshLevelColumn::loadData(TIStream &is) {
     }
     is.closeChild();
   }
+  setDecalLayers(decals);
   if (stack.action) setVectorAction(stack);
 }
 
@@ -582,6 +626,12 @@ void TXshLevelColumn::saveData(TOStream &os) {
       r += n - 1;
     }
     os.closeChild();
+  }
+
+  for (const auto &layer : getDecalLayers()) {
+    os.child("decalLayer") << layer.source.columnHint << int(layer.enabled)
+                           << layer.opacity << layer.offset << layer.fixedRow
+                           << layer.source.identity;
   }
 
   const auto binding = getAMAction();
