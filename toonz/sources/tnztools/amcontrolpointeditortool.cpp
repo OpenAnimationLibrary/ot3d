@@ -2,6 +2,7 @@
 #include "amaction.h"
 #include "amconnected.h"
 #include "amselection.h"
+#include "amtopology.h"
 #include "amtoolprojection.h"
 #include "ampicking.h"
 #include "tools/alignmentselection.h"
@@ -9,6 +10,7 @@
 #include "tools/toolcommandids.h"
 #include "tools/toolhandle.h"
 #include "toonz/amlevelrender.h"
+#include "toonz/levelset.h"
 #include "toonz/stage2.h"
 #include "toonz/tcolumnhandle.h"
 #include "toonz/tframehandle.h"
@@ -24,6 +26,12 @@
 #include "tundo.h"
 
 #include <QDebug>
+#include <QDir>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QPointer>
+#include <QPushButton>
+#include <QTemporaryFile>
 #include <QElapsedTimer>
 #include <QKeyEvent>
 #include <QInputDialog>
@@ -1258,6 +1266,142 @@ public:
     }
   }
 
+  void saveModelCopy(const Target &active, otam::TopologyEdit edit) {
+    const auto source  = active.level->document();
+    const auto model   = active.level->editableModel();
+    const auto ordered = m_selectionOrder;
+    const auto *scene  = active.level->getScene();
+    QPointer<TToolViewer> viewer(getViewer());
+    const auto current = [&] {
+      return viewer && viewer == getViewer() && !viewer->isPreviewEnabled() &&
+             getApplication()->getCurrentTool()->getTool() == this &&
+             !isDragging() && currentTarget() == active &&
+             m_drawTarget == active && active.level->getScene() == scene &&
+             m_selectionOrder == ordered &&
+             active.level->document() == source &&
+             active.level->editableModel() == model;
+    };
+    if (!source || !model || !scene || !current()) return;
+
+    const auto title = QObject::tr("A:M Modeling");
+    try {
+      // Resolve topology against the editable rest shape, even while a muscle
+      // Action or bone animation is displayed. Nothing mutates the source.
+      const auto data = otam::editTopology(*source, *model, edit, ordered);
+      QString question =
+          QObject::tr("Save the edited rest model as a new MDL file?");
+      if (edit == otam::TopologyEdit::Weld && ordered.size() == 2)
+        question = QObject::tr("Weld point %1 to point %2 in a new MDL file?")
+                       .arg(qlonglong(model->points[ordered[1]].id))
+                       .arg(qlonglong(model->points[ordered[0]].id));
+      else if (edit == otam::TopologyEdit::Delete)
+        question = QObject::tr(
+            "Delete %n selected point(s) and remove any "
+            "invalid patches in a new MDL file?",
+            nullptr, int(ordered.size()));
+      else if (edit == otam::TopologyEdit::Break)
+        question = QObject::tr(
+            "Break this segment and remove patches that "
+            "use it in a new MDL file?");
+      QMessageBox prompt(QMessageBox::Information, title, question,
+                         QMessageBox::Cancel, viewer);
+      prompt.setTextFormat(Qt::PlainText);
+      prompt.setInformativeText(QObject::tr(
+          "The copy includes the rest shape, native groups and bones. Scene "
+          "overlays, paint and Actions stay with the original. Undo can remove "
+          "the newly loaded column. The saved file remains on disk."));
+      auto *save =
+          prompt.addButton(QObject::tr("Save Copy"), QMessageBox::AcceptRole);
+      auto *open = prompt.addButton(QObject::tr("Save and Load in New Column"),
+                                    QMessageBox::ActionRole);
+      prompt.setDefaultButton(save);
+      prompt.exec();
+      const bool load = prompt.clickedButton() == open;
+      if ((!load && prompt.clickedButton() != save) || !current()) return;
+
+      const QFileInfo original(
+          scene->decodeFilePath(active.level->getPath()).getQString());
+      auto suggested = original.dir().filePath(original.completeBaseName() +
+                                               QStringLiteral("_edited.mdl"));
+      while (current()) {
+        auto path = QFileDialog::getSaveFileName(
+            viewer, QObject::tr("Save New A:M Model"), suggested,
+            QObject::tr("Animation:Master Models (*.mdl)"), nullptr,
+            QFileDialog::DontConfirmOverwrite);
+        if (path.isEmpty() || !current()) return;
+        if (QFileInfo(path).suffix().isEmpty()) path += QStringLiteral(".mdl");
+        const QFileInfo destination(path);
+        const TFilePath copy(destination.absoluteFilePath().toStdWString());
+        // Also protect missing files already referenced by the scene.
+        if (destination.suffix().compare(QStringLiteral("mdl"),
+                                         Qt::CaseInsensitive) != 0 ||
+            destination.exists() || destination.isSymLink() ||
+            scene->getLevelSet()->getLevel(*scene, copy)) {
+          QMessageBox::warning(
+              viewer, title,
+              QObject::tr("Choose a new .mdl file name that is not already "
+                          "used by the scene."));
+          suggested = path;
+          continue;
+        }
+        QTemporaryFile file(
+            destination.dir().filePath(QStringLiteral(".ot3d-am-copy-XXXXXX")));
+        const auto size = qint64(data.size());
+        // Publish a complete copy with a same-directory, no-overwrite rename.
+        if (!file.open() || file.write(data.data(), size) != size ||
+            !file.flush() || !file.rename(destination.absoluteFilePath())) {
+          QMessageBox::warning(viewer, title,
+                               QObject::tr("Could not save the new model.\n%1")
+                                   .arg(file.errorString()));
+          return;
+        }
+        file.setAutoRemove(false);
+        if (!getApplication()->onAMModelCopySaved(copy, active.xsheet,
+                                                  active.row, load))
+          QMessageBox::warning(viewer, title,
+                               QObject::tr("The copy was saved to %1 but could "
+                                           "not be loaded in a new column.")
+                                   .arg(destination.absoluteFilePath()));
+        return;
+      }
+    } catch (const TException &e) {
+      QMessageBox::warning(viewer, title,
+                           QString::fromStdWString(e.getMessage()));
+    } catch (const std::exception &e) {
+      QMessageBox::warning(viewer, title, QString::fromUtf8(e.what()));
+    }
+  }
+
+  void addModelingMenu(QMenu *menu, const Target &active) {
+    using Edit     = otam::TopologyEdit;
+    auto *modeling = menu->addMenu(QObject::tr("A:M Modeling"));
+    modeling->addSection(QObject::tr("Edits create a new MDL file"));
+    const auto revision = m_revision;
+    const auto count    = m_selectionOrder.size();
+    const auto add      = [&](QString label, Edit edit, bool enabled) {
+      auto *action =
+          modeling->addAction(label, menu, [this, active, revision, edit] {
+            if (currentTarget() == active && m_revision == revision &&
+                active.level->revision() == revision)
+              saveModelCopy(active, edit);
+          });
+      action->setEnabled(enabled);
+    };
+    add(QObject::tr("Save Edited Rest Model…"), Edit::Export, true);
+    modeling->addSeparator();
+    add(QObject::tr("Insert Control Point…"), Edit::Insert, count == 2);
+    add(QObject::tr("Delete Selected Control Points…"), Edit::Delete,
+        count > 0);
+    add(QObject::tr("Break Segment…"), Edit::Break, count == 2);
+    add(QObject::tr("Connect Points…"), Edit::Connect, count == 2);
+    add(QObject::tr("Weld Second Point to First…"), Edit::Weld, count == 2);
+    modeling->addSeparator();
+    add(QObject::tr("Create Patch in Selection Order…"), Edit::CreatePatch,
+        count >= 3 && count <= 5);
+    add(QObject::tr("Remove Selected Patches…"), Edit::RemovePatches,
+        count >= 3);
+  }
+
   void addContextMenuItems(QMenu *menu) override {
     const auto active = currentTarget();
     const auto *viewer =
@@ -1267,6 +1411,7 @@ public:
       return;
     const auto model = amModelAt(active.xsheet, active.column, active.row);
     if (!model || m_revision != active.level->revision()) return;
+    if (m_selectionTool) addModelingMenu(menu, active);
     if (m_selectionTool) addGroupMenus(menu, active, *model);
     if (m_selectionTool) addVisibilityMenu(menu, active);
     const auto binding = actionBinding(active);

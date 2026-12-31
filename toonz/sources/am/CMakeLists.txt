@@ -18,6 +18,7 @@ add_library(otam STATIC
     amsculptbrush.cpp amsculptbrush.h
     amchoreography.cpp amchoreography.h
     amproject.cpp amproject.h
+    amtopology.cpp amtopology.h
     ambones.cpp ambones.h
     amrigidview.cpp amrigidview.h
     amproxy.h
@@ -69,6 +70,11 @@ if(BUILD_AM_TESTS)
     add_executable(amsculptbrush_test tests/amsculptbrush_test.cpp)
     target_link_libraries(amsculptbrush_test PRIVATE otam)
     add_test(NAME amsculptbrush COMMAND amsculptbrush_test)
+    add_executable(amtopology_test tests/amtopology_test.cpp)
+    target_link_libraries(amtopology_test PRIVATE otam)
+    target_compile_definitions(amtopology_test PRIVATE
+        SCULPT_PAD_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../../../doc/ot3d/samples/SculptPad.mdl")
+    add_test(NAME amtopology COMMAND amtopology_test)
     add_executable(amproject_test tests/amproject_test.cpp)
     target_link_libraries(amproject_test PRIVATE otam)
     add_test(NAME amproject COMMAND amproject_test)

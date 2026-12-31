@@ -6,6 +6,7 @@
 // Tnz6 includes
 #include "cleanupsettingspopup.h"
 #include "iocommand.h"
+#include "filebrowser.h"
 #include "mainwindow.h"
 #include "cellselection.h"
 
@@ -703,6 +704,40 @@ void TApp::showAMActionCurves(int column,
   auto *xcol   = xsheet && column >= 0 ? xsheet->getColumn(column) : nullptr;
   if (xcol && xcol->getLevelColumn())
     showAMActionInFunctionEditor(xcol->getLevelColumn(), pointIds);
+}
+
+//-----------------------------------------------------------------------------
+
+bool TApp::onAMModelCopySaved(const TFilePath &path, TXsheet *sheet, int row,
+                              bool load) {
+  FileBrowser::refreshFolder(path.getParentDir());
+  if (!load) return true;
+  auto *scene = getCurrentScene()->getScene();
+  if (!scene || !sheet || sheet != scene->getTopXsheet() ||
+      sheet != getCurrentXsheet()->getXsheet() || row < 0 ||
+      row != getCurrentFrame()->getFrame() ||
+      scene->getLevelSet()->getLevel(*scene, path))
+    return false;
+
+  using Args = IoCmd::LoadResourceArguments;
+  Args args(path);
+  args.importPolicy  = Args::LOAD;
+  args.renamePolicy  = Args::RenamePolicy::NEVER;
+  args.convertPolicy = Args::ConvertPolicy::NEVER;
+  args.expose        = true;
+  args.row0          = row;
+  const int column   = sheet->getFirstFreeColumnIndex();
+  args.col0          = column;
+  // Native model placement inserts a new column, including on Redo. It also
+  // bypasses the preference to remove unrelated, unused levels from the cast.
+  args.modelPosition = std::array<double, 3>{{0, 0, 0}};
+  if (IoCmd::loadResources(args) != 1 || args.loadedLevels.empty() ||
+      getCurrentXsheet()->getXsheet() != sheet ||
+      sheet->getCell(row, column).m_level.getPointer() !=
+          args.loadedLevels.front())
+    return false;
+  getCurrentColumn()->setColumnIndex(column);
+  return true;
 }
 
 //-----------------------------------------------------------------------------

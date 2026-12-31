@@ -10,6 +10,8 @@
 
 //    Forward declarations
 
+class TFilePath;
+class TXsheet;
 class TFrameHandle;
 class TXshLevelHandle;
 class TXsheetHandle;
@@ -50,6 +52,12 @@ public:
   virtual PaletteController *getPaletteController() const   = 0;
 
   virtual void showAMActionCurves(int, const std::vector<std::int64_t> &) {}
+
+  // The model is already saved. Hosts may additionally expose the copy.
+  virtual bool onAMModelCopySaved(const TFilePath &, TXsheet *, int,
+                                  bool load) {
+    return !load;
+  }
 
   // Current Palette (PaletteController) methods
   virtual TColorStyle *getCurrentLevelStyle() const = 0;
