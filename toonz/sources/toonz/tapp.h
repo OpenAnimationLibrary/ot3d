@@ -167,6 +167,9 @@ public:
   void showAMActionCurves(int column,
                           const std::vector<std::int64_t> &pointIds) override;
 
+  bool onAMModelCopySaved(const TFilePath &path, TXsheet *sheet, int row,
+                          bool load) override;
+
   TColorStyle *getCurrentLevelStyle() const override;
 
   int getCurrentLevelStyleIndex() const override;
