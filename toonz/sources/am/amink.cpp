@@ -113,7 +113,8 @@ XY normal(const Vec3 &a, const Vec3 &b) {
   return length > 1e-12 ? XY{{-dy / length, dx / length}} : XY{};
 }
 
-std::pair<double, InkColor> sampleStyle(const InkStyle &style, double u) {
+std::pair<double, InkColor> sampleStyle(const InkStyle &style, double u,
+                                        const InkGroupStyle *group = nullptr) {
   double width;
   InkColor color;
   if (style.profile) {
@@ -125,6 +126,13 @@ std::pair<double, InkColor> sampleStyle(const InkStyle &style, double u) {
     const double blend  = stop == 0 ? u / middle : (u - middle) / (1 - middle);
     width = style.widths[stop] * (1 - blend) + style.widths[stop + 1] * blend;
     color = mixColor(style.colors[stop], style.colors[stop + 1], blend);
+  }
+  if (group) {
+    // A color ramp explicitly replaces the group RGB. The profile's alpha
+    // always modulates the evaluated palette alpha, before premultiplication.
+    if (group->hasColor && (!style.profile || style.profile->colors.empty()))
+      std::copy(group->color.begin(), group->color.end(), color.begin());
+    color[3] *= group->opacity;
   }
   if (style.fadeIn > 0) color[3] *= float(std::min(1.0, u / style.fadeIn));
   if (style.fadeOut > 0)
@@ -157,15 +165,15 @@ void emitPoint(const Vec3 &position, const InkStyle &style,
 }
 
 void emitStroke(const std::vector<StrokePoint> &points, const InkStyle &style,
-                std::size_t spline, bool closed, const Matrix &imageToStage,
-                std::vector<InkTriangle> &output) {
+                const InkGroupStyle *group, std::size_t spline, bool closed,
+                const Matrix &imageToStage, std::vector<InkTriangle> &output) {
   if (points.size() < 2) return;
   std::array<Vec3, 2> previous{};
   InkColor previousColor{};
   for (std::size_t i = 0; i < points.size(); ++i) {
     const auto &p       = points[i];
     const double u      = p.progress;
-    const auto [width, color] = sampleStyle(style, u);
+    const auto [width, color] = sampleStyle(style, u, group);
 
     const auto before = i > 0 ? i - 1 : (closed ? points.size() - 2 : i);
     const auto after  = i + 1 < points.size() ? i + 1 : (closed ? 1 : i);
@@ -225,29 +233,44 @@ std::vector<InkTriangle> strokeSplines(const Mesh &mesh,
     const auto &spline    = mesh.splines[s];
     const auto count      = spline.curves.size();
     if (!count) continue;
-    std::vector<const InkStyle *> styles(count);
+    // Each run must use both the same FX and the same evaluated group.
+    // Splitting here keeps adjacent groups' colors from bleeding across a CP.
+    using Assignment = std::pair<const InkStyle *, const InkGroupStyle *>;
+    std::vector<Assignment> styles(count);
     for (std::size_t i = 0; i < count; ++i) {
       if (canceled && *canceled) return {};
       const auto &curve = spline.curves[i];
       if (curve.invisible) continue;
       for (auto it = bindings.rbegin(); it != bindings.rend(); ++it) {
-        if ((!it->unfilledOnly || !curve.patchEdge) &&
-            (it->group.empty() ||
-             std::any_of(curve.groups.begin(), curve.groups.end(),
-                         [&](std::size_t group) {
-                           return mesh.splineGroups[group] == it->group;
-                         }))) {
-          styles[i] = &*it;
+        if (curve.patchEdge && (it->unfilledOnly || it->renderAsLines))
+          continue;
+        if (!it->renderAsLines && it->group.empty()) {
+          styles[i] = {&*it, nullptr};
           break;
         }
+        // Match both endpoint heads. The last matching named group in source
+        // order wins when the assignment covers overlapping groups.
+        const auto found = std::find_if(
+            curve.groups.rbegin(), curve.groups.rend(), [&](std::size_t index) {
+              if (index >= mesh.splineGroups.size()) return false;
+              const auto &name = mesh.splineGroups[index];
+              return !name.empty() && (it->group.empty() || it->group == name);
+            });
+        if (found == curve.groups.rend()) continue;
+        const auto *group =
+            it->renderAsLines && *found < mesh.splineStyles.size()
+                ? &mesh.splineStyles[*found]
+                : nullptr;
+        styles[i] = {&*it, group};
+        break;
       }
     }
 
     std::vector<ArcSamples> arc;
     std::vector<double> lengths;
     if (useArcLength ||
-        std::any_of(styles.begin(), styles.end(), [](const InkStyle *style) {
-          return style && style->profile.has_value();
+        std::any_of(styles.begin(), styles.end(), [](const Assignment &entry) {
+          return entry.first && entry.first->profile.has_value();
         })) {
       arc.reserve(count);
       lengths.push_back(0);
@@ -265,21 +288,23 @@ std::vector<InkTriangle> strokeSplines(const Mesh &mesh,
     // Join an inked section that straddles the authored seam of a closed
     // spline.
     std::size_t start = 0;
-    const auto *first = styles.front();
-    if (spline.closed && first && first == styles.back() && first->profile &&
-        first->profile->perSection) {
+    const auto &seam        = styles.front();
+    const auto *styleAtSeam = seam.first;
+    if (spline.closed && styleAtSeam && seam == styles.back() &&
+        styleAtSeam->profile && styleAtSeam->profile->perSection) {
       const auto boundary =
           std::find_if(styles.begin(), styles.end(),
-                       [&](auto *style) { return style != first; });
+                       [&](const auto &entry) { return entry != seam; });
       if (boundary != styles.end()) start = boundary - styles.begin();
     }
     const auto limit = start + count;
     std::vector<StrokePoint> run;
     std::vector<double> stops;
     for (std::size_t begin = start; begin < limit;) {
-      const auto *style = styles[begin % count];
-      auto end          = begin + 1;
-      while (end < limit && styles[end % count] == style) ++end;
+      const auto &assignment = styles[begin % count];
+      const auto *style      = assignment.first;
+      auto end               = begin + 1;
+      while (end < limit && styles[end % count] == assignment) ++end;
       if (!style ||
           *std::max_element(style->widths.begin(), style->widths.end()) == 0) {
         begin = end;
@@ -300,8 +325,8 @@ std::vector<InkTriangle> strokeSplines(const Mesh &mesh,
       }
       bool wholeSpline = spline.closed && end - begin == count;
       const auto flush = [&]() {
-        emitStroke(run, *style, firstSplineIndex + s, wholeSpline, imageToStage,
-                   result);
+        emitStroke(run, *style, assignment.second, firstSplineIndex + s,
+                   wholeSpline, imageToStage, result);
         run.clear();
         wholeSpline = false;
       };

@@ -1314,7 +1314,9 @@ Mesh previewMesh(const Model &model, const std::vector<std::string> &warnings,
   // also give the patch candidates without scanning every group per patch.
   std::vector<std::vector<std::size_t>> pointGroups(m.points.size());
   for (std::size_t g = 0; g < m.groups.size(); ++g) {
-    out.splineGroups.push_back(m.groups[g].name);
+    const auto &group = m.groups[g];
+    out.splineGroups.push_back(group.name);
+    out.splineStyles.push_back({group.color, group.opacity, group.hasColor});
     for (auto id : m.groups[g].points) {
       const auto it = ids.find(id);
       if (it == ids.end()) continue;

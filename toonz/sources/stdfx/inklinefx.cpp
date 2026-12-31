@@ -87,7 +87,8 @@ class InkLineFx final : public TStandardRasterFx,
     otam::InkStyle style;
     style.group =
         QString::fromStdWString(m_group->getValue()).toUtf8().toStdString();
-    style.unfilledOnly = m_scope->getValue() == 1;
+    style.renderAsLines = m_scope->getValue() == 2;
+    style.unfilledOnly  = m_scope->getValue() == 1 || style.renderAsLines;
     const bool advanced = m_useSplineProfile->getValue();
     const bool vary     = !advanced && m_profile->getValue();
     style.middle       = vary ? value(m_middle, 1, 99) / 100 : 0.5;
@@ -113,6 +114,8 @@ class InkLineFx final : public TStandardRasterFx,
                                  const TRenderSettings &info) const {
     TRenderSettings input(info);
     auto ink = bindings(frame, nullptr);
+    // Vector input has no A:M groups. Use the ordinary unfilled stroke path.
+    ink.front().renderAsLines = false;
     input.m_data.push_back(new TVectorInkRenderData(std::move(ink.front())));
     return input;
   }
@@ -134,6 +137,7 @@ public:
       , m_fadeOut(0.0) {
     addInputPort("Source", m_source);
     m_scope->addItem(1, "Unfilled Splines / Strokes Only");
+    m_scope->addItem(2, "Render As Lines (A:M Groups)");
     bindParam(this, "group", m_group);
     bindParam(this, "scope", m_scope);
     bindParam(this, "profile", m_profile);

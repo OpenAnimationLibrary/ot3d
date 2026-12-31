@@ -771,9 +771,14 @@ class NativeModelRenderFx final : public TRasterFx, public T3DRenderSource {
     if (!m_placement) return *source;
     auto result  = otam::transformed(*source, *m_placement);
     result.paint = m_paint;
-    if (m_cageSource && !m_cageSource->pose.paletteColors.empty())
-      for (auto &t : result.triangles)
-        applyPalette(t, m_cageSource->pose.paletteColors);
+    if (m_cageSource && !m_cageSource->pose.paletteColors.empty()) {
+      const auto &colors = m_cageSource->pose.paletteColors;
+      for (auto &t : result.triangles) applyPalette(t, colors);
+      for (const auto &[group, p] : colors)
+        if (group >= 0 && std::size_t(group) < result.splineStyles.size())
+          result.splineStyles[group] = {
+              {{p.r / 255.f, p.g / 255.f, p.b / 255.f}}, p.m / 255.f, true};
+    }
     return result;
   }
 
@@ -926,6 +931,14 @@ class NativeModelRenderFx final : public TRasterFx, public T3DRenderSource {
       for (const auto &group : m_geometry->splineGroups) {
         hash.addData(QByteArray::number(qulonglong(group.size())) + ":");
         hash.addData(group.data(), int(group.size()));
+      }
+      for (const auto &style : m_geometry->splineStyles) {
+        hash.addData(style.hasColor ? "rgb" : "unset");
+        if (style.hasColor)
+          hash.addData(reinterpret_cast<const char *>(style.color.data()),
+                       3 * sizeof(float));
+        hash.addData(reinterpret_cast<const char *>(&style.opacity),
+                     sizeof(style.opacity));
       }
       for (const auto &spline : m_geometry->splines) {
         hash.addData(spline.closed ? "closed" : "open");

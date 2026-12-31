@@ -175,6 +175,11 @@ struct InkCurve {
   bool patchEdge = false;
   bool invisible = false;
 };
+struct InkGroupStyle {
+  Color color{};
+  float opacity = 1;
+  bool hasColor = false;
+};
 struct InkSpline {
   std::vector<InkCurve> curves;
   bool closed = false;
@@ -198,6 +203,8 @@ struct Mesh {
   std::vector<Triangle> triangles;
   std::vector<InkSpline> splines;
   std::vector<std::string> splineGroups;
+  // Same source indices as splineGroups, including groups with no patches.
+  std::vector<InkGroupStyle> splineStyles;
   std::vector<std::string> warnings;
   std::shared_ptr<const PaintTexture> paint;
 };
