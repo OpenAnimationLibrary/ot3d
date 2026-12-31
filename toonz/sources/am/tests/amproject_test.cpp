@@ -19,9 +19,53 @@ std::string block(std::string s) {
   const auto start = s.find("<MODEL>");
   return s.substr(start, s.find("</MODEL>") + 8 - start);
 }
+void testBoneFile() {
+  const auto model = otam::parse(amtest::rigidBoneSource()).models.front();
+  const std::string source = R"AM(<ACTIONFILE>
+ProductVersion=19.5
+<ACTIONS><ACTION>
+DefaultModel=Source Rig
+<HasStride>Value=FALSE
+StrideLength=0</HasStride>
+<OBJECTSHORTCUT>MatchName=Bones
+<OBJECTSHORTCUT>MatchName=main
+<EMPTYDRIVER>MatchName=Transform
+<EMPTYDRIVER>MatchName=Translate
+<TRANSLATECHANNELDRIVER>MatchName=Y
+<SPLINE>7 0 1
+135 1:0 7</SPLINE>
+</TRANSLATECHANNELDRIVER></EMPTYDRIVER></EMPTYDRIVER>
+</OBJECTSHORTCUT></OBJECTSHORTCUT>
+<FileInfo><Preview><DATA>ignored</DATA></Preview></FileInfo>
+</ACTION></ACTIONS></ACTIONFILE>)AM";
+  auto clip                = otam::readBoneAction(source, model, 24, 4);
+  check(clip.defaultModel == "Source Rig" && clip.frames == 25 &&
+            clip.interpolated && clip.channels.size() == 1 &&
+            clip.channels.at("4:main") == 2 &&
+            clip.animation.tracks.at("4:main").at(16).translation[1] == 4,
+        "standalone bone Action");
+  for (const auto &change : std::map<std::string, std::string>{
+           {"MatchName=main", "MatchName=absent"},
+           {"Value=FALSE", "Value=TRUE"},
+           {"<FileInfo>",
+            "<SPLINECONTAINERSHORTCUT></SPLINECONTAINERSHORTCUT><FileInfo>"},
+           {"</ACTIONS>", "<ACTION></ACTION></ACTIONS>"},
+           {"MatchName=Y", "MatchName=W"},
+           {"1:0 7", "0 7"}}) {
+    auto invalid = source;
+    invalid.replace(invalid.find(change.first), change.first.size(),
+                    change.second);
+    try {
+      otam::readBoneAction(invalid, model, 24, 4);
+      throw std::logic_error("bad bone Action accepted");
+    } catch (const std::runtime_error &) {
+    }
+  }
+}
 }  // namespace
 int main(int argc, char **argv) {
   try {
+    testBoneFile();
     if (argc == 2) {
       std::ifstream file(argv[1], std::ios::binary);
       auto p = otam::parseProject(
@@ -41,6 +85,12 @@ int main(int argc, char **argv) {
           continue;
         }
         auto &model   = doc.models.at(0);
+        const auto extracted =
+            otam::readBoneAction(p.actions.front(), model, 24, 5);
+        check(extracted.animation.tracks == rig.animation.tracks &&
+                  extracted.frames == rig.frames &&
+                  extracted.channels.size() == 18,
+              "extracted Action differs from embedded bone motion");
         bool backpack = false;
         for (auto &b : model.bones) {
           const auto &keys = rig.animation.tracks.at(b.path);

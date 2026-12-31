@@ -25,6 +25,14 @@ Quaternion normalized(Quaternion q) {
   return q;
 }
 
+Quaternion compose(const Quaternion &a, const Quaternion &b) {
+  const auto [x, y, z, w] = a;
+  const auto [i, j, k, s] = b;
+  return normalized(
+      {x * s + w * i + y * k - z * j, y * s + w * j + z * i - x * k,
+       z * s + w * k + x * j - y * i, w * s - x * i - y * j - z * k});
+}
+
 Quaternion interpolate(Quaternion a, Quaternion b, double t) {
   a          = normalized(a);
   b          = normalized(b);
@@ -103,14 +111,10 @@ BoneTransform sampleBone(const BoneAnimation &animation,
 }
 
 void rotateBone(BoneTransform &pose, int axis, double radians) {
-  const auto [x, y, z, w] = pose.rotation;
   Vec3 v{};
-  v.at(axis)           = std::sin(radians / 2);
-  const auto [i, j, k] = v;
-  const double s       = std::cos(radians / 2);
-  pose.rotation        = normalized(
-             {x * s + w * i + y * k - z * j, y * s + w * j + z * i - x * k,
-              z * s + w * k + x * j - y * i, w * s - x * i - y * j - z * k});
+  v.at(axis) = std::sin(radians / 2);
+  pose.rotation =
+      compose(pose.rotation, {v[0], v[1], v[2], std::cos(radians / 2)});
 }
 
 void translateBone(BoneTransform &pose, int axis, double distance) {
@@ -153,6 +157,25 @@ Vec3 addLocalOffset(Vec3 result, const Matrix &base, const Vec3 &offset) {
   for (int i = 0; i < 3; ++i)
     for (int j = 0; j < 3; ++j) result[i] += base[4 * j + i] * offset[j];
   return result;
+}
+
+// A:M Action ratios can exceed 100%. Scale the shortest local turn by
+// angle, so even small offsets extrapolate at the same angular speed.
+Quaternion mixRotation(const Quaternion &base, Quaternion clip, BoneMix mode,
+                       double ratio) {
+  if (mode == BoneMix::Replace) return clip;
+  if (mode == BoneMix::Blend)
+    clip = compose({-base[0], -base[1], -base[2], base[3]}, clip);
+  // q and -q represent the same orientation. Break the exact half-turn tie
+  // consistently by the vector part.
+  if (clip[3] < 0 || (clip[3] == 0 && clip < Quaternion{}))
+    for (double &v : clip) v = -v;
+  const double sine = std::hypot(clip[0], clip[1], clip[2]);
+  if (sine < 1e-15) return base;
+  const double angle = ratio * std::atan2(sine, clip[3]);
+  const double scale = std::sin(angle) / sine;
+  return compose(base, {clip[0] * scale, clip[1] * scale, clip[2] * scale,
+                        std::cos(angle)});
 }
 
 // A swing about the pivot, with no twist. The imported tip need not be +Z.
@@ -285,6 +308,85 @@ void applyFlock(const Model &model, const BoneAnimation &animation,
   }
 }
 }  // namespace
+
+BoneAnimation mixBoneAction(const BoneAnimation &base,
+                            const BoneAnimation &clip, const Model &model,
+                            const std::map<std::string, unsigned> &channels,
+                            BoneMix mode, double ratio) {
+  // A:M Technical Reference pp. 123–126. Replace ignores the ratio.
+  if (mode == BoneMix::Replace) ratio = 1;
+  if (!(ratio >= 0 && ratio <= 5))
+    throw std::runtime_error("A:M: Action ratio must be between 0% and 500%");
+  if (ratio == 0) return base;
+  if (channels.empty() || channels.size() != clip.tracks.size())
+    throw std::runtime_error("A:M: missing bone Action channels");
+
+  BoneAnimation result = base;
+  std::size_t matched  = 0;
+  for (const auto &bone : model.bones) {
+    const auto &path = bone.path;
+    const auto track = clip.tracks.find(path);
+    if (track == clip.tracks.end()) continue;
+    const auto mask  = channels.find(path);
+    const auto &keys = track->second;
+    if (path.empty() || keys.empty() || mask == channels.end() ||
+        !mask->second || mask->second > 15)
+      throw std::runtime_error("A:M: invalid bone Action channels");
+    const int first = keys.begin()->first, last = keys.rbegin()->first;
+    if (first < 0 || std::size_t(last - first) + 1 != keys.size())
+      throw std::runtime_error("A:M: expected a baked bone Action");
+    ++matched;
+    auto &out = result.tracks[path];
+    // Without guard keys the first or last inserted value can overwrite
+    // unrelated motion by interpolation, even before the first authored key.
+    if (first > 0)
+      out.try_emplace(first - 1, sampleBone(base, path, first - 1));
+    if (!out.empty() && last < out.rbegin()->first)
+      out.try_emplace(last + 1, sampleBone(base, path, last + 1));
+    for (const auto &[row, key] : keys) {
+      if (!validKey(key)) throw std::runtime_error("A:M: invalid Action pose");
+      // Always sample the original base, never the result being baked.
+      auto pose = sampleBone(base, path, row);
+      if ((mask->second & 7) == 7 && mode == BoneMix::Replace)
+        pose.translation = key.translation;
+      else if (mask->second & 7) {
+        // Only project the displacement onto authored parent axes. Rest
+        // translations do not belong in a direction transformation.
+        Vec3 delta = key.translation;
+        if (mode != BoneMix::Add)
+          for (int j = 0; j < 3; ++j) delta[j] -= pose.translation[j];
+        Vec3 parent{};
+        for (int i = 0; i < 3; ++i)
+          if (mask->second & (1u << i))
+            for (int j = 0; j < 3; ++j)
+              parent[i] += bone.restLocal[4 * i + j] * delta[j] * ratio;
+        pose.translation =
+            addLocalOffset(pose.translation, bone.restLocal, parent);
+      }
+      if (mask->second & 8)
+        pose.rotation = mixRotation(pose.rotation, key.rotation, mode, ratio);
+      if (!validKey(pose))
+        throw std::runtime_error("A:M: mixed Action pose exceeds bone limits");
+      out[row] = pose;
+    }
+  }
+  if (matched != clip.tracks.size())
+    throw std::runtime_error("A:M: missing target for bone Action");
+
+  // Repeated bone paths can dominate the scene payload. Bound their total
+  // size before serializing and check the actual column size before commit.
+  auto records = Limits{}.records, bytes = Limits{}.bytes;
+  for (const auto &[path, keys] : result.tracks) {
+    if (keys.empty()) continue;
+    if (keys.size() > records || path.size() > bytes / keys.size())
+      throw std::runtime_error("A:M: mixed Action exceeds scene limits");
+    records -= keys.size();
+    bytes -= path.size() * keys.size();
+  }
+  if (writeBoneAnimation(result).size() > Limits{}.bytes)
+    throw std::runtime_error("A:M: mixed Action exceeds scene size limit");
+  return result;
+}
 
 std::vector<PosedBone> poseBones(const Model &model,
                                  const BoneAnimation *animation, double frame) {
