@@ -189,14 +189,11 @@ QImage vectorArt(const TVectorImageP &vi, const TPaletteP &palette,
 }  // namespace
 
 QImage DecalPreview::compose(const TXsheet &sheet, const DecalLayers &layers,
-                             double localFrame, const QSize &size,
-                             std::vector<State> *states) {
+                             double localFrame, const QSize &bounds,
+                             std::vector<State> *states, bool fitField) {
   if (states) states->assign(layers.size(), State::Blank);
-  if (size.isEmpty() || size.width() > 2048 || size.height() > 2048) return {};
-  QImage result(size, QImage::Format_ARGB32_Premultiplied);
-  if (result.isNull()) return {};
-  result.fill(Qt::transparent);
-  if (layers.empty()) return result;
+  if (bounds.isEmpty() || bounds.width() > 2048 || bounds.height() > 2048)
+    return {};
 
   // Measure complete source fields at their native DPI, never the bounding
   // boxes of painted pixels. Keep the field stable when a layer is muted.
@@ -239,6 +236,15 @@ QImage DecalPreview::compose(const TXsheet &sheet, const DecalLayers &layers,
       field           = QSizeF(rect.getLx(), rect.getLy());
     }
   }
+  QSize size = bounds;
+  if (fitField && !field.isEmpty())
+    size = field.scaled(bounds, Qt::KeepAspectRatio)
+               .toSize()
+               .expandedTo(QSize(1, 1))
+               .boundedTo(bounds);
+  QImage result(size, QImage::Format_ARGB32_Premultiplied);
+  if (result.isNull()) return {};
+  result.fill(Qt::transparent);
   const double scale = field.isEmpty()
                            ? 1.
                            : std::min(size.width() / field.width(),

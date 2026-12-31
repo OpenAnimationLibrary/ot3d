@@ -56,6 +56,64 @@ void checkPaintDialog() {
   if (chooseAMPaintSurface(nullptr, document, mesh, 0) || !mappingAccessible)
     throw std::runtime_error("Patch Painter mapping accessibility");
 
+  // The stamped model starts at bottom left. Image V starts at the top.
+  auto source = amtest::source;
+  source.insert(source.find("</MODEL>"), R"(<DECALS><DECAL>
+Name=Badge
+<STAMPS><STAMP>Name=Broken
+<DATA>0 1</DATA></STAMP><STAMP>Name=Front
+<DATA>
+0 4 2 8 7  1 0 0  1 .25 0  1 .75 0  1.0000000000000002 1 0  .75 1 0  .25 1 0  0 1 0  0 .75 0  0 .25 0  0 0 0  .25 0 0  .75 0 0
+</DATA></STAMP></STAMPS></DECAL></DECALS>)");
+  const auto stamped = otam::parse(source);
+  const auto surface = otam::makePaintLayout(stamped.models.front(), 1024);
+  QImage target(1024, 1024, QImage::Format_ARGB32_Premultiplied);
+  target.fill(Qt::red);
+  QImage artwork(2, 2, QImage::Format_ARGB32_Premultiplied);
+  artwork.fill(Qt::transparent);
+  artwork.setPixel(0, 0, qRgba(0, 0, 128, 128));
+  artwork.setPixel(1, 1, qRgb(0, 255, 0));
+  int reads = 0;
+  for (bool applyPaint : {false, true}) {
+    bool ok = false;
+    QTimer::singleShot(0, [&] {
+      auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+      if (!dialog) {
+        QApplication::closeAllWindows();
+        return;
+      }
+      auto *stamp  = dialog->findChild<QComboBox *>("AMPaintStamp");
+      auto *button = dialog->findChild<QPushButton *>("AMPaintStampArtwork");
+      auto *undo   = dialog->findChild<QPushButton *>("AMPaintUndo");
+      auto *redo   = dialog->findChild<QPushButton *>("AMPaintRedo");
+      if (described(stamp) && button && !button->isEnabled() && undo && redo) {
+        stamp->setCurrentIndex(1);
+        button->click();
+        undo->click();
+        ok = redo->isEnabled();
+        redo->click();
+      }
+      if (ok && applyPaint)
+        dialog->accept();
+      else
+        dialog->reject();
+    });
+    const bool changed = editAMPaintSurface(nullptr, mesh, surface, target,
+                                            Qt::black, &stamped, nullptr, [&] {
+                                              ++reads;
+                                              return artwork;
+                                            });
+    if (!ok || changed != applyPaint || reads != (applyPaint ? 2 : 1) ||
+        target.pixel(0, 0) != qRgb(255, 0, 0) ||
+        target.pixel(2, 2) != qRgb(255, 0, 0) ||
+        target.pixel(2, 1021) !=
+            (applyPaint ? qRgb(127, 0, 128) : qRgb(255, 0, 0)) ||
+        target.pixel(1021, 2) !=
+            (applyPaint ? qRgb(0, 255, 0) : qRgb(255, 0, 0)))
+      throw std::runtime_error(
+          "A:M stamp selection, history or premultiplied color");
+  }
+
   // Add an identical quad just behind the first. Their texture islands
   // occupy the top left and top right quadrants, respectively.
   auto &patches = document.models.front().patches;

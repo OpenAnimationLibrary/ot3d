@@ -1,5 +1,6 @@
 #include "ampaintdialog.h"
 #include "ampaintdelta.h"
+#include "decalpreview.h"
 
 #include "historytypes.h"
 #include "hybridsceneviewer.h"
@@ -13,6 +14,7 @@
 #include "toonz/tscenehandle.h"
 #include "toonz/txshamlevel.h"
 #include "toonz/txshcolumn.h"
+#include "toonz/txshlevelcolumn.h"
 #include "toonz/txsheet.h"
 #include "toonz/txsheethandle.h"
 #include "tundo.h"
@@ -219,11 +221,41 @@ void openAMPaintDialog(QWidget *parent, TXshAMLevel *level) {
     QImage pixels = surface->pixels;
     QPointer<HybridSceneViewer> viewer =
         dynamic_cast<HybridSceneViewer *>(parent);
+    // Resolve the live Xsheet art only on a deliberate stamp action. Never
+    // open an image path embedded in the A:M document.
+    std::function<QImage()> artwork;
+    auto *track = app->getCurrentXsheet()
+                      ->getXsheet()
+                      ->getColumn(column)
+                      ->getLevelColumn();
+    if (track && !track->getDecalLayers().empty()) {
+      artwork = [&, ownerColumn = TXshLevelColumnP(track)]() -> QImage {
+        if (!current()) return {};
+        auto *sheet = app->getCurrentXsheet()->getXsheet();
+        if (sheet->getColumn(column)->getLevelColumn() !=
+            ownerColumn.getPointer())
+          return {};
+        using State = DecalExposure::State;
+        std::vector<State> states;
+        const auto image =
+            DecalPreview::compose(*sheet, ownerColumn->getDecalLayers(), row,
+                                  QSize(2048, 2048), &states, true);
+        bool ready = false;
+        for (auto state : states) {
+          if (state == State::Ready)
+            ready = true;
+          else if (state != State::Blank)
+            return {};  // Do not silently bake a partially missing stack.
+        }
+        return ready ? image : QImage{};
+      };
+    }
     bool solid = false;
     if (!editAMPaintSurface(
             parent, *mesh, surface->layout, pixels, initialInk(*mesh),
             document.get(),
-            viewer && viewer->is3DWireframeEnabled() ? &solid : nullptr))
+            viewer && viewer->is3DWireframeEnabled() ? &solid : nullptr,
+            artwork))
       return;
     if (!current() || level->paintSurface() != surface) {
       QMessageBox::warning(

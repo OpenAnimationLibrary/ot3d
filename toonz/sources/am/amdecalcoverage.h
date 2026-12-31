@@ -14,6 +14,24 @@ struct DecalCoverage {
   std::size_t unresolved = 0;  // Malformed, unmatched or ambiguous records.
 };
 
-DecalCoverage inspectDecalCoverage(const Document &document);
+// Cubic UV boundaries in welded model corner order. The first edge runs
+// through controls 0,1,2,3. V increases down the source image.
+struct StampQuad {
+  using UV = std::array<double, 2>;
+  std::size_t patch;
+  std::array<UV, 12> controls;
+  UV sample(double u, double v) const;
+};
+
+struct DecalStamp {
+  std::string decal, name;
+  std::vector<StampQuad> quads;
+  std::size_t skipped = 0;
+};
+
+// Optionally collect usable four-sided maps per stamp. No DECALIMAGE
+// reference is opened. Coverage also includes triangles and five-pointers.
+DecalCoverage inspectDecalCoverage(const Document &document,
+                                   std::vector<DecalStamp> *stamps = nullptr);
 
 }  // namespace otam
