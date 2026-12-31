@@ -280,6 +280,11 @@ void testVectorInkLine(const QTemporaryDir &temp) {
           countColor(unfilled, TPixel32::Green) <
               countColor(all, TPixel32::Green),
       "unfilled ink did not preserve the painted region's original outline");
+  scope->setValue(2);
+  require(countColor(render(scene, info), TPixel32::Green) ==
+              countColor(unfilled, TPixel32::Green),
+          "A:M group scope hid unfilled vector strokes");
+  scope->setValue(1);
   const auto firstGreenRow = [](const TRaster32P &raster) {
     for (int y = 0; y < raster->getLy(); ++y)
       for (int x = 0; x < raster->getLx(); ++x)
@@ -497,7 +502,9 @@ void testToonLine(ToonzScene &source) {
 void testInkLine(const QString &path) {
   {
     QFile file(path);
-    const auto &source = amtest::splineSource;
+    auto source = amtest::splineSource;
+    source.insert(source.find("<CPS>"),
+                  "DiffuseColor=255 0 0\nTransparency=50\n");
     require(
         file.open(QIODevice::WriteOnly) &&
             file.write(source.data(), source.size()) == qint64(source.size()),
@@ -539,6 +546,25 @@ void testInkLine(const QString &path) {
   const auto flag = [&](const char *name) {
     return dynamic_cast<TBoolParam *>(ink.getParams()->getParam(name));
   };
+  auto *scope =
+      dynamic_cast<TIntEnumParam *>(ink.getParams()->getParam("scope"));
+  require(scope && scope->getValue() == 0, "default ink scope changed");
+  scope->setValue(2);
+  const auto tinted = render(scene, info);
+  require(coverage(tinted) > lower * .45 && coverage(tinted) < lower * .55 &&
+              brightness(tinted) > 0,
+          "group color or transparency missing from ink");
+  auto *model         = level->getAMLevel();
+  auto *style         = model->getPalette()->getStyle(2);
+  const auto original = style->getMainColor();
+  style->setMainColor(TPixel32(0, 0, 255, 0));
+  require(model->updatePaletteColors() &&
+              model->renderMesh(0)->splineStyles.at(0).opacity == 0 &&
+              coverage(render(scene, info)) == 0,
+          "ink ignored the edited level style");
+  style->setMainColor(original);
+  require(model->updatePaletteColors(), "could not restore spline style");
+  scope->setValue(0);
   auto *width =
       dynamic_cast<TToneCurveParam *>(ink.getParams()->getParam("widthCurve"));
   auto *ramp =

@@ -1,6 +1,6 @@
 <fxlayout>
   <page name="Ink Line">
-    <label>"Connect a native A:M model. Choose a group or apply ink to the whole model. Unfilled Splines Only skips segments that form patch edges."</label>
+    <label>"Render As Lines uses each named A:M group's palette color and opacity on unfilled segments. Choose one group or leave Group empty for all named groups. Use Unfilled Splines / Strokes Only for manual color."</label>
     <control>group</control>
     <control>scope</control>
     <control>startWidth</control>

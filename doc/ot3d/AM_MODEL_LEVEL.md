@@ -145,6 +145,29 @@ For pressure-sensitive drawing use the Hybrid Viewer. Texture export
 remains future work. GPU Live Render falls back to the normal Viewer for
 painted models.
 
+### Render As Lines
+
+For whiskers, antennae or rope, use a named group of unpatched splines
+(A:M Technical Reference, p. 71). In the FX Schematic connect **Ink Line**
+to the native model, then enable Preview.
+
+1. Set **Ink Scope** to **Render As Lines (A:M Groups)**.
+2. Use **Group > Choose...** for a single group, or leave it empty for all
+   named groups. A segment needs both endpoints in the group. Patch
+   boundaries stay uninked. The last matching group in model order wins
+   at overlaps.
+3. Adjust **Width / Start Width**, fades or the width profile. Edit the
+   group's level palette style to change RGB and opacity, including keyed
+   colors. A group without diffuse color uses the FX color. Ink alpha
+   multiplies group opacity, so a 50% ink over a 50% group gives 25% opacity.
+
+The Spline Profile color ramp overrides RGB and retains group opacity.
+For complete manual control choose **Unfilled Splines / Strokes Only**.
+On vector levels both scopes target unfilled strokes with manual color.
+The **Roughness** slider uses OT3D's own stroke variation. Native A:M line
+switches, widths, randomness and glow are not imported. Source models are
+unchanged.
+
 ### Control Point Editor
 
 Select an exposed A:M cell in the top Xsheet, turn off Preview and choose

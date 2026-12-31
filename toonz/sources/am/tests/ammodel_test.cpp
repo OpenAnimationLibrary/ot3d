@@ -614,6 +614,61 @@ void testSpatialPlasticBones() {
   near(twisted.points[0].position[2], 4.5);
 }
 
+void testRenderAsLines(const otam::Mesh &filled) {
+  using namespace otam;
+  const auto text =
+      replace(amtest::splineSource, "Name=Lower",
+              "Name=Lower\nDiffuseColor=255 0 0\nTransparency=50");
+  auto mesh = previewMesh(parse(text));
+  InkStyle ink;
+  ink.renderAsLines = true;
+  ink.widths.fill(8);
+  ink.colors.fill({{0, 1, 0, .5f}});
+  const auto draw = [&](const Mesh &m) {
+    return strokeSplines(m, {ink}, nullptr, identity());
+  };
+  check(draw(filled).empty(), "Render As Lines included a patch boundary");
+  const auto red = draw(mesh);
+  check(!red.empty(), "Render As Lines omitted a named group");
+  for (const auto &tri : red) {
+    for (int k = 0; k < 3; ++k) {
+      near(std::abs(tri.vertices[k][1] + .5), 4);
+      check(tri.colors[k] == InkColor{{.25f, 0, 0, .25f}},
+            "group alpha or profile alpha applied incorrectly");
+    }
+  }
+  // Both segment endpoints must belong to the same named group.
+  const auto partial =
+      previewMesh(parse(replace(text, "1 2</CPS>", "1 3</CPS>")));
+  check(draw(partial).empty(), "partial group membership emitted ink");
+  const auto unnamed = previewMesh(parse(replace(text, "Name=Lower", "Name=")));
+  check(draw(unnamed).empty(), "unnamed segment was included");
+  const auto fallback =
+      previewMesh(parse(replace(text, "DiffuseColor=255 0 0", "")));
+  check(draw(fallback).at(0).colors[0] == InkColor{{0, .25f, 0, .25f}},
+        "group without a palette style lost ink RGB or transparency");
+
+  const auto nested =
+      previewMesh(parse(replace(text, "</GROUPS>",
+                                "<GROUP>\nName=Other\nDiffuseColor=0 0 "
+                                "255\n<CPS>1 2</CPS>\n</GROUP></GROUPS>")));
+  check(draw(nested).at(0).colors[0] == InkColor{{0, 0, .5f, .5f}},
+        "overlapping groups ignored source order");
+  ink.group = "Lower";
+  check(draw(nested).at(0).colors[0] == red.front().colors[0],
+        "explicit group picked a different group's color");
+  ink.profile.emplace();
+  ink.profile->colors.emplace_back(0, InkColor{{0, 0, 1, .25f}});
+  check(draw(mesh).at(0).colors[0] == InkColor{{0, 0, .125f, .125f}},
+        "ramp did not replace group RGB while retaining alpha");
+  mesh.splineStyles[0].opacity = 0;
+  check(draw(mesh).empty(), "zero palette opacity left visible ink");
+  InkStyle manual;
+  manual.group = "Lower";
+  check(!strokeSplines(mesh, {ink, manual}, nullptr, identity()).empty() &&
+            strokeSplines(mesh, {manual, ink}, nullptr, identity()).empty(),
+        "downstream color choice lost ink precedence");
+}
 void testInk(const otam::Mesh &filled) {
   const auto mesh = otam::previewMesh(otam::parse(amtest::splineSource));
   check(mesh.triangles.empty() && mesh.splines.size() == 2,
@@ -917,6 +972,7 @@ int main() {
               std::abs(opacity("Transparency=78") - .22f) < 1e-6,
           "constant A:M group transparency");
     testInk(mesh);
+    testRenderAsLines(mesh);
     testOmittedBoneStarts();
     testBoneAxes();
     testNativeBones();
