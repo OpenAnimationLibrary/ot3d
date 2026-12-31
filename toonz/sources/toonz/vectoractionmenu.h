@@ -8,6 +8,7 @@ struct VectorActionBinding;
 class QWidget;
 
 void addVectorActionMenu(QMenu &menu, TXsheet *xsheet, int row, int column);
+void editVectorActionLayer(TXshLevelColumn *column, QWidget *parent);
 void reloadVectorActionFromFile(TXshLevelColumn *column, QWidget *parent);
 
 bool vectorActionFileDiffers(const ToonzScene &scene,

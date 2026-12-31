@@ -323,6 +323,81 @@ void checkManager(const QTemporaryDir &temp) {
         "missing or muted artwork left a stale preview");
 }
 
+void checkLayerPlayback(const QTemporaryDir &temp) {
+  ToonzScene scene;
+  auto *sheet = scene.getTopXsheet();
+  scene.getProperties()->getOutputProperties()->setFrameRate(24);
+  TXshSimpleLevelP level = new TXshSimpleLevel(L"Layered Actions");
+  level->setScene(&scene);
+  level->setType(PLI_XSHLEVEL);
+  level->setPath(TFilePath(temp.filePath("layered.pli")));
+  level->setPalette(new TPalette);
+  TVectorImageP image(new TVectorImage);
+  image->setPalette(level->getPalette());
+  image->addStroke(new TStroke({{0, 0, 1}, {5, 0, 1}, {10, 0, 1}}), false);
+  image->getStroke(0)->setStyle(1);
+  const TXshCell cell(level.getPointer(), TFrameId(1));
+  level->setFrame(cell.m_frameId, image);
+  check(sheet->setCell(0, 0, cell), "expose vector layers");
+  auto *column = sheet->getColumn(0)->getLevelColumn();
+  auto lower   = VectorAction::forDrawing(image);
+  lower.setKeys(0, {{{0, 0}, {8, 0}}, {{0, 2}, {2, 0}}});
+  auto upper = VectorAction::forDrawing(image);
+  upper.setKeys(0, {{{0, 0}, {0, 0}}});
+  upper.setKeys(0.5, {{{0, 0}, {4, 0}}});
+  VectorActionBinding binding{level.getPointer(), cell.m_frameId,
+                              TFilePath(temp.filePath("lower.vact")), 0,
+                              std::make_shared<const VectorAction>(lower)};
+  binding.position = 0;
+  binding.others.push_back({TFilePath(temp.filePath("upper.vact")),
+                            2,
+                            std::make_shared<const VectorAction>(upper),
+                            {VectorActionMode::Blend, 0.5, 24}});
+  auto x = [&](int frame, int point = 0) {
+    TVectorImageP posed(column->vectorActionPose(cell, image, frame));
+    return posed->getStroke(0)->getControlPoint(point).x;
+  };
+  column->setVectorAction(binding);
+  check(x(1) == 8 && x(2) == 4 && x(14) == 6 && x(26) == 4 && x(14, 2) == 12,
+        "loop, keyed blend or start mismatch");
+  const auto keys = VectorAction::keysForMovement(
+      image, binding.timedActions(sheet, 14), 0, {{{0, 0}, {1, 0}}});
+  check(keys.at({0, 0}) == TPointD(10, 0), "wrong lower-layer edit");
+  auto hidden                         = binding;
+  hidden.others.front().playback.mode = VectorActionMode::Replace;
+  bool rejected                       = false;
+  try {
+    VectorAction::keysForMovement(image, hidden.timedActions(sheet, 14), 0,
+                                  {{{0, 0}, {1, 0}}});
+  } catch (const TException &) {
+    rejected = true;
+  }
+  check(rejected, "edited a point hidden by Replace");
+  binding.setLayers(binding.layers(), 1);
+  column->setVectorAction(binding);
+  check(x(14) == 6, "choosing the active layer changed the mix");
+  int writes = 0;
+  column->setVectorActionWriter([&](const VectorAction &) {
+    ++writes;
+    return true;
+  });
+  binding.playback.solo = true;
+  column->applyVectorActionEdit(binding);
+  check(writes == 0, "changing playback overwrote an Action file");
+  column->setVectorActionWriter({});
+  check(x(14) == 2 && x(14, 2) == 10, "solo included another layer");
+  binding.playback.mute = true;
+  binding.setLayers(binding.layers(), 0);
+  column->setVectorAction(binding);
+  check(x(14) == 8, "muted solo suppressed the other layer");
+  const auto sheet2 = reopenSheet(sheet, TFilePath(temp.filePath("stack.xml")));
+  const auto loaded = sheet2->getColumn(0)->getLevelColumn()->getVectorAction();
+  check(loaded.activeIndex() == 0 && loaded.others.size() == 1 &&
+            loaded.others[0].startRow == 2 &&
+            loaded.others[0].playback == binding.others[0].playback,
+        "scene lost layer settings or active position");
+}
+
 void checkVectorAction(const QTemporaryDir &temp) {
   ToonzScene scene;
   auto *sheet = scene.getTopXsheet();
@@ -412,6 +487,7 @@ int main(int argc, char **argv) {
     check(temp.isValid(), "temporary directory");
     checkDecalSources(temp);
     checkManager(temp);
+    checkLayerPlayback(temp);
     checkVectorAction(temp);
     checkDecalManager();
   } catch (const TException &e) {

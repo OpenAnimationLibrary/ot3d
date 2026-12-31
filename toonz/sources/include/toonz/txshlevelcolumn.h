@@ -7,6 +7,7 @@
 #include "toonz/decalsource.h"
 #include "toonz/txshcolumn.h"
 #include "toonz/txshlevel.h"
+#include "toonz/vectoractionplayback.h"
 #include "timage.h"
 
 #include <cstdint>
@@ -64,8 +65,9 @@ struct AMSculptBinding {
 // All layers share the level and drawing of their column binding.
 struct VectorActionLayer {
   TFilePath path;
-  int startRow;
+  int startRow = 0;
   std::shared_ptr<const VectorAction> action;
+  VectorActionPlayback playback;
 };
 
 struct VectorActionBinding {
@@ -77,6 +79,20 @@ struct VectorActionBinding {
   std::uint64_t revision = 0;
   // The existing path/startRow/action fields are the active editing target.
   std::vector<VectorActionLayer> others;
+  VectorActionPlayback playback;
+  // Legacy columns evaluated the active layer last (-1).
+  int position = -1;
+
+  int activeIndex() const {
+    return position < 0 ? int(others.size()) : position;
+  }
+  DVAPI std::vector<VectorActionLayer> layers() const;
+  DVAPI void setLayers(const std::vector<VectorActionLayer> &ordered,
+                       int active);
+  DVAPI bool activeEnabled() const;
+  // Pointers borrow this binding. Inactive entries keep their index with t < 0.
+  DVAPI std::vector<TimedVectorAction> timedActions(const TXsheet *sheet,
+                                                    double frame) const;
 
   DVAPI bool matches(const TXshCell &cell) const;
 };

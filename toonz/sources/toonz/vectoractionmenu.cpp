@@ -15,7 +15,14 @@
 #include "toonzqt/dvdialog.h"
 
 #include <QAction>
+#include <QCheckBox>
+#include <QComboBox>
 #include <QCryptographicHash>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QDoubleSpinBox>
+#include <QFormLayout>
+#include <QSpinBox>
 #include <QTimer>
 #include <QFile>
 #include <QFileDialog>
@@ -24,6 +31,9 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QSaveFile>
+
+#include <algorithm>
+#include <limits>
 
 namespace {
 
@@ -247,6 +257,78 @@ void reloadVectorActionFromFile(TXshLevelColumn *column, QWidget *parent) {
   }
 }
 
+void editVectorActionLayer(TXshLevelColumn *column, QWidget *parent) {
+  auto *app   = TApp::instance();
+  auto *sheet = app->getCurrentXsheet()->getXsheet();
+  if (!column || !sheet) return;
+  const TXshLevelColumnP owner(column);
+  auto binding   = owner->getVectorAction();
+  auto isCurrent = [&] {
+    const int index = owner->getIndex();
+    return sheet == app->getCurrentXsheet()->getXsheet() && index >= 0 &&
+           sheet->getColumn(index) == owner.getPointer() &&
+           !owner->isLocked() && !app->getCurrentFrame()->isPlaying() &&
+           owner->getVectorAction().revision == binding.revision;
+  };
+  if (!binding.action || !isCurrent()) return;
+
+  QDialog dialog(parent);
+  dialog.setWindowTitle(QObject::tr("Vector Action Layer Settings"));
+  QFormLayout form(&dialog);
+  QSpinBox position, start, loop;
+  position.setRange(1, int(binding.others.size()) + 1);
+  position.setValue(binding.activeIndex() + 1);
+  position.setToolTip(QObject::tr("Layer 1 is evaluated first."));
+  start.setRange(1, (std::numeric_limits<int>::max)());
+  start.setValue(std::min(binding.startRow, start.maximum() - 1) + 1);
+  loop.setRange(0, (std::numeric_limits<int>::max)());
+  loop.setSpecialValueText(QObject::tr("Off"));
+  loop.setValue(binding.playback.loopFrames);
+  loop.setToolTip(
+      QObject::tr("Repeat this many scene frames from the start. "
+                  "Off holds the last key."));
+  QComboBox mode;
+  mode.addItems({QObject::tr("Add"), QObject::tr("Replace"),
+                 QObject::tr("Blend"), QObject::tr("Subtract")});
+  mode.setCurrentIndex(int(binding.playback.mode));
+  mode.setToolTip(
+      QObject::tr("Replace overrides lower offsets on keyed points. "
+                  "Blend crossfades with them."));
+  QDoubleSpinBox weight;
+  weight.setRange(0, 100);
+  weight.setSuffix("%");
+  weight.setValue(binding.playback.influence * 100);
+  QCheckBox mute(QObject::tr("Mute")), solo(QObject::tr("Solo"));
+  mute.setChecked(binding.playback.mute);
+  solo.setChecked(binding.playback.solo);
+  form.addRow(QObject::tr("Layer Order"), &position);
+  form.addRow(QObject::tr("Start Frame"), &start);
+  form.addRow(QObject::tr("Loop Length (Frames)"), &loop);
+  form.addRow(QObject::tr("Mix Mode"), &mode);
+  form.addRow(QObject::tr("Influence"), &weight);
+  form.addRow(&mute, &solo);
+  QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+  form.addRow(&buttons);
+  QObject::connect(&buttons, &QDialogButtonBox::accepted, &dialog,
+                   &QDialog::accept);
+  QObject::connect(&buttons, &QDialogButtonBox::rejected, &dialog,
+                   &QDialog::reject);
+  if (dialog.exec() != QDialog::Accepted || !isCurrent()) return;
+
+  const int index = position.value() - 1;
+  VectorActionPlayback playback{
+      static_cast<VectorActionMode>(mode.currentIndex()), weight.value() / 100,
+      loop.value(), mute.isChecked(), solo.isChecked()};
+  if (binding.activeIndex() == index && binding.startRow == start.value() - 1 &&
+      binding.playback == playback)
+    return;
+  binding.position = index;
+  binding.startRow = start.value() - 1;
+  binding.playback = playback;
+  changeVectorActionBinding(owner.getPointer(), binding, app->getCurrentScene(),
+                            app->getCurrentXsheet(), dialog.windowTitle());
+}
+
 void addVectorActionMenu(QMenu &menu, TXsheet *xsheet, int row, int index) {
   auto *app = TApp::instance();
   if (!xsheet || !xsheet->getScene() || row < 0 || index < 0 ||
@@ -271,9 +353,7 @@ void addVectorActionMenu(QMenu &menu, TXsheet *xsheet, int row, int index) {
     VectorActionBinding next{target.cell.m_level, target.cell.m_frameId,
                              TFilePath(path), target.row, std::move(action)};
     if (previous.matches(target.cell)) {
-      next.others = std::move(previous.others);
-      next.others.push_back(
-          {previous.path, previous.startRow, previous.action});
+      next.others = previous.layers();
     }
     target.change(next, label);
     TApp::instance()->getCurrentFrame()->setFrame(target.row);
@@ -328,32 +408,59 @@ void addVectorActionMenu(QMenu &menu, TXsheet *xsheet, int row, int index) {
   if (!current.matches(cell)) return;
   actions->addSeparator();
   auto *active = actions->addMenu(QObject::tr("Active Action"));
-  auto entry   = [&](const TFilePath &path, int start) {
-    return active->addAction(QObject::tr("%1 (frame %2)")
-                                   .arg(QFileInfo(target.path(path)).fileName())
-                                   .arg(start + 1));
-  };
-  auto *selected = entry(current.path, current.startRow);
-  selected->setCheckable(true);
-  selected->setChecked(true);
-  selected->setEnabled(false);
-  for (size_t i = 0; i < current.others.size(); ++i) {
-    const auto &layer = current.others[i];
-    auto *item        = entry(layer.path, layer.startRow);
+  const auto ordered = current.layers();
+  for (int i = 0; i < int(ordered.size()); ++i) {
+    const auto &layer = ordered[i];
+    auto *item        = active->addAction(
+               QObject::tr("%1. %2 (frame %3)")
+                   .arg(i + 1)
+                   .arg(QFileInfo(target.path(layer.path)).fileName())
+                   .arg(qint64(layer.startRow) + 1));
+    item->setCheckable(true);
+    item->setChecked(i == current.activeIndex());
+    item->setEnabled(!item->isChecked());
     QObject::connect(
         item, &QAction::triggered, active,
         [target, i, revision = current.revision] {
           if (!target.isCurrent()) return;
           auto binding = target.column->getVectorAction();
-          if (binding.revision != revision || i >= binding.others.size())
-            return;
-          auto &other = binding.others[i];
-          std::swap(binding.path, other.path);
-          std::swap(binding.startRow, other.startRow);
-          std::swap(binding.action, other.action);
+          if (binding.revision != revision) return;
+          binding.setLayers(binding.layers(), i);
           target.change(binding, QObject::tr("Select Active Vector Action"));
         });
   }
+  actions->addAction(QObject::tr("Layer Settings…"), actions, [target, parent] {
+    if (target.isCurrent())
+      editVectorActionLayer(target.column.getPointer(), parent);
+  });
+  actions->addAction(
+      QObject::tr("Duplicate Active Action As…"), actions,
+      [target, parent, revision = current.revision] {
+        runCommand(target, [&] {
+          auto binding = target.column->getVectorAction();
+          if (binding.revision != revision) return;
+          const auto title = QObject::tr("Duplicate Vector Action");
+          const QFileInfo file(target.path(binding.path));
+          const auto path =
+              chooseSavePath(parent, title,
+                             file.absolutePath() + "/" +
+                                 file.completeBaseName() + "-copy.vact");
+          if (path.isEmpty() || !target.isCurrent() ||
+              target.column->getVectorAction().revision != revision)
+            return;
+          checkActionPath(target, path);
+          const auto bytes = binding.action->write();
+          writeFile(path, bytes);
+          // The immutable snapshot is shared until edited. Give the copy its
+          // own file so automatic saves never overwrite the source layer.
+          binding.others   = binding.layers();
+          binding.position = -1;
+          binding.path     = TFilePath(path);
+          binding.startRow = target.row;
+          target.change(binding, title);
+          enableAutoSave(target.column.getPointer(), path, bytes);
+        });
+      });
   auto *automatic =
       actions->addAction(QObject::tr("Auto Save Action (This Session)"));
   automatic->setCheckable(true);
@@ -430,15 +537,11 @@ void addVectorActionMenu(QMenu &menu, TXsheet *xsheet, int row, int index) {
                        if (!target.isCurrent()) return;
                        auto binding = target.column->getVectorAction();
                        if (binding.revision != revision) return;
-                       if (binding.others.empty()) {
-                         binding = VectorActionBinding();
-                       } else {
-                         auto &other      = binding.others.back();
-                         binding.path     = other.path;
-                         binding.startRow = other.startRow;
-                         binding.action   = other.action;
-                         binding.others.pop_back();
-                       }
+                       auto layers     = binding.layers();
+                       const int index = binding.activeIndex();
+                       layers.erase(layers.begin() + index);
+                       binding.setLayers(
+                           layers, std::min(index, int(layers.size()) - 1));
                        target.change(
                            binding, QObject::tr("Remove Active Vector Action"));
                      });
