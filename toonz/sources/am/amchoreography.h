@@ -14,7 +14,7 @@ struct ChoreographyInstance {
   std::size_t model = 0;
   std::string name;
   Vec3 position{{0, 0, 0}};  // A:M centimeters.
-  Vec3 rotation{{0, 0, 0}};  // Euler XYZ degrees.
+  Vec3 rotation{{0, 0, 0}};  // OT3D column angles in XYZ degrees.
   Vec3 scale{{1, 1, 1}};
 };
 
