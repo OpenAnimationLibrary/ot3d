@@ -1230,8 +1230,9 @@ void OpenGlPainter::onImage(const Stage::Player &player) {
 
 void OpenGlPainter::onVectorImage(TVectorImage *vi,
                                   const Stage::Player &player) {
-  if (m_camera3d && (player.m_onionSkinDistance == c_noOnionSkin ||
-                     player.m_onionSkinDistance == 0)) {
+  if (m_camera3d && isViewer() &&
+      (player.m_onionSkinDistance == c_noOnionSkin ||
+       player.m_onionSkinDistance == 0)) {
     const TRectD &bbox = player.m_placement * player.m_dpiAff * vi->getBBox();
     draw3DShadow(bbox, player.m_z, m_phi);
   }
@@ -1251,7 +1252,8 @@ void OpenGlPainter::onVectorImage(TVectorImage *vi,
                         (1.0 - opacity) * bgColor.g,
                         (1.0 - opacity) * bgColor.b, 0.0};
     cf               = new TGenericColorFunction(m, c);
-  }
+  } else if (m_camera3d && !isViewer() && player.m_opacity < 255)
+    cf = new TTranspFader(player.m_opacity / 255.0);
 
   TVectorRenderData rd =
       isViewer() ? TVectorRenderData(TVectorRenderData::ViewerSettings(),
@@ -1277,8 +1279,9 @@ void OpenGlPainter::onVectorImage(TVectorImage *vi,
 
 void OpenGlPainter::onRasterImage(TRasterImage *ri,
                                   const Stage::Player &player) {
-  if (m_camera3d && (player.m_onionSkinDistance == c_noOnionSkin ||
-                     player.m_onionSkinDistance == 0)) {
+  if (m_camera3d && isViewer() &&
+      (player.m_onionSkinDistance == c_noOnionSkin ||
+       player.m_onionSkinDistance == 0)) {
     TRectD bbox(ri->getBBox());
 
     // Since bbox is in image coordinates, adjust to level coordinates first
@@ -1288,6 +1291,32 @@ void OpenGlPainter::onRasterImage(TRasterImage *ri,
     bbox = player.m_placement * player.m_dpiAff * bbox;
 
     draw3DShadow(bbox, player.m_z, m_phi);
+  }
+
+  // The PNG target needs premultiplied RGBA. Reusing the interactive
+  // straight-alpha blend would square alpha on translucent raster drawings.
+  if (m_camera3d && !isViewer()) {
+    const auto &src = ri->getRaster();
+    if (!src || !player.m_opacity) return;
+    const auto *properties =
+        player.m_sl ? player.m_sl->getProperties() : nullptr;
+    const bool premultiply = properties && properties->doPremultiply();
+    const bool clearWhite  = properties && properties->whiteTransp();
+    TRaster32P pixels      = src;
+    if (!pixels) {
+      pixels = TRaster32P(src->getSize());
+      TRop::convert(pixels, src);
+    } else if (premultiply || clearWhite || player.m_opacity < 255)
+      pixels = src->clone();
+    if (premultiply) TRop::premultiply(pixels);
+    if (clearWhite) TRop::whiteTransp(pixels);
+    if (player.m_opacity < 255)
+      TRop::applyColorScale(pixels, TPixel32(0, 0, 0, player.m_opacity));
+    GLRasterPainter::drawRaster(m_viewAff * player.m_placement *
+                                    player.m_dpiAff *
+                                    TTranslation(convert(ri->getOffset())),
+                                TRasterImageP(pixels), true);
+    return;
   }
 
   bool tlvFlag = player.m_sl && player.m_sl->getType() == TZP_XSHLEVEL;
@@ -1355,8 +1384,9 @@ void OpenGlPainter::onRasterImage(TRasterImage *ri,
 //-----------------------------------------------------------------------------
 
 void OpenGlPainter::onToonzImage(TToonzImage *ti, const Stage::Player &player) {
-  if (m_camera3d && (player.m_onionSkinDistance == c_noOnionSkin ||
-                     player.m_onionSkinDistance == 0)) {
+  if (m_camera3d && isViewer() &&
+      (player.m_onionSkinDistance == c_noOnionSkin ||
+       player.m_onionSkinDistance == 0)) {
     TRectD bbox(ti->getBBox());
 
     bbox -= ti->getRaster()->getCenterD();
@@ -1371,6 +1401,8 @@ void OpenGlPainter::onToonzImage(TToonzImage *ti, const Stage::Player &player) {
 
   // onionSkin
   TRop::quickPut(ras32, ras, ti->getPalette(), TAffine());
+  if (m_camera3d && !isViewer() && player.m_opacity < 255)
+    TRop::applyColorScale(ras32, TPixel32(0, 0, 0, player.m_opacity));
   TAffine aff = player.m_dpiAff;
 
   TRasterImageP ri(ras32);

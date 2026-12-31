@@ -62,6 +62,9 @@ SceneViewerContextMenu::SceneViewerContextMenu(SceneViewer *parent)
   addAction(commandManager->getAction(MI_OpenPrimitiveLibrary));
   addSeparator();
   if (auto *hybrid = dynamic_cast<HybridSceneViewer *>(parent)) {
+    if (hybrid->canSave3DView())
+      addAction(tr("Save 3D View as PNG..."), hybrid,
+                &HybridSceneViewer::save3DViewAsPng);
     QAction *live = addAction(tr("Live Render"));
     live->setCheckable(true);
     live->setChecked(hybrid->isLiveRenderEnabled());
