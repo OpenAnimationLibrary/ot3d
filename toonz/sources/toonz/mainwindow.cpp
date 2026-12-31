@@ -1,6 +1,7 @@
 
 
 #include "mainwindow.h"
+#include "splashimage.h"
 #include "customhelplink.h"
 
 // Tnz6 includes
@@ -1093,23 +1094,21 @@ void MainWindow::onUpgradeTabPro() {}
 //-----------------------------------------------------------------------------
 
 void MainWindow::onAbout() {
-  QLabel *label  = new QLabel();
-  QPixmap pixmap = QIcon(":Resources/splash.svg").pixmap(QSize(610, 344));
-  pixmap.setDevicePixelRatio(getDevicePixelRatio(this));
-  label->setPixmap(pixmap);
-
-  DVGui::Dialog *dialog = new DVGui::Dialog(this, true);
-  dialog->setWindowTitle(tr("About OpenToonz"));
-  dialog->setTopMargin(0);
-  dialog->addWidget(label);
+  DVGui::Dialog dialog(this, true);
+  auto *label = new QLabel(&dialog);
+  label->setAlignment(Qt::AlignCenter);
+  dialog.setWindowTitle(tr("About OT3D"));
+  dialog.setTopMargin(0);
+  dialog.addWidget(label);
+  dialog.addLayout(SplashImage::controls(label));
   QHBoxLayout *hLay = new QHBoxLayout();
   {
     QString name = QString::fromStdString(TEnv::getApplicationFullName());
     name += " (built " __DATE__ " " __TIME__ ")";
-    hLay->addWidget(new QLabel(name, dialog));
+    hLay->addWidget(new QLabel(name, &dialog));
 
     QCheckBox *showDateCheckBox =
-        new QCheckBox(tr("Show build date in title"), dialog);
+        new QCheckBox(tr("Show build date in title"), &dialog);
     showDateCheckBox->setChecked(ShowBuildDateInTitle);
     connect(showDateCheckBox, &QCheckBox::stateChanged, [=](int state) {
       bool show            = (state == Qt::Checked);
@@ -1118,13 +1117,13 @@ void MainWindow::onAbout() {
     });
     hLay->addWidget(showDateCheckBox);
   }
-  dialog->addLayout(hLay);
+  dialog.addLayout(hLay);
 
-  QPushButton *button = new QPushButton(tr("Close"), dialog);
+  QPushButton *button = new QPushButton(tr("Close"), &dialog);
   button->setDefault(true);
-  dialog->addButtonBarWidget(button);
-  connect(button, SIGNAL(clicked()), dialog, SLOT(accept()));
-  dialog->exec();
+  dialog.addButtonBarWidget(button);
+  connect(button, SIGNAL(clicked()), &dialog, SLOT(accept()));
+  dialog.exec();
 }
 
 //-----------------------------------------------------------------------------
@@ -2847,7 +2846,7 @@ void MainWindow::defineActions() {
   createMenuWindowsAction(MI_SeeThroughWindow,
                           QT_TR_NOOP("Toggle Main Window's See Through Mode"),
                           "Alt+`", "toggle_seethroughwin_on");
-  createMenuHelpAction(MI_About, QT_TR_NOOP("&About OpenToonz..."), "", "info");
+  createMenuHelpAction(MI_About, QT_TR_NOOP("&About OT3D..."), "", "info");
   createMenuWindowsAction(MI_StartupPopup, QT_TR_NOOP("&Startup Popup..."),
                           "Alt+S", "opentoonz");
   createMenuWindowsAction(MI_OpenAlignmentPanel,

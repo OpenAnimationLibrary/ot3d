@@ -186,6 +186,8 @@ set(HEADERS
     columncommand.h
     columnselection.h
     customhelplink.h
+    splashimage.h
+    splashsettings.h
     curveio.h
     drawingdata.h
     exportlevelcommand.h
@@ -251,6 +253,8 @@ set(SOURCES
     main.cpp
     mainwindow.cpp
     customhelplink.cpp
+    splashimage.cpp
+    splashrender.cpp
     matchline.cpp
     menubar.cpp
     menubarpopup.cpp
