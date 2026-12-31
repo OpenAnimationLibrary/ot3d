@@ -18,6 +18,71 @@ std::string material(const std::string &attributes) {
          "\n</ATTRIBUTE><FileInfo><Preview><DATA>ignored</DATA></Preview>"
          "</FileInfo></MATERIAL></MATERIALS></MATERIALFILE>";
 }
+void testGroupShading() {
+  auto text = amtest::source;
+  text.insert(
+      text.find("<CPS>"),
+      "Ambiance=70\nAmbianceBlend=100\nAmbianceColor=32 206 230\n"
+      "SpecularSize=14\nSpecularIntensity=32\nSpecularColor=255 255 255\n"
+      "DiffuseFalloff=150\nReflectivity=20\nReflectiveBlend=0\n"
+      "<ReflectivityFalloff>Value=12</ReflectivityFalloff>\n");
+  text.insert(text.find("</GROUPS>"),
+              "<GROUP>\nName=Second\nAmbiance=Not Set\nSpecularIntensity=0\n"
+              "<CPS>1 2 4 6</CPS></GROUP>\n"
+              "<GROUP>\nName=Partial\nAmbiance=1\n<CPS>1 2</CPS></GROUP>\n");
+  const auto doc  = otam::parse(text);
+  const auto mesh = otam::previewMesh(doc);
+  check(doc.source == text && mesh.patchShading.size() == 1 &&
+            bool(mesh.patchShading[0]),
+        "group constants missing");
+  const auto *group = mesh.patchShading[0].get();
+  otam::MaterialBinding binding;
+  near(otam::resolveMaterial(binding, nullptr, group).surface.ambiance, 0);
+  binding.inheritUnset = true;
+  const auto native    = otam::resolveMaterial(binding, nullptr, group);
+  const auto &s        = native.surface;
+  near(s.ambiance, .7);
+  near(s.ambianceBlend, 1);
+  near(s.ambianceColor.value()[1], 206. / 255);
+  near(s.specularColor.value()[0], 1);
+  near(s.specularSize, .14);
+  near(s.specularIntensity, 0);
+  near(s.diffuseFalloff, 1.5);
+  near(s.reflectivity, .2);
+  near(s.reflectivityFalloff, 12);
+  near(s.reflectiveBlend, 0);
+  binding.material =
+      otam::parseMaterial(material("Ambiance=40\nSpecularSize=35"));
+  const auto model = otam::resolveMaterial(binding, &native, group);
+  near(model.surface.ambiance, .7);
+  near(model.surface.specularSize, .14);
+  binding.overrideSpecular = true;
+  near(otam::resolveMaterial(binding, nullptr, group).surface.specularSize,
+       .35);
+  binding.overrideSpecular = false;
+  binding.group            = "Red";
+  const auto named         = otam::resolveMaterial(binding, &model, group);
+  near(named.surface.ambiance, .4);
+  near(named.surface.specularSize, .35);
+  near(otam::resolveMaterial(binding, nullptr, group).surface.specularSize,
+       .35);
+  binding.material = otam::parseMaterial(material("SpecularSize=Not Set"));
+  const auto top   = otam::resolveMaterial(binding, &named, group);
+  near(top.surface.specularSize, .35);
+  near(top.surface.ambiance, .4);
+  auto bad = amtest::source;
+  bad.insert(bad.find("<CPS>"),
+             "SpecularColor=-1 0 0\nAmbiance=20\n"
+             "Reflectivity=40\nReflectivity=50\n"
+             "<SpecularSize><CHANNEL/></SpecularSize>\n");
+  const auto parsed   = otam::parse(bad);
+  const auto &partial = parsed.models[0].groups[0].shading;
+  check(partial && !partial->specularColor &&
+            !partial->numbers.count("Reflectivity") &&
+            !partial->numbers.count("SpecularSize") && !parsed.warnings.empty(),
+        "invalid and animated group shading must be skipped");
+  near(partial->numbers.at("Ambiance"), .2);
+}
 void testTransparentEffects() {
   otam::MaterialBinding model;
   model.material = otam::parseMaterial(
@@ -215,6 +280,7 @@ int main() {
     reject(material("Refraction=0"));
     reject(material("Ambiance=20\nAmbiance=30"));
     reject(material("<Transparency><CHANNEL>0 50</CHANNEL></Transparency>"));
+    testGroupShading();
     testInheritance();
     testTransparentEffects();
     auto procedural = material("");

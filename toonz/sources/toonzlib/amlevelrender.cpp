@@ -37,6 +37,7 @@
 #include <optional>
 #include <set>
 #include <stdexcept>
+#include <tuple>
 
 namespace {
 const double amStageUnits = Stage::inch / 2.54;
@@ -896,6 +897,25 @@ class NativeModelRenderFx final : public TRasterFx, public T3DRenderSource {
         hash.addData(reinterpret_cast<const char *>(&opacity.value),
                      sizeof(opacity.value));
       }
+      // Hash the values once per shared set, then the patch-to-set mapping.
+      std::map<otam::GroupShadingPtr, int> shadingIDs;
+      for (const auto &group : m_geometry->patchShading) {
+        const auto [it, inserted] =
+            shadingIDs.emplace(group, int(shadingIDs.size()));
+        hash.addData("group-shading:");
+        hash.addData(reinterpret_cast<const char *>(&it->second), sizeof(int));
+        if (!group || !inserted) continue;
+        for (const auto &rgb : {group->ambianceColor, group->specularColor}) {
+          hash.addData(rgb ? "rgb" : "unset");
+          if (rgb)
+            hash.addData(reinterpret_cast<const char *>(rgb->data()),
+                         3 * sizeof(float));
+        }
+        for (const auto &[key, value] : group->numbers) {
+          hash.addData(key.data(), int(key.size()));
+          hash.addData(reinterpret_cast<const char *>(&value), sizeof(value));
+        }
+      }
       hash.addData(m_geometry->amMaterials ? "AM" : "GLB");
       for (const auto &[a, b] : m_geometry->adjoiningPatches)
         hash.addData(QByteArray::number(qulonglong(a)) + "," +
@@ -1082,7 +1102,9 @@ public:
     // no diffuse color. Cache one composition per distinct upstream surface.
     using otam::ResolvedSurface;
     std::vector<ResolvedSurface> surfaces;
-    std::map<std::pair<std::size_t, std::size_t>, std::size_t> combinations;
+    using Combination =
+        std::tuple<std::size_t, std::size_t, otam::GroupShadingPtr>;
+    std::map<Combination, std::size_t> combinations;
     std::map<std::size_t, std::size_t> assigned;
     if (materials && geometry)
       for (const auto i : otam::materialOrder(*materials)) {
@@ -1107,15 +1129,31 @@ public:
                    groups[p].end())) {
             auto previous        = assigned.find(p);
             std::size_t selected = base;
-            if ((binding.specularOnly || binding.inheritUnset) &&
-                previous != assigned.end()) {
-              const auto key = std::make_pair(i, previous->second);
-              auto merged    = combinations.find(key);
+            const auto group = binding.inheritUnset && !binding.specularOnly &&
+                                       p < geometry->patchShading.size()
+                                   ? geometry->patchShading[p]
+                                   : nullptr;
+            // A fileless request for native shading leaves plain and
+            // ungrouped patches on their existing lighting path.
+            if (binding.nativeGroupsOnly && !group &&
+                (p >= geometry->patchOpacity.size() ||
+                 geometry->patchOpacity[p].group < 0)) {
+              matched = true;
+              continue;
+            }
+            const bool hasInput = previous != assigned.end();
+            if (group ||
+                ((binding.specularOnly || binding.inheritUnset) && hasInput)) {
+              const Combination key{i, hasInput ? previous->second + 1 : 0,
+                                    group};
+              auto merged = combinations.find(key);
               if (merged == combinations.end()) {
-                const auto &prior = surfaces[previous->second];
-                auto combined     = binding.specularOnly
-                                        ? prior
-                                        : otam::resolveMaterial(binding, &prior);
+                const auto *prior =
+                    hasInput ? &surfaces[previous->second] : nullptr;
+                auto combined =
+                    binding.specularOnly
+                        ? *prior
+                        : otam::resolveMaterial(binding, prior, group.get());
                 if (binding.specularOnly) {
                   combined.surface.specularSize =
                       binding.material.surface.specularSize;
@@ -1440,6 +1478,14 @@ public:
           depths.push_back({{t.vertices[0].depth, t.vertices[1].depth,
                              t.vertices[2].depth}});
       }
+      bool finiteFalloff = false, reflective = false;
+      for (const auto &entry : assigned) {
+        const auto &surface = surfaces[entry.second].surface;
+        if (surface.reflectivity > 0) {
+          reflective = true;
+          finiteFalloff |= surface.reflectivityFalloff > 0;
+        }
+      }
       auto shade = [samples  = std::move(samples),
                     surfaces = std::move(surfaces), perspective, useRig, rig,
                     eye, orbit, towardViewer, sampleLights, smoothLighting,
@@ -1599,15 +1645,13 @@ public:
         return result;
       };
       scene->setSurfaceShader(std::move(shade));
-      for (const auto &binding : bindings)
-        for (const auto &attribute : binding.material.deferred)
-          if (rig.environments.empty())
-            scene->warnings.push_back("Deferred A:M " + attribute);
-      for (const auto &binding : bindings)
-        if (hasEnvironment && binding.material.surface.reflectivityFalloff > 0)
-          scene->warnings.push_back(
-              "Finite A:M reflection distance falloff excludes the infinite "
-              "environment; use Override Material to bypass it");
+      if (reflective && rig.environments.empty())
+        scene->warnings.push_back(
+            "Deferred A:M scene reflections (Reflectivity/Falloff/Blend)");
+      if (hasEnvironment && finiteFalloff)
+        scene->warnings.push_back(
+            "Finite A:M reflection distance falloff excludes the infinite "
+            "environment; use Override Material to bypass it");
       for (const auto &binding : bindings)
         for (const auto &attribute : binding.unsupportedBeforeComposition())
           scene->warnings.push_back("Supported Attributes Preview omits " +

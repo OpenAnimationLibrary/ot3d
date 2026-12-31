@@ -54,6 +54,8 @@ struct Patch {
   std::vector<Id> points;
   std::string sourceRecord;
 };
+struct GroupShading;
+using GroupShadingPtr = std::shared_ptr<const GroupShading>;
 struct Group {
   std::string name;
   std::vector<Id> points;
@@ -61,6 +63,7 @@ struct Group {
   bool hasColor = false;
   float opacity = 1;  // Straight alpha of the diffuse style.
   bool hasTransparency = false;  // An explicit 0% still overrides a material.
+  GroupShadingPtr shading;
 };
 struct NativeBone {
   std::string name, path;
@@ -178,6 +181,8 @@ struct Mesh {
     float value = 1;
   };
   std::vector<GroupOpacity> patchOpacity;
+  // Shared between patches with the same contributing groups.
+  std::vector<GroupShadingPtr> patchShading;
   bool amMaterials = true;
   // Sorted tessellated patch pairs sharing an authored welded CP edge.
   std::vector<std::pair<std::size_t, std::size_t>> adjoiningPatches;

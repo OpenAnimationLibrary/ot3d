@@ -1040,6 +1040,49 @@ void testMaterialOpacity(TXsheet *xsheet, TXshAMLevel &level,
   require(level.updatePaletteColors(), "could not restore opaque fixture");
 }
 
+void testNativeGroupShading(const QTemporaryDir &temp) {
+  auto text = amtest::source;
+  text.insert(text.find("<CPS>"),
+              "Ambiance=100\nAmbianceBlend=100\n"
+              "AmbianceColor=0 0 255\n");
+  const auto path = temp.filePath("native-shading.mdl");
+  QFile file(path);
+  require(file.open(QIODevice::WriteOnly) &&
+              file.write(text.data(), text.size()) == qint64(text.size()),
+          "write native group fixture");
+  file.close();
+  ToonzScene scene;
+  scene.setScenePath(TFilePath(temp.filePath("native-shading.tnz")));
+  auto *level = scene.loadLevel(TFilePath(path));
+  require(level && level->getAMLevel() &&
+              scene.getXsheet()->setCell(0, 0, TXshCell(level, TFrameId(1))),
+          "load native group fixture");
+  TFxP owner = new AMMaterialFx;
+  auto &fx   = *static_cast<AMMaterialFx *>(owner.getPointer());
+  fx.getInputPort(0)->setFx(scene.getXsheet()->getColumn(0)->getFx());
+  auto *inherit =
+      dynamic_cast<TBoolParam *>(fx.getParams()->getParam("inheritUnset"));
+  auto *gloss =
+      dynamic_cast<TBoolParam *>(fx.getParams()->getParam("overrideSpecular"));
+  require(inherit && gloss, "group shading controls absent");
+  otglb::RenderTile tile;
+  tile.width = tile.height = 32;
+  tile.x = tile.y   = -16;
+  const auto center = [&] {
+    const auto view = fx.get3DRenderScene(0, nullptr);
+    require(bool(view), "native group shading lost model");
+    return otglb::renderTile(*view, tile)[16 * 32 + 16];
+  };
+  const auto before = center();
+  require(before.r > before.b, "group shading changed default palette");
+  inherit->setValue(true);
+  const auto native = center();
+  require(native.b > .99 && native.r < .001, "fileless group ambiance missing");
+  gloss->setValue(true);
+  require(center().b > .99,
+          "specular override discarded native group ambiance");
+}
+
 void testMaterials(ToonzScene &scene, TXshLevel *level, TFx *column,
                    const QString &path) {
   TFxP owner     = new AMMaterialFx;
@@ -1934,6 +1977,7 @@ int main(int argc, char **argv) {
                     temp.filePath("environment.xml"));
     testImageBasedLighting(scene, column, environmentSnapshot.getPointer(),
                            temp.filePath("ibl.xml"));
+    testNativeGroupShading(temp);
     testMaterials(scene, level, column, temp.filePath("surface.mat"));
     testInkLine(temp.filePath("ink-lines.mdl"));
     testDistortionCage(temp);

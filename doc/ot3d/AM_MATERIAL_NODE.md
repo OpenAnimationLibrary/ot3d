@@ -47,7 +47,12 @@ unsupported attributes at the current frame. **Clear** removes the reference wit
 
 ## Inherit Unset Properties (A:M)
 
-Enable **Inherit Unset Properties (A:M)** on consecutive file nodes to
+To preview surface values stored in the model, leave the material file
+empty and enable **Inherit Unset Properties (A:M)**. You can target one
+named group or the whole model. Turn on Preview or render the scene.
+The switch defaults to off, preserving existing palette and file behavior.
+
+Enable the same switch on consecutive file nodes to
 apply the precedence in the *Technical Reference*, pp. 14–15 and 71.
 For example, assign a material containing only Specular Size to a canopy
 group. The group keeps its palette alpha. Setting Transparency explicitly
@@ -60,10 +65,17 @@ to 0% on the group file makes the canopy opaque.
 3. Apply group files in FX order. Only authored properties replace earlier
    values. Choosing Level Palette explicitly restores palette RGB.
 
-This covers the supported constant shading properties. Group data is still
-limited to color and opacity. Files with inheritance disabled and fileless
-overrides keep their positions in the chain and separate runs of inheriting
-files. **Inspect** reports file values before per-patch resolution. An unset
+Besides RGB and transparency, native groups can supply constant Diffuse
+Falloff, Ambiance, Ambiance Color and Blend, Specular Color, Size and
+Intensity, Reflectivity, Reflectivity Falloff and Reflective Blend.
+When several groups cover the same patch, the last group specifying each
+property wins. Omitted and `Not Set` values leave earlier values intact.
+An explicit zero replaces the earlier value. Invalid or animated values
+for these additional properties are skipped with a warning. An explicit
+**Override Specular** on the node wins over native group shine.
+
+Nodes with inheritance disabled keep their positions in the chain and
+separate runs of inheriting files. **Inspect** reports file values before per-patch resolution. An unset
 Reflective Blend still falls back to OT3D's 0% when nothing supplies it.
 The reference specifies 100% on p. 19. An untouched A:M 19.5 file is needed
 to check storage before changing this default.
@@ -122,8 +134,9 @@ Use **Specular Shader** to choose the highlight calculation for file values
 or an override. New nodes use **Phong**, the A:M default (*Technical Reference*,
 p. 229). It compares the reflected light direction with the direction toward
 the eye. Older scenes without a saved choice open with **Blinn (Legacy)**,
-which uses the half vector between light and eye. A fileless node needs
-**Override Specular** enabled to apply its choice.
+which uses the half vector between light and eye. For a fileless node,
+enable **Override Specular** or inherit native group shading to apply its
+choice.
 
 Both shaders use OT3D's preview conversion from size to exponent. The
 [SDK Phong sample](https://github.com/OpenAnimationLibrary/amsdk2027/blob/e41cf738eae72d8f254722ae97d88b58a8f98029/Plugin/Shaders/Phong/EvaluatePhong.cpp)

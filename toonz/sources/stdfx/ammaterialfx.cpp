@@ -68,7 +68,8 @@ class AMMaterialFx final : public TStandardRasterFx,
       result.material = *m_cache->material;
     }
     result.inheritUnset = m_inheritUnset->getValue();
-    if (m_overrideSpecular->getValue()) {
+    result.overrideSpecular = m_overrideSpecular->getValue();
+    if (result.overrideSpecular) {
       result.material.authored.insert(
           {"SpecularSize", "SpecularIntensity", "SpecularColor"});
       auto &surface             = result.material.surface;
@@ -82,7 +83,10 @@ class AMMaterialFx final : public TStandardRasterFx,
     }
     result.group =
         QString::fromStdWString(m_group->getValue()).toUtf8().toStdString();
-    result.specularOnly       = m_materialFile->getValue().empty();
+    result.specularOnly =
+        m_materialFile->getValue().empty() && !result.inheritUnset;
+    result.nativeGroupsOnly = m_materialFile->getValue().empty() &&
+                              result.inheritUnset && !result.overrideSpecular;
     result.paletteColor       = m_diffuseSource->getValue() == 1;
     result.previewUnsupported = m_unsupportedMode->getValue() == 1;
     result.material.surface.phong = m_specularShader->getValue() == Phong;
@@ -161,7 +165,8 @@ public:
                 : QString::fromUtf8(evaluated.group.c_str()).toStdWString())
         << L"\nSpecular Source: "
         << (m_overrideSpecular->getValue()       ? L"OT3D Override"
-            : m_materialFile->getValue().empty() ? L"No Override"
+            : evaluated.specularOnly             ? L"No Override"
+            : m_materialFile->getValue().empty() ? L"Native Groups / Input"
                                                  : L"Material File")
         << L"\nSpecular Shader: " << (s.phong ? L"Phong" : L"Blinn (Legacy)")
         << L"\nSpecular Size: " << s.specularSize * 100 << L"%"
@@ -245,7 +250,7 @@ public:
       }
     }
     return TStandardRasterFx::getAlias(frame, info) +
-           "[AMMaterial-v2:" + digest + "]";
+           "[AMMaterial-v3:" + digest + "]";
   }
   std::shared_ptr<const otglb::RenderScene> get3DRenderScene(
       double frame, const int *canceled,
@@ -258,7 +263,8 @@ public:
     auto *source = m_source.source();
     if (!source || (canceled && *canceled)) return {};
     otam::MaterialBindings materials;
-    if (!m_materialFile->getValue().empty() || m_overrideSpecular->getValue())
+    if (!m_materialFile->getValue().empty() || m_overrideSpecular->getValue() ||
+        m_inheritUnset->getValue())
       materials.push_back(binding(frame));
     if (downstream)
       materials.insert(materials.end(), downstream->begin(), downstream->end());

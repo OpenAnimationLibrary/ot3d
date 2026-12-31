@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ammodel.h"
+#include <map>
 #include <optional>
 #include <set>
 #include <string_view>
@@ -19,6 +20,17 @@ struct Surface {
   bool glow       = false;
   bool phong = false;  // Chosen by the Material FX, independent of .mat data.
 };
+// Constant GROUP properties beyond the palette's diffuse RGB and opacity.
+// Absence and explicit zero have different inheritance semantics.
+struct GroupShading {
+  std::optional<Color> ambianceColor, specularColor;
+  std::map<std::string, double> numbers;
+};
+GroupShadingPtr readGroupShading(const Document &doc, const SourceNode &node,
+                                 std::vector<std::string> &warnings);
+GroupShadingPtr overlayShading(const GroupShadingPtr &lower,
+                               const GroupShadingPtr &upper);
+
 struct Material {
   std::string source, name, version;
   Surface surface;
@@ -35,6 +47,8 @@ struct MaterialBinding {
   bool specularOnly = false;  // Fileless controls preserve an upstream surface.
   bool previewUnsupported = false;
   bool inheritUnset       = false;
+  bool overrideSpecular   = false;
+  bool nativeGroupsOnly   = false;
 
   // Inheriting files defer opacity-dependent diagnostics until composition.
   std::vector<std::string> unsupportedBeforeComposition() const;
@@ -54,6 +68,7 @@ struct ResolvedSurface {
   bool checkTransparency = false;
   bool previewRefraction = false;
   bool previewDensity    = false;
+  bool appliedGroupShading = false;
 
   void apply(const Mesh &mesh, const Triangle &triangle, Color &rgb,
              float &opacity) const;
@@ -61,7 +76,8 @@ struct ResolvedSurface {
                                std::set<std::string_view> &omitted) const;
 };
 ResolvedSurface resolveMaterial(const MaterialBinding &binding,
-                                const ResolvedSurface *input = nullptr);
+                                const ResolvedSurface *input = nullptr,
+                                const GroupShading *group    = nullptr);
 
 // Modern tagged MATERIALFILE, one constant ATTRIBUTE. Complex material trees
 // are rejected, never flattened by accidentally taking their first attribute.
