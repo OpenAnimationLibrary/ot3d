@@ -708,7 +708,7 @@ public:
       m_selectionType.addValue(L"Patch");
     }
     m_selectionType.setId("Type");
-    m_selectionType.setValue(L"Rectangular");
+    m_selectionType.setValue(m_selectionTool ? L"Freehand" : L"Rectangular");
     m_properties.bind(m_selectionType);
   }
 
