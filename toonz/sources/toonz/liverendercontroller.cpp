@@ -2,9 +2,11 @@
 
 #include "toonz/t3drendersource.h"
 #include "trenderer.h"
+#include "tfxattributes.h"
 #include "texception.h"
 #include <QThreadPool>
 #include <QRunnable>
+#include <algorithm>
 #include <atomic>
 #include <set>
 #include <stdexcept>
@@ -99,12 +101,14 @@ void LiveRenderController::invalidate() {
   if (m_job) m_job->obsolete.store(true);
 }
 void LiveRenderController::prepare(TFxP root, double frame,
-                                   const TRenderSettings &settings) {
+                                   const TRenderSettings &settings,
+                                   bool previewSsao) {
   if (m_job) return;
   auto job        = std::make_shared<Job>();
   job->generation = m_generation;
   m_job           = job;
-  QThreadPool::globalInstance()->start(new Task([job, root, frame, settings] {
+  QThreadPool::globalInstance()->start(new Task([job, root, frame, settings,
+                                                 previewSsao] {
     try {
       Session session(frame);
       std::set<TFx *> visited;
@@ -133,7 +137,17 @@ void LiveRenderController::prepare(TFxP root, double frame,
       auto scene = collect(root.getPointer(), frame, settings, job->obsolete);
       if (!job->obsolete.load()) {
         if (!scene) scene = std::make_shared<otglb::RenderScene>();
-        auto live = otglb::prepareLiveFrame(*scene, nullptr, &job->obsolete);
+        // Zero-strength and zero-radius FX return their source directly.
+        // Check the graph as well as the prepared scene so the Viewer
+        // override cannot bring back a deliberately disabled effect.
+        const bool automatic =
+            previewSsao &&
+            std::none_of(nodes.begin(), nodes.end(), [](TFx *fx) {
+              return fx->getFxType() == "STD_ssaoFx" &&
+                     fx->getAttributes()->isEnabled();
+            });
+        auto live =
+            otglb::prepareLiveFrame(*scene, nullptr, &job->obsolete, automatic);
         if (!job->obsolete.load())
           job->result = std::make_shared<otglb::LiveFrame>(std::move(live));
       }

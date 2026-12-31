@@ -70,6 +70,15 @@ SceneViewerContextMenu::SceneViewerContextMenu(SceneViewer *parent)
     live->setChecked(hybrid->isLiveRenderEnabled());
     connect(live, &QAction::toggled, hybrid,
             &HybridSceneViewer::setLiveRenderEnabled);
+    QAction *ssao = addAction(tr("Live Render SSAO"));
+    ssao->setCheckable(true);
+    ssao->setEnabled(hybrid->isLiveRenderEnabled());
+    ssao->setChecked(hybrid->isLiveSsaoEnabled());
+    ssao->setToolTip(
+        tr("Preview ambient occlusion on solid models in this "
+           "Viewer. An SSAO FX takes precedence."));
+    connect(ssao, &QAction::toggled, hybrid,
+            &HybridSceneViewer::setLiveSsaoEnabled);
     addSeparator();
   }
 
