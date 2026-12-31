@@ -402,6 +402,12 @@ public:
     for (const auto &binding : {m_before, m_after}) {
       if (!binding.action) continue;
       bytes += binding.action->topology.size() * sizeof(int);
+      bytes += binding.action->strokeIds.size() * sizeof(QUuid);
+      for (const auto &ids : binding.action->pointIds)
+        bytes += sizeof(ids) + ids.size() * sizeof(QUuid);
+      bytes += binding.action->remaps.size() *
+               (sizeof(VectorAction::Point) + sizeof(VectorAction::Target) +
+                4 * sizeof(void *));
       for (const auto &track : binding.action->channels)
         bytes += sizeof(track) + 4 * sizeof(void *) +
                  track.second.size() * (sizeof(VectorAction::Keys::value_type) +

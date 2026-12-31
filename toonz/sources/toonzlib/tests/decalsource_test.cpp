@@ -14,6 +14,8 @@
 #include "toonz/txshsvglevel.h"
 #include "toonz/vectoraction.h"
 #include "tfiletype.h"
+#include "tlevel_io.h"
+#include "tnzimage.h"
 #include "toutputproperties.h"
 #include "trasterimage.h"
 #include "trenderer.h"
@@ -323,6 +325,118 @@ void checkManager(const QTemporaryDir &temp) {
         "missing or muted artwork left a stale preview");
 }
 
+void checkPointIdentities(const QTemporaryDir &temp) {
+  using Point     = VectorAction::Point;
+  const auto line = [](double y) {
+    auto *stroke = new TStroke({{0, y, 1}, {5, y, 1}, {10, y, 1}});
+    stroke->setStyle(1);
+    return stroke;
+  };
+  TVectorImageP source(new TVectorImage);
+  source->setPalette(new TPalette);
+  source->addStroke(line(0), false);
+  source->addStroke(line(20), false);
+  auto legacy = VectorAction::forDrawing(source, false);
+  auto action = VectorAction::forDrawing(source);
+  action.setKeys(0, {{{0, 0}, {3, 0}}, {{0, 1}, {0, 2}}, {{1, 2}, {0, 4}}});
+  const auto original    = action.channels;
+  action                 = VectorAction::read(action.write());
+  const auto unedited    = action.resolvedPoints(source);
+  auto corrupt           = action;
+  corrupt.pointIds[0][1] = corrupt.pointIds[0][0];
+  bool invalid           = false;
+  try {
+    VectorAction::read(corrupt.write());
+  } catch (const TException &) {
+    invalid = true;
+  }
+  check(invalid, "duplicate point UUID accepted");
+  auto v2 = action;
+  v2.pointIds.clear();
+  check(VectorAction::read(v2.write()).matches(source) &&
+            VectorAction::read(legacy.write()).matches(source),
+        "lost legacy Action compatibility");
+
+  TVectorImageP reordered(new TVectorImage);
+  reordered->addStroke(new TStroke(*source->getStroke(1)), false);
+  reordered->addStroke(new TStroke(*source->getStroke(0)), false);
+  check(!legacy.matches(reordered) &&
+            action.resolvedPoints(reordered).at({0, 0}) == Point(1, 0),
+        "equal-size reorder moved a key to another stroke");
+  reordered->addStroke(new TStroke(*source->getStroke(0)), false);
+  check(!action.resolvedPoints(reordered).count({0, 0}) &&
+            action.resolvedPoints(reordered).at({1, 2}) == Point(0, 2),
+        "duplicate stroke IDs were resolved by index");
+
+  TVectorImageP removed(new TVectorImage);
+  removed->addStroke(new TStroke(*source->getStroke(1)), false);
+  check(!action.resolvedPoints(removed).count({0, 0}) &&
+            action.resolvedPoints(removed).at({1, 2}) == Point(0, 2) &&
+            action.resolvedPoints(source) == unedited &&
+            action.channels == original,
+        "deleting or restoring an equal-size stroke moved a key");
+  auto edited = source->clone();
+  edited->addStroke(line(40), false);
+  check(legacy.matches(edited) && action.resolvedPoints(edited) == unedited,
+        "append-only addition disrupted existing targets");
+  edited->getStroke(0)->changeDirection();
+  edited->getStroke(0)->insertControlPoints(0.5);
+  const auto points = action.resolvedPoints(edited);
+  check(points.at({0, 0}) == Point(0, 4) && points.at({0, 2}) == Point(0, 0) &&
+            !points.count({0, 1}) && action.channels == original,
+        "subdivision lost surviving anchors or guessed a replacement handle");
+  const auto moved = VectorAction::keysForMovement(edited, {{&action, 0}}, 0,
+                                                   {{{0, 4}, {1, 0}}});
+  check(moved.at({0, 0}) == TPointD(4, 0),
+        "editing used the old raw point index");
+
+  bool rejected = false;
+  try {
+    action.remap({0, 1}, {1, 2}, edited);
+  } catch (const TException &) {
+    rejected = true;
+  }
+  check(rejected && action.remaps.empty(), "remap stole a keyed target");
+  action.remap({0, 1}, {2, 1}, edited);
+  const auto saved = VectorAction::read(action.write());
+  check(saved.resolvedPoints(edited).at({0, 1}) == Point(2, 1) &&
+            saved.channels == original && saved.remaps == action.remaps,
+        "explicit cross-stroke recovery lost its keys or target");
+  auto rebuilt = edited->clone();
+  std::vector<TThickPoint> pointsBefore;
+  rebuilt->getStroke(0)->getControlPoints(pointsBefore);
+  rebuilt->getStroke(0)->reshape(pointsBefore.data(), int(pointsBefore.size()));
+  check(!saved.resolvedPoints(rebuilt).count({0, 0}) &&
+            saved.resolvedPoints(rebuilt).at({0, 1}) == Point(2, 1) &&
+            saved.resolvedPoints(edited).at({0, 0}) == Point(0, 4),
+        "an unverified same-size rebuild silently reused point indices");
+
+  TVectorImageP loop(new TVectorImage);
+  auto *curve =
+      new TStroke({{0, 0, 1}, {5, 10, 1}, {10, 0, 1}, {5, -10, 1}, {0, 0, 1}});
+  curve->setSelfLoop();
+  loop->addStroke(curve, false);
+  const auto loopAction = VectorAction::forDrawing(loop);
+  curve->changeDirection();
+  const auto reversed = loopAction.resolvedPoints(loop);
+  check(reversed.size() == 4 && reversed.at({0, 0}) == Point(0, 0) &&
+            reversed.at({0, 1}) == Point(0, 3),
+        "closed curve reversal moved or duplicated the seam");
+
+  initImageIo();
+  const TFilePath path(temp.filePath("identity.pli"));
+  {
+    TLevelWriterP writer(path);
+    writer->getFrameWriter(TFrameId(1))->save(edited);
+  }
+  TLevelReaderP reader(path);
+  reader->loadInfo();
+  const TVectorImageP reopened(reader->getFrameReader(TFrameId(1))->load());
+  check(reopened &&
+            saved.resolvedPoints(reopened) == saved.resolvedPoints(edited),
+        "PLI reopen lost persistent control point targets");
+}
+
 void checkLayerPlayback(const QTemporaryDir &temp) {
   ToonzScene scene;
   auto *sheet = scene.getTopXsheet();
@@ -457,6 +571,7 @@ int main(int argc, char **argv) {
     check(temp.isValid(), "temporary directory");
     checkDecalSources(temp);
     checkManager(temp);
+    checkPointIdentities(temp);
     checkLayerPlayback(temp);
     checkVectorAction(temp);
     checkDecalManager();

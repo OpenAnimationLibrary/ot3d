@@ -3,6 +3,7 @@
 #include "functioneditortracks.h"
 #include "tapp.h"
 #include "texception.h"
+#include "tstroke.h"
 #include "toonz/tframehandle.h"
 #include "toonz/toonzscene.h"
 #include "toonz/txshcell.h"
@@ -30,7 +31,10 @@
 #include <QInputDialog>
 #include <QMenu>
 #include <QMessageBox>
+#include <QLabel>
+#include <QMutexLocker>
 #include <QSaveFile>
+#include <QSignalBlocker>
 
 #include <algorithm>
 #include <limits>
@@ -201,6 +205,101 @@ void enableAutoSave(TXshLevelColumn *column, const QString &path,
   });
 }
 
+// Show Action slots alongside their current drawing targets. A lost channel
+// stays in the file until the animator explicitly chooses a new target.
+void remapPoint(const Target &target, QWidget *parent) {
+  auto binding = target.column->getVectorAction();
+  const TVectorImageP image(target.cell.getImage(false));
+  if (!binding.matches(target.cell) || !image || !image->getStrokeCount() ||
+      !target.cell.getSimpleLevel() ||
+      target.cell.getSimpleLevel()->isReadOnly() ||
+      binding.action->channels.empty())
+    return;
+
+  const auto resolved = binding.action->resolvedPoints(image);
+  QDialog dialog(parent);
+  dialog.setWindowTitle(QObject::tr("Remap Vector Action Point"));
+  QFormLayout form(&dialog);
+  QComboBox channel;
+  std::vector<VectorAction::Point> keys;
+  int firstMissing = -1;
+  for (const auto &entry : binding.action->channels) {
+    const auto key   = entry.first;
+    const auto found = resolved.find(key);
+    if (found == resolved.end() && firstMissing < 0)
+      firstMissing = int(keys.size());
+    keys.push_back(key);
+    const auto targetLabel = found == resolved.end()
+                                 ? QObject::tr("Unresolved")
+                                 : QObject::tr("Stroke %1, point %2")
+                                       .arg(found->second.first + 1)
+                                       .arg(found->second.second + 1);
+    channel.addItem(QObject::tr("Stroke %1, point %2 → %3")
+                        .arg(key.first + 1)
+                        .arg(key.second + 1)
+                        .arg(targetLabel));
+  }
+  if (firstMissing >= 0) channel.setCurrentIndex(firstMissing);
+
+  QSpinBox stroke, point;
+  QLabel coordinates;
+  stroke.setRange(1, int(image->getStrokeCount()));
+  const auto update = [&] {
+    QMutexLocker lock(image->getMutex());
+    if (stroke.value() > int(image->getStrokeCount())) return;
+    const auto *curve = image->getStroke(stroke.value() - 1);
+    const QSignalBlocker blocker(&point);
+    point.setRange(1, curve->getControlPointCount() - int(curve->isSelfLoop()));
+    const auto pos = curve->getControlPoint(point.value() - 1);
+    coordinates.setText(QObject::tr("%1 at (%2, %3)")
+                            .arg(point.value() % 2 ? QObject::tr("Anchor")
+                                                   : QObject::tr("Handle"))
+                            .arg(pos.x, 0, 'f', 2)
+                            .arg(pos.y, 0, 'f', 2));
+  };
+  QObject::connect(&stroke, qOverload<int>(&QSpinBox::valueChanged), &dialog,
+                   update);
+  QObject::connect(&point, qOverload<int>(&QSpinBox::valueChanged), &dialog,
+                   update);
+  update();
+  form.addRow(QObject::tr("Action channel"), &channel);
+  form.addRow(QObject::tr("Drawing stroke"), &stroke);
+  form.addRow(QObject::tr("Drawing point"), &point);
+  form.addRow(&coordinates);
+  form.addRow(new QLabel(
+      QObject::tr("This moves all keys on the selected channel.\nSave the "
+                  "level to keep the point IDs.")));
+  QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+  form.addRow(&buttons);
+  QObject::connect(&buttons, &QDialogButtonBox::accepted, &dialog,
+                   &QDialog::accept);
+  QObject::connect(&buttons, &QDialogButtonBox::rejected, &dialog,
+                   &QDialog::reject);
+  const auto reference = VectorAction::forDrawing(image, false).sourceDigest;
+  if (dialog.exec() != QDialog::Accepted || !target.isCurrent() ||
+      target.column->getVectorAction().revision != binding.revision)
+    return;
+  const TVectorImageP current(target.cell.getImage(true));
+  if (!current || reference.isEmpty() ||
+      target.cell.getSimpleLevel()->isReadOnly() ||
+      reference != VectorAction::forDrawing(current, false).sourceDigest ||
+      resolved != binding.action->resolvedPoints(current))
+    throw TException(
+        QObject::tr("The drawing changed. Choose the target again.")
+            .toStdWString());
+  const auto key = keys.at(channel.currentIndex());
+  const VectorAction::Point destination(stroke.value() - 1, point.value() - 1);
+  if (resolved.count(key) && resolved.at(key) == destination &&
+      !binding.action->pointIds.empty())
+    return;
+  auto action = std::make_shared<VectorAction>(*binding.action);
+  action->remap(key, destination, current);
+  target.cell.getSimpleLevel()->touchFrame(target.cell.m_frameId);
+  action->write();  // Check the embedded snapshot size before committing.
+  binding.action = std::move(action);
+  target.change(binding, dialog.windowTitle());
+}
+
 template <typename Command>
 void runCommand(const Target &target, Command command) {
   if (!target.isCurrent()) return;
@@ -221,6 +320,8 @@ bool vectorActionFileDiffers(const ToonzScene &scene,
     const auto saved =
         readFile(scene.decodeFilePath(binding.path).getQString());
     return saved.strokeIds != binding.action->strokeIds ||
+           saved.pointIds != binding.action->pointIds ||
+           saved.remaps != binding.action->remaps ||
            saved.topology != binding.action->topology ||
            saved.channels != binding.action->channels;
   } catch (const TException &) {
@@ -401,8 +502,35 @@ void addVectorActionMenu(QMenu &menu, TXsheet *xsheet, int row, int index) {
               QObject::tr("Vector Actions (*.vact)"));
           if (path.isEmpty() || !target.isCurrent()) return;
           checkActionPath(target, path);
-          auto action =
-              readFile(path, TVectorImageP(target.cell.getImage(false)));
+          const TVectorImageP image(target.cell.getImage(false));
+          if (!image) return;
+          auto action = std::make_shared<VectorAction>(readFile(path));
+          if (!action->matches(image)) {
+            if (action->channels.empty() ||
+                QMessageBox::question(
+                    parent, title,
+                    QObject::tr(
+                        "No matching targets were found. Attach the keys "
+                        "without playback "
+                        "and use Remap Control Point to choose targets?"),
+                    QMessageBox::Yes | QMessageBox::No,
+                    QMessageBox::No) != QMessageBox::Yes)
+              return;
+          } else if (action->strokeIds.empty() &&
+                     action->sourceDigest.isEmpty()) {
+            if (QMessageBox::question(
+                    parent, title,
+                    QObject::tr(
+                        "This legacy Action has no stroke IDs or drawing "
+                        "fingerprint. "
+                        "Use the current stroke and control point order?"),
+                    QMessageBox::Yes | QMessageBox::No,
+                    QMessageBox::No) != QMessageBox::Yes)
+              return;
+            action->sourceDigest =
+                VectorAction::forDrawing(image, false).sourceDigest;
+          }
+          if (!target.isCurrent()) return;
           target.attach(path, std::move(action), title);
         });
       });
@@ -464,6 +592,16 @@ void addVectorActionMenu(QMenu &menu, TXsheet *xsheet, int row, int index) {
           enableAutoSave(target.column.getPointer(), path, bytes);
         });
       });
+  actions
+      ->addAction(QObject::tr("Remap Control Point…"), actions,
+                  [target, parent, revision = current.revision] {
+                    runCommand(target, [&] {
+                      if (target.column->getVectorAction().revision == revision)
+                        remapPoint(target, parent);
+                    });
+                  })
+      ->setEnabled(!current.action->channels.empty() && cell.getSimpleLevel() &&
+                   !cell.getSimpleLevel()->isReadOnly());
   auto *automatic =
       actions->addAction(QObject::tr("Auto Save Action (This Session)"));
   automatic->setCheckable(true);
@@ -483,6 +621,8 @@ void addVectorActionMenu(QMenu &menu, TXsheet *xsheet, int row, int index) {
           const auto bytes = readActionBytes(path);
           const auto saved = VectorAction::read(bytes);
           if (saved.strokeIds != binding.action->strokeIds ||
+              saved.pointIds != binding.action->pointIds ||
+              saved.remaps != binding.action->remaps ||
               saved.topology != binding.action->topology ||
               saved.channels != binding.action->channels)
             throw TException(
