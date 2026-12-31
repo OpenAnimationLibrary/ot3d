@@ -1,0 +1,31 @@
+name: Live Render GPU
+
+on:
+  push:
+    branches: [verify/ot3d-live-ssao-157]
+    paths: [.github/workflows/verify_live_157.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live-render-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  conformance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: a6acb06781ec1921292623e7380466e89828bca8
+          persist-credentials: false
+      - name: Install Qt and software OpenGL
+        run: sudo apt-get update && sudo apt-get install -y qtbase5-dev libqt5opengl5-dev libgl1-mesa-dri xvfb xauth
+      - name: Configure
+        run: cmake -S toonz/sources/glb -B live-build -DCMAKE_BUILD_TYPE=Debug -DBUILD_LIVE_GPU_TESTS=ON
+      - name: Build
+        run: cmake --build live-build --parallel 2
+      - name: Test portable renderer and GPU conformance
+        run: xvfb-run -a env LIBGL_ALWAYS_SOFTWARE=1 ctest --test-dir live-build --no-tests=error --output-on-failure -V
