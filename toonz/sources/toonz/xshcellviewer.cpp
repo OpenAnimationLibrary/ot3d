@@ -7,6 +7,7 @@
 #include "vectoractionmenu.h"
 #include "tapp.h"
 #include "menubarcommandids.h"
+#include "exportlevelcommand.h"
 #include "cellselection.h"
 #include "keyframeselection.h"
 #include "filmstripselection.h"
@@ -3880,6 +3881,8 @@ void CellArea::createCellMenu(QMenu &menu, bool isCellSelected, TXshCell cell,
       addSeparator = true;
     } else if (!soundTextCellsSelected) {
       menu.addAction(cmdManager->getAction(MI_LevelSettings));
+      IoCmd::addExportToSvgAction(menu, cell.getSimpleLevel(),
+                                  cell.getFrameId());
       addSeparator = true;
     }
     if (addSeparator) menu.addSeparator();

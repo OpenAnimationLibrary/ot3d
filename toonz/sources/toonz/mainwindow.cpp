@@ -2421,6 +2421,8 @@ void MainWindow::defineActions() {
                         "save_level_as");
   createMenuLevelAction(MI_ExportLevel, QT_TR_NOOP("&Export Level..."), "",
                         "export_level");
+  createMenuLevelAction(MI_ExportToSVG, QT_TR_NOOP("Export to SVG..."), "",
+                        "export_level");
   createMenuLevelAction(MI_ExportAllLevels,
                         QT_TR_NOOP("&Export All Levels... "), "",
                         "export_all_levels");
