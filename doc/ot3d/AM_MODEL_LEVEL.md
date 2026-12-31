@@ -363,7 +363,7 @@ render to check the full FX chain, including Distortion Cage.
 
 `TXshAMLevel` / `AM_XSHLEVEL` is a distinct `TXshLevel` subclass. The Scene Cast
 resource retains its original document bytes, parsed source ranges, CP occurrences,
-attachment graph, splines, explicit patches and basic group colors. Unsupported
+attachment graph, splines, patch topology and basic group colors. Unsupported
 sections remain in the source document for later typed readers. There is no
 promise of native A:M round-trip writing.
 
@@ -441,13 +441,24 @@ tangent are approximations informed by the SDK's
 [HCP documentation](https://github.com/OpenAnimationLibrary/amsdk/blob/ee3dd9fb82bf80de8cdd75e00273e2eeab925e33/docs/classHCP__02.md).
 Coincident but unattached points remain separate.
 
-**Unknown/deferred:** exact modern tangent rules, interior subdivision heuristic,
-peaked/special CP flags, exact Hash hook and five-point patch evaluation, complete
-patch orientation semantics and topology-driven patch discovery. Only explicit
-supported patches are previewed. Models without usable explicit patches are
-rejected with a clear message. Complex models can be partial and are not a
-compliance claim. Do not use
-a plausible cube screenshot as proof that arbitrary curved A:M models match.
+### Models without a patch table
+
+When a model omits `<PATCHES>`, OT3D looks for closed boundaries of three or
+four distinct welded control points. It skips a boundary if one spline contains
+all its corners, including attached occurrences. Five-point patches need an
+explicit record. These rules follow the A:M Technical Reference, page 202.
+An existing table takes precedence, even when it is empty.
+
+OT3D skips quads with a diagonal to avoid covering two triangles twice. It
+chooses consistent winding across shared edges where possible. The importer
+reports inferred patches, skipped diagonals, ambiguous seams and unsupported
+partial hook spans. If discovery exceeds the search or preview triangle budget,
+OT3D keeps the splines and discards the entire inferred surface for that model.
+The original document bytes stay intact.
+
+Exact modern tangent rules, interior subdivision, peaked or special CP flags,
+Hash hook and five-point evaluation, and exact patch orientation remain open.
+Complex surfaces can differ from Animation:Master.
 
 ## Validation and acceptance
 

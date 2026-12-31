@@ -20,7 +20,7 @@ PaintLayout makePaintLayout(const Model &model, int resolution) {
   if (resolution != 1024 && resolution != 2048 && resolution != 4096)
     throw std::runtime_error("Choose a 1K, 2K or 4K paint surface.");
   const auto count = model.patches.size();
-  if (!count) throw std::runtime_error("The model has no explicit patches.");
+  if (!count) throw std::runtime_error("The model has no patches.");
   const std::size_t limit = resolution / minTile;
   if (count > limit * limit)
     throw std::runtime_error("Too many patches for this paint resolution.");

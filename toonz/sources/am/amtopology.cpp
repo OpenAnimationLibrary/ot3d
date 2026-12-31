@@ -361,7 +361,7 @@ struct Editor {
       }
       if (drop)
         ++removed;
-      else if (changed)
+      else if (changed || patch.sourceRecord.empty())
         write(corners, patch.flags);
       else
         out << patch.sourceRecord << nl;
@@ -475,11 +475,16 @@ struct Editor {
     require(splinesSeen == original.splines.size(),
             "Unsupported spline layout.");
     if (!havePatches && edit != Edit::Export) {
-      require(original.patches.empty(), "Unsupported patch layout.");
-      if (edit == Edit::CreatePatch)
+      // Materialize inferred faces in the edited copy. An empty table is
+      // significant when the last inferred face has been removed.
+      require(
+          std::all_of(original.patches.begin(), original.patches.end(),
+                      [](const Patch &p) { return p.sourceRecord.empty(); }),
+          "Unsupported patch layout.");
+      if (!original.patches.empty() || edit == Edit::CreatePatch ||
+          edit == Edit::RemovePatches)
         changes.push_back({mesh->contentEnd, mesh->contentEnd,
                            "<PATCHES>" + patches() + "</PATCHES>" + nl});
-      require(edit != Edit::RemovePatches, "No explicit patches to remove.");
     }
     if (edit != Edit::Export)
       for (Index i = 0; i < doc.nodes.size(); ++i) {

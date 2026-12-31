@@ -229,7 +229,7 @@ int chooseAMPaintSurface(QWidget *parent, const otam::Document &document,
 
   const auto highlight = [&] {
     const auto p = std::size_t(selection->value());
-    status->setText(!count                ? QObject::tr("No explicit patches")
+    status->setText(!count                ? QObject::tr("No patches")
                     : !coverage.hasDecals ? QObject::tr("No source decal")
                     : p < coverage.mapped.size() && coverage.mapped[p]
                         ? QObject::tr("Source stamp matched")

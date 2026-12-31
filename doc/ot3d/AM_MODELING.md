@@ -27,9 +27,14 @@ The copy does not bake the displayed pose.
 
 Insertion uses the existing cubic to locate the new point. Its initial bias is
 the default, so the curve can change. Adjust it with the Control Point Editor.
-The editor reconstructs affected explicit patches and writes short patch
-records without obsolete normal indices. It does not infer a new surface over
-every open space.
+The editor reconstructs affected patches and writes short patch records
+without obsolete normal indices.
+
+If the source omits its patch table, OT3D can [discover three- and four-point
+patches](AM_MODEL_LEVEL.md#models-without-a-patch-table) from spline boundaries.
+**Save Edited Rest Model** preserves the missing table. Editing topology on a
+model with inferred faces writes the resulting patch table into the new copy.
+Removing the last face leaves an empty table so the hole survives reopening.
 
 ## Limits and checks
 

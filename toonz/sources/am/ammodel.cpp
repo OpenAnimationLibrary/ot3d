@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <initializer_list>
 #include <iterator>
 #include <limits>
 #include <locale>
@@ -196,6 +197,169 @@ void resolve(Model &m) {
   for (const auto &p : m.patches)
     for (auto cp : p.points)
       if (!ids.count(cp)) fail("patch references a missing CP");
+}
+
+// Technical Reference p. 202. Only infer faces in the absence of a PATCHES
+// table. A table (even an empty one) can intentionally leave holes.
+bool discoverPatches(Model &model, std::vector<std::string> &warnings,
+                     std::size_t &work, std::size_t triangles) {
+  using Head = std::size_t;
+  using List = std::vector<Head>;
+  std::vector<List> neighbors(model.points.size()),
+      splines(model.points.size());
+  for (std::size_t i = 0; i < model.splines.size(); ++i) {
+    const auto &strand = model.splines[i];
+    const auto &points = strand.points;
+    for (std::size_t j = 0; j < points.size(); ++j) {
+      const auto a  = model.points[points[j]].head;
+      auto &members = splines[a];
+      if (members.empty() || members.back() != i) members.push_back(i);
+      if (!strand.closed && j + 1 == points.size()) continue;
+      const auto b = model.points[points[(j + 1) % points.size()]].head;
+      if (a == b) continue;
+      neighbors[a].push_back(b);
+      neighbors[b].push_back(a);
+    }
+  }
+  for (auto &list : neighbors) {
+    std::sort(list.begin(), list.end());
+    list.erase(std::unique(list.begin(), list.end()), list.end());
+  }
+  const auto adjacent = [&](Head a, Head b) {
+    return std::binary_search(neighbors[a].begin(), neighbors[a].end(), b);
+  };
+  std::vector<Patch> patches;
+  const auto add = [&](std::initializer_list<Head> loop) {
+    // A welded corner can belong to several splines. Exclude the loop if
+    // any one spline contains every corner, even via different occurrences.
+    const auto shortest = std::min_element(
+        loop.begin(), loop.end(),
+        [&](Head a, Head b) { return splines[a].size() < splines[b].size(); });
+    for (auto spline : splines[*shortest]) {
+      if (!work) return false;
+      --work;
+      if (std::all_of(loop.begin(), loop.end(), [&](Head h) {
+            return std::binary_search(splines[h].begin(), splines[h].end(),
+                                      spline);
+          }))
+        return true;
+    }
+    const auto cost = loop.size() - 2;
+    if (triangles < cost) return false;
+    triangles -= cost;
+    // Keep sourceRecord empty for the copy editor and repeat the first
+    // corner of a triangle, as in native short patch records.
+    auto &patch = patches.emplace_back();
+    patch.flags = 24;
+    for (auto h : loop) patch.points.push_back(model.points[h].id);
+    if (loop.size() == 3) patch.points.push_back(patch.points.front());
+    return true;
+  };
+
+  // Visit each cycle at its highest-degree corner (first head on ties).
+  // This avoids pairing every pair of leaves of a high-valence star. Two
+  // paths of length two to the same end close a quad. If either diagonal
+  // exists, prefer the triangles to a second, overlapping surface.
+  bool diagonal = false;
+  for (Head a = 0; a < neighbors.size(); ++a) {
+    const auto later = [&](Head b) {
+      const auto x = neighbors[a].size(), y = neighbors[b].size();
+      return x == y ? a < b : x > y;
+    };
+    std::map<Head, List> paths;
+    for (auto b : neighbors[a]) {
+      if (!later(b)) continue;
+      for (auto c : neighbors[b]) {
+        if (!work) return false;
+        --work;
+        if (!later(c)) continue;
+        auto &via = paths[c];
+        if (adjacent(a, c)) {
+          if (b < c && !add({a, b, c})) return false;
+          if (!via.empty()) diagonal = true;
+        } else {
+          for (auto d : via) {
+            if (!work) return false;
+            --work;
+            if (adjacent(b, d))
+              diagonal = true;
+            else if (!add({a, d, c, b}))
+              return false;
+          }
+        }
+        via.push_back(b);
+      }
+    }
+  }
+  if (diagonal)
+    warn(warnings,
+         "Patch discovery skipped quads with a diagonal to avoid overlapping "
+         "triangles.");
+  if (!model.splineHooks.empty())
+    warn(warnings,
+         "Patch discovery does not infer boundaries along partial hook spans.");
+  if (!patches.empty())
+    warn(warnings,
+         "Inferred patches from spline boundaries because the model omits "
+         "PATCHES.");
+  model.patches = std::move(patches);
+  return true;
+}
+
+// Choose a deterministic winding for each connected surface. Two faces
+// should traverse their common edge in opposite directions. There is no
+// authored outside to recover and non-manifold seams give no unique pairing.
+void orientDiscoveredPatches(std::vector<Patch> &patches,
+                             std::vector<std::string> &warnings) {
+  using Owner = std::pair<std::size_t, bool>;
+  std::map<std::pair<Id, Id>, std::vector<Owner>> edges;
+  const auto visitEdges = [&](std::size_t index, auto visit) {
+    const auto &points = patches[index].points;
+    for (std::size_t i = 0; i < points.size(); ++i) {
+      const auto a = points[i], b = points[(i + 1) % points.size()];
+      if (a != b) visit(edges[std::minmax(a, b)], a < b);
+    }
+  };
+  for (std::size_t i = 0; i < patches.size(); ++i)
+    visitEdges(i, [&](auto &owners, bool forward) {
+      owners.emplace_back(i, forward);
+    });
+
+  bool ambiguous = false;
+  std::vector<int> flip(patches.size(), -1);
+  std::vector<std::size_t> pending;
+  for (std::size_t seed = 0; seed < patches.size(); ++seed) {
+    if (flip[seed] != -1) continue;
+    pending.push_back(seed);
+    flip[seed] = 0;
+    while (!pending.empty()) {
+      const auto i = pending.back();
+      pending.pop_back();
+      visitEdges(i, [&](const auto &owners, bool forward) {
+        if (owners.size() != 2) {
+          if (owners.size() > 2) ambiguous = true;
+          return;
+        }
+        const auto &[next, direction] = owners[owners[0].first == i ? 1 : 0];
+        const int reverse             = flip[i] ^ (direction == forward);
+        if (flip[next] == -1) {
+          flip[next] = reverse;
+          pending.push_back(next);
+        } else if (flip[next] != reverse)
+          ambiguous = true;
+      });
+      if (flip[i]) {
+        auto &points = patches[i].points;
+        const auto end =
+            points.front() == points.back() ? points.end() - 1 : points.end();
+        std::reverse(points.begin() + 1, end);
+      }
+    }
+  }
+  if (ambiguous)
+    warn(warnings,
+         "Inferred patches have ambiguous winding at a non-manifold or "
+         "non-orientable seam.");
 }
 
 struct HookRecord {
@@ -435,12 +599,15 @@ Document parse(std::string source, const Limits &limits) {
          "File version is not the 19.5 reference dialect; compatibility is "
          "experimental.");
   std::size_t records = 0;
+  // Bound candidate searches across the document, including rejected loops.
+  std::size_t discoveryWork = 8 * std::min(limits.records, Limits{}.records);
   std::vector<std::size_t> mixedBiasDots;
   std::size_t firstMixedOffset = d.source.size();
   Id firstMixedPoint           = 0;
   for (std::size_t ni = 0; ni < d.nodes.size(); ++ni) {
     if (d.nodes[ni].name != "MODEL") continue;
     Model m;
+    bool hasPatchTable = false;
     std::vector<HookRecord> hookRecords;
     for (const auto &line : lines(d, d.nodes[ni]))
       if (line.compare(0, 5, "Name=") == 0) m.name = line.substr(5);
@@ -527,6 +694,7 @@ Document parse(std::string source, const Limits &limits) {
           fail("a spline must contain at least two CPs");
         m.splines.push_back(std::move(spline));
       } else if (n.name == "PATCHES") {
+        hasPatchTable = true;
         for (const auto &line : lines(d, n)) {
           auto w = words(line);
           if (w.size() < 4 || ++records > limits.records)
@@ -608,9 +776,14 @@ Document parse(std::string source, const Limits &limits) {
       m.boneByHead.clear();
       warn(d.warnings, std::string("Native bone rig skipped: ") + e.what());
     }
-    if (m.patches.empty())
-      warn(d.warnings,
-           "No explicit patches: native patch discovery is not implemented.");
+    if (!hasPatchTable) {
+      if (!discoverPatches(m, d.warnings, discoveryWork, limits.triangles))
+        warn(d.warnings,
+             "Patch discovery exceeded its search or triangle budget. Retained "
+             "the spline network without inferred patches.");
+      else
+        orientDiscoveredPatches(m.patches, d.warnings);
+    }
     d.models.push_back(std::move(m));
   }
   if (d.models.empty()) fail("no spline/patch MODEL was found");
@@ -1009,9 +1182,6 @@ Mesh previewMesh(const Model &model, const std::vector<std::string> &warnings,
   warn(out.warnings,
        "Experimental A:M control-surface preview; Hash patch/bias evaluation "
        "fidelity is not validated.");
-  warn(out.warnings,
-       "Only explicit supported patches are displayed; automatic patch "
-       "discovery is not implemented.");
   // Use one curve per welded boundary so neighboring patches share the same
   // samples. Bias is read from the actual occurrence on that spline.
   using Edge = std::pair<std::size_t, std::size_t>;
