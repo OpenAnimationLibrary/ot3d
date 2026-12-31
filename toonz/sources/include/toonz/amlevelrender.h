@@ -112,6 +112,22 @@ DVAPI TRasterFx *makeSpatialDrawingFx(TRasterFx *input,
                                       const otam::Matrix &placement,
                                       const AMModelCamera &camera);
 DVAPI bool setAMLevelColorFilter(TRasterFx *fx, const TPixel32 &color);
+
+// Shared by native A:M, native GLB and GLB Model FX. The request exists only
+// while resolving the typed 3D branch and never edits the source materials.
+class DVAPI TWhiteRenderData final : public TRasterFxRenderData {
+  otglb::WhiteRender m_style;
+
+public:
+  explicit TWhiteRenderData(const otglb::WhiteRender &style);
+  ~TWhiteRenderData() override;
+  static std::optional<otglb::WhiteRender> find(
+      const TRenderSettings *settings);
+  bool operator==(const TRasterFxRenderData &other) const override;
+  std::string toString() const override;
+  float typeIndex() const override { return 6.f; }
+};
+
 // Passed upstream with the existing native 3D scene request.
 class DVAPI TAMCageRenderData final : public TRasterFxRenderData {
   otam::DistortionCage m_cage;

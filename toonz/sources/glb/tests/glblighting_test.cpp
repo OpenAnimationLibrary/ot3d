@@ -64,6 +64,89 @@ std::array<float, 3> color(const otglb::LightingRig &rig,
 void near(float actual, float expected, float tolerance = 0.002f) {
   require(std::fabs(actual - expected) <= tolerance, "unexpected light color");
 }
+void testWhiteRender() {
+  using namespace otglb;
+  auto asset                   = triangleAsset();
+  asset.materials[0].baseColor = {{1, 0, 0, 1}};
+  RenderOptions options;
+  options.materialColors = true;
+  options.orthoHeight    = 100;
+  const auto before      = prepareRender(asset, options);
+  const RenderTile tile{32, 32, -16, -16};
+  const auto red       = renderTile(before, tile);
+  const auto unchanged = options;
+  options.whiteRender  = WhiteRender{};
+  auto &style          = *options.whiteRender;
+  require(!(unchanged == options), "White Render missing from projection key");
+  const auto studio = prepareRender(asset, options);
+  const auto clay   = renderTile(studio, tile);
+  require(before.bounds == studio.bounds && !studio.sampleShader,
+          "White Render changed bounds or lost the flat GLB path");
+  for (std::size_t i = 0; i < red.size(); ++i) {
+    near(red[i].alpha, clay[i].alpha, 0);
+    near(clay[i].r, clay[i].b);
+    near(clay[i].r, clay[i].g);
+  }
+  require(clay[528].r > .8 && clay[528].r < 1,
+          "Studio did not illuminate a dark channel");
+  near(studio.triangles[0].ambient[0], .54f);
+  style.lighting  = WhiteRender::Uniform;
+  style.strength  = .5f;
+  const auto half = prepareRender(asset, options);
+  near(half.triangles[0].color[1], linearToSrgb(.5f));
+  style.strength = 0;
+  const auto off = prepareRender(asset, options);
+  require(off.triangles[0].color == before.triangles[0].color &&
+              off.linearSampling == before.linearSampling,
+          "zero-strength White Render changed the input");
+
+  style.strength           = 1;
+  style.lighting           = WhiteRender::Scene;
+  options.useLightingRig   = true;
+  options.lighting.ambient = .1;
+  DiffuseLight light;
+  light.color             = {{0, 1, 0}};
+  light.intensity         = .5;
+  options.lighting.lights = {light};
+  const auto flat         = prepareRender(asset, options);
+  near(flat.triangles[0].color[0], linearToSrgb(.1f));
+  near(flat.triangles[0].color[1], linearToSrgb(.6f));
+  near(flat.triangles[0].ambient[1], .1f);
+  light.point             = PointPlacement{{{0, -1. / 3., 2}}, 2};
+  options.lighting.lights = {light};
+  const std::array<double, 3> center{{1. / 3, 1. / 3, 1. / 3}};
+  const auto sampled = prepareRender(asset, options);
+  const auto hit     = sampled.surfaceShader(0, center);
+  near(hit.local[0], .1f);
+  near(hit.local[1], .6f);
+  near(hit.ambient[1], .1f);
+
+  EnvironmentLayer layer;
+  layer.map = std::make_shared<EnvironmentMap>(
+      4, 2, std::vector<EnvironmentColor>(8, {{2, 0, 0}}));
+  layer.overrideMaterial        = true;
+  layer.reflectivity            = 1;
+  options.lighting.environments = {layer};
+  const auto matte = prepareRender(asset, options).sampleShader(0, center);
+  near(matte.r, linearToSrgb(.1f));
+  near(matte.g, linearToSrgb(.6f));
+  style.strength   = .5f;
+  const auto blend = prepareRender(asset, options).sampleShader(0, center);
+  near(blend.r, linearToSrgbExtended(1.05f));
+  near(blend.g, linearToSrgb(.3f));
+  style.strength                                   = 1;
+  options.lighting.environments[0].diffuseLighting = true;
+  const auto ibl = prepareRender(asset, options).surfaceShader(0, center);
+  near(ibl.local[0], 2.1f);
+  near(ibl.ambient[0], 2.1f);
+  style.lighting  = WhiteRender::Uniform;
+  style.tint      = {{.25f, .5f, .75f}};
+  const auto tint = prepareRender(asset, options).surfaceShader(0, center);
+  require(tint.local == style.tint && tint.ambient == tint.local &&
+              asset.materials[0].baseColor[1] == 0,
+          "Uniform tint leaked lighting or modified the source material");
+}
+
 void testToonLines() {
   const auto asset = triangleAsset();
   otglb::RenderOptions options;
@@ -406,6 +489,7 @@ int main() {
     rig.lights[0].point->position[2] = 0.0;
     near(color(rig)[0], 0.0f);
 
+    testWhiteRender();
     testToonLines();
     testBottomContourWeight();
     testToonOcclusionAndTiles();

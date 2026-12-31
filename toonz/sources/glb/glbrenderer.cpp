@@ -1,5 +1,6 @@
 #include "glbrenderer.h"
 #include "glbpose.h"
+#include "whiterender.h"
 
 #include <algorithm>
 #include <cmath>
@@ -139,7 +140,7 @@ bool RenderOptions::operator==(const RenderOptions &b) const {
          materialColors == b.materialColors && colors == b.colors &&
          useLightingRig == b.useLightingRig && lighting == b.lighting &&
          transforms == b.transforms && animation == b.animation &&
-         sourceSeconds == b.sourceSeconds;
+         sourceSeconds == b.sourceSeconds && whiteRender == b.whiteRender;
 }
 
 float linearToSrgbExtended(float v) {
@@ -360,6 +361,9 @@ RenderScene prepareRender(const Asset &asset, const RenderOptions &o,
   for (const auto &color : o.colors)
     for (float v : color) require(std::isfinite(v) && v >= 0 && v <= 1,
                                  "Invalid GLB material color.");
+  if (o.whiteRender) validateWhiteRender(*o.whiteRender);
+  const bool white =
+      o.whiteRender && o.whiteRender->strength > 0 && !o.wireframe;
   const bool hasEnvironment =
       o.useLightingRig && !o.lighting.environments.empty();
   const bool sampleLights =
@@ -367,12 +371,13 @@ RenderScene prepareRender(const Asset &asset, const RenderOptions &o,
       std::any_of(o.lighting.lights.begin(), o.lighting.lights.end(),
                   [](const DiffuseLight &l) { return l.point.has_value(); });
   const bool sampleShading = hasEnvironment || sampleLights;
-  out.linearSampling = hasEnvironment;
+  out.linearSampling       = hasEnvironment || white;
   struct EnvironmentSample {
     std::array<EnvironmentDirection, 3> positions;
     EnvironmentDirection normal;
     EnvironmentColor albedo;
     double defaultEnergy;
+    double whiteDefault;
   };
   std::vector<EnvironmentSample> environmentSamples;
   bool hasPointLights = false;
@@ -554,6 +559,7 @@ RenderScene prepareRender(const Asset &asset, const RenderOptions &o,
             for (auto &v : color) v = linearToSrgb(srgbToLinear(v) * gray);
         }
 
+        const double whiteDefault = o.headlight ? gray : 1.0;
         double defaultEnergy = 0.0;
         if (o.useLightingRig && o.lighting.includeDefaultLighting) {
           // Reproduce the unrigged source color at zero explicit intensity.
@@ -608,6 +614,33 @@ RenderScene prepareRender(const Asset &asset, const RenderOptions &o,
           }
         }
 
+        // Keep flat models on the triangle path. Point and environment lights
+        // use the sample shader below after perspective-correct interpolation.
+        EnvironmentColor whiteAmbient{};
+        if (white && !sampleShading) {
+          SurfaceSample surface;
+          const double sign = dot(normal, view) < 0 ? -1 : 1;
+          const EnvironmentDirection cn{{sign * normal.x / length,
+                                         sign * normal.y / length,
+                                         sign * normal.z / length}};
+          surface.normal = cn;
+          if (hasPointLights) {
+            const auto n   = cross(sub(worldB, worldA), sub(worldC, worldA));
+            const double l = std::hypot(n.x, n.y, n.z);
+            if (l > 0)
+              surface.normal = {
+                  {sign * n.x / l, sign * n.y / l, sign * n.z / l}};
+          }
+          surface.illumination = lineIllumination;
+          for (int k = 0; k < 3; ++k) surface.local[k] = srgbToLinear(color[k]);
+          applyWhiteRender(surface, *o.whiteRender, cn,
+                           o.useLightingRig ? &o.lighting : nullptr, {},
+                           whiteDefault, o.headlight ? .2 : 1., true);
+          for (int k = 0; k < 3; ++k)
+            color[k] = linearToSrgbExtended(surface.local[k]);
+          whiteAmbient     = surface.ambient;
+          lineIllumination = surface.illumination;
+        }
         const auto polygon = clip(clip({a, b, c}, o.nearClip, true), o.farClip, false);
         for (std::size_t j = 1; j + 1 < polygon.size(); ++j) {
           // Include both old and new allocations during vector growth.
@@ -628,10 +661,12 @@ RenderScene prepareRender(const Asset &asset, const RenderOptions &o,
           }
           triangle.toonSurface  = true;
           triangle.illumination = lineIllumination;
+          if (white && !sampleShading) triangle.ambient = whiteAmbient;
           out.triangles.push_back(triangle);
           if (sampleShading) {
             EnvironmentSample sample;
             sample.defaultEnergy = defaultEnergy;
+            sample.whiteDefault  = whiteDefault;
             for (int k = 0; k < 3; ++k)
               sample.albedo[k] =
                   srgbToLinear(o.materialColors ? base[k] : .75f);
@@ -659,13 +694,14 @@ RenderScene prepareRender(const Asset &asset, const RenderOptions &o,
     // Cofactor columns transform normals correctly under camera scaling.
     const std::array<Vec, 3> cameraNormals{
         {cross(axisY, axisZ), cross(axisZ, axisX), cross(axisX, axisY)}};
-    out.environments       = o.lighting.environments;
+    if (!white) out.environments = o.lighting.environments;
     out.surfaceCount       = out.triangles.size();
     out.surfacePerspective = o.perspective;
     out.setSurfaceShader(
         [samples = std::move(environmentSamples), triangles = out.triangles,
          rig = o.lighting, sampleLights, perspective = o.perspective, eye,
-         ortho,
+         ortho, whiteStyle = white ? o.whiteRender : std::nullopt,
+         headlight = o.headlight,
          cameraNormals](std::size_t index, const std::array<double, 3> &bary) {
           const auto &s = samples.at(index);
           auto weights  = bary;
@@ -701,19 +737,21 @@ RenderScene prepareRender(const Asset &asset, const RenderOptions &o,
           for (int k = 0; k < 3; ++k)
             color[k] = srgbToLinear(triangles[index].color[k]);
           float lineIllumination = triangles[index].illumination;
-          if (sampleLights && !rig.preserveDefaultLighting) {
+          EnvironmentDirection cn{};
+          if ((sampleLights && !rig.preserveDefaultLighting) || whiteStyle) {
             // World-space for new individual lights; preserve legacy camera
             // directions by converting the normal back to camera space.
-            std::array<double, 3> cn{
-                {cameraNormals[0].x * n[0] + cameraNormals[1].x * n[1] +
-                     cameraNormals[2].x * n[2],
-                 cameraNormals[0].y * n[0] + cameraNormals[1].y * n[1] +
-                     cameraNormals[2].y * n[2],
-                 cameraNormals[0].z * n[0] + cameraNormals[1].z * n[1] +
-                     cameraNormals[2].z * n[2]}};
+            cn = {{cameraNormals[0].x * n[0] + cameraNormals[1].x * n[1] +
+                       cameraNormals[2].x * n[2],
+                   cameraNormals[0].y * n[0] + cameraNormals[1].y * n[1] +
+                       cameraNormals[2].y * n[2],
+                   cameraNormals[0].z * n[0] + cameraNormals[1].z * n[1] +
+                       cameraNormals[2].z * n[2]}};
             const double cnLength = std::hypot(cn[0], cn[1], cn[2]);
             if (cnLength > 0)
               for (auto &value : cn) value /= cnLength;
+          }
+          if (sampleLights && !rig.preserveDefaultLighting) {
             const float baseline = float(rig.ambient + s.defaultEnergy);
             EnvironmentColor energy{{baseline, baseline, baseline}};
             for (const auto &light : rig.lights) {
@@ -735,6 +773,9 @@ RenderScene prepareRender(const Asset &asset, const RenderOptions &o,
           result.view   = v;
           for (auto &component : result.view) component *= l;
           result.diffuse = s.albedo;
+          if (whiteStyle)
+            applyWhiteRender(result, *whiteStyle, cn, &rig, p, s.whiteDefault,
+                             headlight ? .2 : 1., true);
           return result;
         });
   }

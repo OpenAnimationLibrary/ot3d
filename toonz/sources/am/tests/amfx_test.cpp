@@ -7,6 +7,7 @@
 #include "../../stdfx/inklinefx.cpp"
 #include "../../stdfx/toonlinefx.cpp"
 #include "../../stdfx/surfacesmoothing3dfx.cpp"
+#include "../../stdfx/whiterenderfx.cpp"
 #include "../../stdfx/transform3dfx.cpp"
 #include "../../stdfx/threepointlightfx.cpp"
 #include "../../stdfx/pointlightfx.cpp"
@@ -997,6 +998,16 @@ void testPatchPaint(TXsheet *xsheet, TXshAMLevel &level) {
   require(neighbor.local[0] > .99 && neighbor.local[2] < .01,
           "a small mark recolored the entire triangle");
 
+  TFxP clayOwner = new WhiteRenderFx;
+  auto &clay     = *static_cast<WhiteRenderFx *>(clayOwner.getPointer());
+  clay.getInputPort(0)->setFx(blue.getPointer());
+  const auto neutral = clay.get3DRenderScene(0, nullptr);
+  require(neutral && neutral->surfaceShader, "white paint override missing");
+  const auto coated = neutral->surfaceShader(0, center);
+  require(coated.local[0] > .1 && coated.local[0] == coated.local[2] &&
+              scene->surfaceShader(0, center).local == mark.local,
+          "White Render leaked or edited the paint atlas");
+
   // Place the first of the four software raster samples on the mark.
   const auto &v = scene->triangles.at(0).vertices;
   otglb::RenderTile tile;
@@ -1038,6 +1049,18 @@ void testMaterialOpacity(TXsheet *xsheet, TXshAMLevel &level,
   require(std::abs(native.m - 56.f / 255) < 1e-5 &&
               std::abs(native.r - native.m) < 1e-5 && sample(*opaque).m == 1,
           "native surface alpha, premultiplication or snapshot isolation lost");
+  TFxP clayOwner = new WhiteRenderFx;
+  auto &clay     = *static_cast<WhiteRenderFx *>(clayOwner.getPointer());
+  clay.getInputPort(0)->setFx(translucent.getPointer());
+  const auto matte = sample(clay);
+  require(std::abs(matte.m - native.m) < 1e-5 && matte.r > 0 &&
+              matte.r == matte.b && matte.r < matte.m,
+          "White Render lost premultiplied palette opacity");
+  clay.getInputPort(0)->setFx(&material);
+  const auto overridden = sample(clay);
+  require(std::abs(overridden.m - .5f) < 1e-5 && overridden.r > 0 &&
+              overridden.r == overridden.b,
+          "White Render lost resolved A:M material opacity");
   gloss.getInputPort(0)->setFx(translucent.getPointer());
   require(std::abs(sample(gloss).m - native.m) < 1e-5,
           "fileless specular override discarded palette alpha");
@@ -1465,6 +1488,74 @@ void testShine(ToonzScene &scene, const QString &path) {
   require(sample(0, rig).r < .001,
           "zero-intensity override did not suppress imported shine");
 }
+void testWhiteRenderFx(TFx *column, const QString &path) {
+  TFxP owner = new WhiteRenderFx;
+  auto &fx   = *static_cast<WhiteRenderFx *>(owner.getPointer());
+  auto *mode =
+      dynamic_cast<TIntEnumParam *>(fx.getParams()->getParam("lighting"));
+  auto *tint = dynamic_cast<TPixelParam *>(fx.getParams()->getParam("tint"));
+  auto *strength =
+      dynamic_cast<TDoubleParam *>(fx.getParams()->getParam("strength"));
+  require(
+      mode && tint && strength && canConnectFxPort(fx.getInputPort(0), column),
+      "White Render native connection or controls missing");
+  fx.getInputPort(0)->setFx(column);
+  mode->setValue(otglb::WhiteRender::Uniform);
+  tint->setValue(0, TPixel32::Blue);
+  strength->setValue(1, 0);
+  strength->setValue(0, 100);
+  TRenderSettings settings;
+  const auto geometry = fx.get3DRenderGeometry(0, nullptr, nullptr, &settings);
+  const auto white =
+      fx.get3DRenderScene(0, nullptr, nullptr, nullptr, &settings);
+  const std::array<double, 3> center{{1. / 3, 1. / 3, 1. / 3}};
+  require(geometry && white && white->sampleShader &&
+              white->bounds == geometry->bounds &&
+              white->depthSpace == geometry->depthSpace &&
+              white->sampleShader(0, center).b > .99 &&
+              white->sampleShader(0, center).r < .01 && settings.m_data.empty(),
+          "White Render did not preserve isolated model geometry");
+  const auto alias   = fx.getAlias(0, settings);
+  const int canceled = 1;
+  require(!fx.get3DRenderScene(0, &canceled),
+          "canceled White Render continued");
+  settings.m_flatRender = true;
+  const auto flat =
+      fx.get3DRenderScene(0, nullptr, nullptr, nullptr, &settings);
+  require(flat && flat->triangles[0].color == geometry->triangles[0].color &&
+              !flat->sampleShader,
+          "Flat Render retained White Render");
+  settings.m_flatRender = false;
+  {
+    TOStream out{TFilePath(path)};
+    out << owner.getPointer();
+  }
+  TPersist *persist = nullptr;
+  {
+    TIStream in{TFilePath(path)};
+    in >> persist;
+  }
+  TFxP restored = dynamic_cast<TFx *>(persist);
+  auto *node    = dynamic_cast<WhiteRenderFx *>(restored.getPointer());
+  require(node && node->getInputPort("Source")->getFx(),
+          "White Render port did not survive scene persistence");
+  auto *savedMode =
+      dynamic_cast<TIntEnumParam *>(node->getParams()->getParam("lighting"));
+  auto *savedStrength =
+      dynamic_cast<TDoubleParam *>(node->getParams()->getParam("strength"));
+  require(savedMode && savedStrength &&
+              savedMode->getValue() == otglb::WhiteRender::Uniform &&
+              savedStrength->getValue(0) == 100 &&
+              savedStrength->getValue(1) == 0,
+          "White Render animation or lighting failed to round trip");
+  strength->setValue(0, 0);
+  const auto off = fx.get3DRenderScene(0, nullptr);
+  require(off && !off->sampleShader &&
+              off->triangles[0].color == geometry->triangles[0].color &&
+              fx.getAlias(0, settings) != alias,
+          "White Render bypass or cache key");
+}
+
 void testSurfaceSmoothing() {
   auto mesh = std::make_shared<otam::Mesh>();
   mesh->triangles.push_back(
@@ -1996,6 +2087,7 @@ int main(int argc, char **argv) {
     auto *column = xsheet->getColumn(0)->getFx();
     require(isAMModelColumn(column), "native column classification");
     testModelProxy(xsheet, temp.filePath("model-proxy.xml"));
+    testWhiteRenderFx(column, temp.filePath("white-render.xml"));
     testPatchPaint(xsheet, *level->getAMLevel());
     TRasterFxP environmentSnapshot = makeAMLevelRenderFx(xsheet, 0, 0);
     testGeneratedEnvironment(column);
@@ -2161,6 +2253,26 @@ int main(int argc, char **argv) {
         dynamic_cast<TStringParam *>(glb.getParams()->getParam("modelFile"));
     require(file, "mixed-group GLB file parameter");
     file->setValue(glbPath.toStdWString());
+    {
+      ToonzScene nativeGlb;
+      nativeGlb.setScenePath(TFilePath(temp.filePath("white-glb.tnz")));
+      auto *level = nativeGlb.loadLevel(TFilePath(glbPath));
+      auto *sheet = nativeGlb.getXsheet();
+      require(level && sheet->setCell(0, 0, TXshCell(level, TFrameId(1))),
+              "expose native GLB for White Render");
+      testWhiteRenderFx(sheet->getColumn(0)->getFx(),
+                        temp.filePath("white-glb.xml"));
+      WhiteRenderFx white;
+      white.getInputPort(0)->setFx(&glb);
+      const auto original = glb.get3DRenderScene(0, nullptr);
+      const auto matte    = white.get3DRenderScene(0, nullptr);
+      set(white, "strength", 0);
+      const auto off = white.get3DRenderScene(0, nullptr);
+      require(original && matte && off && !matte->triangles.empty() &&
+                  matte->triangles[0].color != original->triangles[0].color &&
+                  off->triangles[0].color == original->triangles[0].color,
+              "GLB Model cached the wrong White Render projection");
+    }
     testMultipleModels(scene, &glb, temp);
     TFxP mergeOwner = new Merge3DFx;
     auto &merge     = *static_cast<Merge3DFx *>(mergeOwner.getPointer());

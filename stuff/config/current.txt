@@ -78,6 +78,10 @@
   <item>"STD_surfaceSmoothing3DFx" "3D Surface Smoothing" </item>
   <item>"STD_surfaceSmoothing3DFx.strength" "Strength (%)" </item>
   <item>"STD_surfaceSmoothing3DFx.creaseAngle" "Crease Angle" </item>
+  <item>"STD_whiteRenderFx" "White Render" </item>
+  <item>"STD_whiteRenderFx.lighting" "Lighting" </item>
+  <item>"STD_whiteRenderFx.tint" "Tint" </item>
+  <item>"STD_whiteRenderFx.strength" "Strength (%)" </item>
   <item>"STD_amDistortionCageFx" "A:M Distortion Cage" </item>
   <item>"STD_amDistortionCageFx.cage" "Cage" </item>
   <item>"STD_amDistortionCageFx.strength" "Strength (%)" </item>
