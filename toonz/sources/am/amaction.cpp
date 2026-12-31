@@ -266,6 +266,9 @@ Action parseAction(std::string source) {
   bool hasDuration = false;
   std::string playRange;
   for (const auto &[name, value] : properties(d, *actionNode)) {
+    // Project Actions carry a display name in addition to DefaultModel.
+    // Accept it so an extracted Action can be reloaded from its own file.
+    if (name == "Name") continue;
     if (name == "DefaultModel") {
       result.defaultModel = value;
     } else if (name == "Frames") {
@@ -284,10 +287,19 @@ Action parseAction(std::string source) {
     }
   }
 
-  bool hasSplines = false;
+  bool hasSplines = false, hasStride = false;
   for (const auto i : actionNode->children) {
     const auto &node = d.nodes[i];
     if (node.name == "FileInfo" && node.children.empty()) continue;
+    if (node.name == "HasStride") {
+      const auto fields = properties(d, node);
+      if (hasStride || !node.children.empty() || fields.size() != 2 ||
+          !fields.count("Value") || fields.at("Value") != "FALSE" ||
+          !fields.count("StrideLength") || fields.at("StrideLength") != "0")
+        fail("unsupported stride settings");
+      hasStride = true;
+      continue;
+    }
     if (node.name != "SPLINECONTAINERSHORTCUT" || hasSplines ||
         !trim(textContent(d, node)).empty())
       fail("unsupported action section " + node.name);

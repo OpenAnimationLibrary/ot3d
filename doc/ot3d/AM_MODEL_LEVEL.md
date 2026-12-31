@@ -43,6 +43,27 @@ world-space editing and model picking are NOT implemented; select via Xsheet.
 The existing planar handles continue to edit XY/Z and Rz. Do not interpret their
 2D outlines as the full 3D bounding box.
 
+### Import control point Actions from a project
+
+Stop playback and select the starting cell in the top Xsheet. Choose
+**File > Import > Animation:Master Project…** and select a text `.prj`
+with embedded models and Actions. OT3D uses the Action window's model name
+when it matches a model in the project, then tries `DefaultModel`. It checks
+each keyed control point and its spline reference before attaching the Action.
+
+Each model column can receive one compact muscle Action and one separate
+bone Action. The muscle offsets apply before the bone pose. The column
+starts at the selected row and extends through both clips. A one-second
+Action starting on frame 10 reaches its last key on frame 34 at 24 fps.
+When any model is animated, the importer hides the static model columns.
+
+The project stays unchanged. Extracted files live in a new folder under
+`+extras/AM-Projects`. Use **Action > Reload Action from File…** on the
+model cell to reload its extracted muscle Action. The scene also keeps
+its own editable copy. Additional muscle Actions, mixed channels in the
+same Action, active stride, and incompatible keys are saved separately
+and reported in the import summary.
+
 ### Paint directly in the Hybrid Viewer
 
 1. Expose [SculptPad.mdl](samples/SculptPad.mdl) or another editable A:M

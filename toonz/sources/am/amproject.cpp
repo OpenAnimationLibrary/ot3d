@@ -158,6 +158,11 @@ Project parseProject(std::string source, double fps, int first) {
   Project result;
   std::map<std::string, size_t> index;
   std::vector<Rig> rigs;
+  // Keep only CPs and spline references for compact Action validation.
+  const bool hasMuscle = std::any_of(
+      d.nodes.begin(), d.nodes.end(),
+      [](const Node &n) { return n.name == "COMPACTMUSCLECHANNELS"; });
+  std::vector<Model> targets;
   std::map<std::string, std::string> hints;
   for (auto windows : children(d, root, "WINDOWPLACEMENTS"))
     for (auto w : children(d, *windows, "ACTIONWINDOW"))
@@ -180,6 +185,11 @@ Project parseProject(std::string source, double fps, int first) {
       for (auto &b : doc.models.front().bones)
         if (!rigs.back().emplace(b.name, b).second)
           rigs.back()[b.name].path.clear();
+      if (hasMuscle) {
+        auto &target   = targets.emplace_back();
+        target.points  = std::move(doc.models.front().points);
+        target.splines = std::move(doc.models.front().splines);
+      }
       result.models.push_back({name, std::move(src), {}});
     }
   if (result.models.empty())
@@ -201,10 +211,37 @@ Project parseProject(std::string source, double fps, int first) {
       try {
         if (target == index.end())
           throw std::runtime_error("no matching model");
-        auto i = target->second;
-        if (bindBoneAction(d, *n, rigs[i], result.models[i], fps, first,
-                           budget))
+        const auto i = target->second;
+        auto &model  = result.models[i];
+        // One muscle and one skeletal Action can share a column. A single
+        // mixed Action must pass the complete reader or stay unbound.
+        if (!children(d, *n, "SPLINECONTAINERSHORTCUT").empty()) {
+          if (model.muscle)
+            throw std::runtime_error(
+                "additional muscle Action saved separately");
+          auto muscle = parseAction(result.actions.back());
+          if (muscle.channels.empty())
+            throw std::runtime_error("no compact position keys");
+          validateAction(muscle, targets.at(i));
+          const auto ticks =
+              std::llround(muscle.duration * ActionTicksPerSecond);
+          const double end = std::ceil(ticks * fps / ActionTicksPerSecond);
+          size_t count     = 0;
+          for (const auto &entry : muscle.channels)
+            count += entry.second.keys.size();
+          if (muscle.duration > 1000 || end > 100000 || count > budget ||
+              first > std::numeric_limits<int>::max() - end - 1)
+            throw std::runtime_error("muscle Action exceeds key budget");
+          budget -= count;
+          model.frames      = std::max(model.frames, int(end) + 1);
+          model.muscle      = std::make_shared<const Action>(std::move(muscle));
+          model.muscleIndex = result.actions.size() - 1;
+          continue;
+        }
+        const int held = model.frames;
+        if (bindBoneAction(d, *n, rigs[i], model, fps, first, budget))
           interpolated = true;
+        model.frames = std::max(held, model.frames);
       } catch (const std::runtime_error &e) {
         result.warnings.push_back(name + ": " + e.what());
       }
