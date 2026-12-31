@@ -104,6 +104,11 @@ public:
   */
   TStageObject *getStageObject(const TStageObjectId &id, bool create = true);
 
+  // A column's numeric ID can change or be reused. Look up the persistent
+  // identity without creating stage objects or falling back to a stale index.
+  TStageObject *findLinkedObject(const TStageObjectId &hint,
+                                 const std::string &identity) const;
+
   /*!
           Inserts in current stage object tree a column object
 (TStageObjectId::ColumnId()) with index \b \e index.
