@@ -123,6 +123,10 @@ public:
   bool hasSpatialOrientation() const;
   bool captureConstraintOffset(Constraint &constraint, double frame);
   std::string getConstraintIdentity();
+  // Check an existing link without allocating an ID on an unrelated object.
+  bool matchesLinkIdentity(const std::string &identity) const {
+    return !identity.empty() && m_constraintIdentity == identity;
+  }
   TStageObjectId getConstraintTargetId(const Constraint &constraint) const;
   void remapConstraintTargets(
       const std::map<TStageObjectId, TStageObjectId> &ids);

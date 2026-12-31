@@ -9,6 +9,7 @@
 #include "filmstripselection.h"
 #include "castselection.h"
 #include "menubarcommandids.h"
+#include "exportlevelcommand.h"
 #include "floatingpanelcommand.h"
 #include "iocommand.h"
 #include "history.h"
@@ -1183,6 +1184,7 @@ QMenu *FileBrowser::getContextMenu(QWidget *parent, int index) {
     }
     if (j == (int)files.size()) {
       menu->addAction(cm->getAction(MI_ConvertFiles));
+      if (files.size() == 1) IoCmd::addExportToSvgAction(*menu, files.front());
       // iwsw commented out temporarily
       // menu->addAction(cm->getAction(MI_ToonShadedImageToTLV));
     }

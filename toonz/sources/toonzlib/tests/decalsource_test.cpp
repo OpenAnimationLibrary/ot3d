@@ -1,0 +1,388 @@
+// Synthetic, scene-thread source reads. No viewport or model fixture needed.
+#include "../../toonz/decalpreview.h"
+#include "toonz/decalsource.h"
+#include "toonz/imagemanager.h"
+#include "toonz/sceneproperties.h"
+#include "toonz/svglevelloader.h"
+#include "toonz/toonzscene.h"
+#include "toonz/tstageobject.h"
+#include "toonz/txshamlevel.h"
+#include "toonz/txsheet.h"
+#include "toonz/txshexrlevel.h"
+#include "toonz/txshlevelcolumn.h"
+#include "toonz/txshleveltypes.h"
+#include "toonz/txshsvglevel.h"
+#include "toonz/vectoraction.h"
+#include "tfiletype.h"
+#include "toutputproperties.h"
+#include "trasterimage.h"
+#include "trenderer.h"
+#include "tstream.h"
+#include "tstroke.h"
+#include "tthread.h"
+#include "ttoonzimage.h"
+
+#include <QApplication>
+#include <QFile>
+#include <QImage>
+#include <QTemporaryDir>
+#include <iostream>
+#include <memory>
+#include <stdexcept>
+
+void checkDecalManager();
+
+namespace {
+void check(bool result, const char *message) {
+  if (!result) throw std::runtime_error(message);
+}
+
+// Round-trip column attachments without opening the model on disk.
+std::unique_ptr<TXsheet> reopenSheet(TXsheet *sheet, const TFilePath &path) {
+  {
+    TOStream out(path);
+    out << sheet;
+  }
+  TPersist *persist = nullptr;
+  {
+    TIStream in(path);
+    in >> persist;
+  }
+  std::unique_ptr<TPersist> owner(persist);
+  auto *restored = dynamic_cast<TXsheet *>(persist);
+  check(restored, "Xsheet failed to reopen");
+  owner.release();
+  return std::unique_ptr<TXsheet>(restored);
+}
+
+QRgb centerPixel(const TXsheet &sheet, const DecalLayers &layers,
+                 double frame) {
+  const auto image = DecalPreview::compose(sheet, layers, frame, QSize(32, 32));
+  check(image.size() == QSize(32, 32), "missing artwork preview");
+  return image.pixel(16, 16);
+}
+
+void checkDecalSources(const QTemporaryDir &temp) {
+  using State = DecalExposure::State;
+  ToonzScene scene;
+  auto &sheet            = *scene.getTopXsheet();
+  TXshSimpleLevelP level = new TXshSimpleLevel(L"Number");
+  level->setScene(&scene);
+  level->setType(OVL_XSHLEVEL);
+  level->setPath(TFilePath(temp.filePath("number..png")), true);
+  const TFrameId fid(7, 'b');
+  TRaster32P pixels(2, 1);
+  pixels->clear();
+  pixels->pixels(0)[1] = TPixel32(64, 0, 0, 64);
+  level->setFrame(fid, TRasterImageP(pixels));
+  const TXshCell number(level.getPointer(), fid);
+  check(sheet.setCell(0, 0, number) &&
+            sheet.setCell(2, 0, TXshCell(level.getPointer(), TFrameId(7))) &&
+            sheet.setCell(0, 1, number),
+        "set up decal exposures");
+  auto *track = sheet.getColumn(0);
+  track->setCamstandVisible(false);
+  track->setPreviewVisible(false);
+  track->setOpacity(0);
+  const auto source = DecalSource::bind(sheet, 0);
+  const auto first  = source.read(sheet, .5);
+  const TRasterImageP raster(first.image);
+  check(first.state == State::Ready && first.cell == number && raster &&
+            TRaster32P(raster->getRaster())->pixels(0)[1].m == 64,
+        "hidden decal source lost its lettered drawing or transparency");
+  check(source.read(sheet, 1).state == State::Blank &&
+            source.read(sheet, -1).state == State::Blank &&
+            source.read(sheet, 2).state == State::MissingDrawing,
+        "empty and missing decal drawings must be distinguishable");
+
+  TXshSimpleLevelP ink = new TXshSimpleLevel(L"Logo");
+  ink->setScene(&scene);
+  ink->setType(TZP_XSHLEVEL);
+  ink->setPath(TFilePath(temp.filePath("logo..tlv")), true);
+  ink->setPalette(new TPalette);
+  auto *palette = ink->getPalette();
+  palette->getStyle(1)->setMainColor(TPixel32::Red);
+  palette->setKeyframe(1, 5);
+  palette->getStyle(1)->setMainColor(TPixel32::Blue);
+  palette->setKeyframe(1, 6);
+  palette->setFrame(5);
+  TRasterCM32P cm(1, 1);
+  cm->pixels(0)[0] = TPixelCM32(1, 0, 64);
+  ink->setFrame(fid, TToonzImageP(cm, cm->getBounds()));
+  const TXshCell logo(ink.getPointer(), fid);
+  check(sheet.setCell(5, 0, logo) && sheet.setCell(6, 0, logo),
+        "hold an indexed decal");
+  const auto late  = source.read(sheet, 6);
+  const auto early = source.read(sheet, 5);
+  check(late.state == State::Ready && early.state == State::Ready &&
+            late.cell == logo && early.cell == logo &&
+            late.palette->getStyle(1)->getMainColor() == TPixel32::Blue &&
+            early.palette->getStyle(1)->getMainColor() == TPixel32::Red &&
+            palette->getFrame() == 5 &&
+            palette->getStyle(1)->getMainColor() == TPixel32::Red &&
+            cm->pixels(0)[0].getTone() == 64,
+        "held decal ignored palette keys or modified the editor's drawing");
+
+  const QRgb inkPreview = centerPixel(sheet, {DecalLayer{source}}, 6);
+  check(qBlue(inkPreview) > 0 && qRed(inkPreview) == 0 &&
+            palette->getFrame() == 5 &&
+            palette->getStyle(1)->getMainColor() == TPixel32::Red,
+        "Toonz Raster preview ignored the evaluated palette or changed it");
+
+  // Exercise the load flags, not just an already cached float image.
+  struct FloatBuilder final : ImageBuilder {
+    int reads = 0;
+    bool getInfo(TImageInfo &, int, void *) override { return false; }
+    TImageP build(int flags, void *) override {
+      ++reads;
+      if (!(flags & ImageManager::isFloatEnabled) ||
+          (flags & ImageManager::toBeModified))
+        return {};
+      TRasterFP hdr(1, 1);
+      hdr->pixels(0)[0] = TPixelF(4.f, .5f, 0.f, .5f);
+      return TRasterImageP(hdr);
+    }
+  };
+  TXshSimpleLevelP exr = new TXshExrLevel(L"Highlight");
+  exr->setScene(&scene);
+  exr->setPath(TFilePath(temp.filePath("highlight..exr")), true);
+  exr->setFrame(fid, TImageP());
+  const auto id = exr->getImageId(fid);
+  auto *builder = new FloatBuilder;
+  ImageManager::instance()->bind(id, builder);
+  check(sheet.setCell(0, 0, TXshCell(exr.getPointer(), fid)),
+        "replace a drawing with read-only EXR");
+  const auto info = source.resolve(sheet, 0);
+  check(info.state == State::Ready &&
+            info.cell.getSimpleLevel() == exr.getPointer() && !info.image &&
+            !info.palette && builder->reads == 0,
+        "resolving a source decoded the drawing");
+  const auto hdr = source.read(sheet, 0);
+  const TRasterImageP highlight(hdr.image);
+  const TRasterFP floatPixels = highlight ? highlight->getRaster() : TRasterP();
+  check(hdr.state == State::Ready &&
+            hdr.cell.getSimpleLevel() == exr.getPointer() && floatPixels &&
+            floatPixels->pixels(0)[0].r == 4.f &&
+            !ImageManager::instance()->isModified(id),
+        "decal failed to follow replacement or clipped a float highlight");
+
+  const auto swatch = centerPixel(sheet, {DecalLayer{source}}, 0);
+  check(qAbs(qAlpha(swatch) - 128) <= 1 && qRed(swatch) == qAlpha(swatch) &&
+            floatPixels->pixels(0)[0].r == 4.f,
+        "preview clipped the source or exposed invalid premultiplied colors");
+
+  sheet.moveColumn(0, 1);
+  sheet.getStageObject(TStageObjectId::ColumnId(1))->setName("Renamed");
+  check(source.columnIndex(sheet) == 1 && source.read(sheet, 5).cell == logo,
+        "decal followed the old column number");
+  sheet.removeColumn(1);
+  check(sheet.setCell(0, 1, number) &&
+            source.read(sheet, 0).state == State::MissingSource &&
+            DecalSource{}.columnIndex(sheet) == -1,
+        "deleted decal rebound to a neighboring or replacement column");
+  check(sheet.setCell(0, 2, TXshCell(new TXshAMLevel, TFrameId(1))) &&
+            DecalSource::bind(sheet, 2).identity.empty(),
+        "model was accepted as a decal source");
+  TXshSimpleLevelP deep = new TXshDeepExrLevel(L"Deep");
+  deep->setScene(&scene);
+  check(sheet.setCell(0, 3, TXshCell(deep.getPointer(), fid)) &&
+            sheet.setCell(1, 3, number),
+        "set up mixed decal source");
+  const auto mixed = DecalSource::bind(sheet, 3);
+  check(mixed.read(sheet, 0).state == State::Unsupported &&
+            mixed.read(sheet, 1).state == State::Ready,
+        "mixed source flattened a deep preview or lost the next drawing");
+}
+
+void checkManager(const QTemporaryDir &temp) {
+  using State = DecalExposure::State;
+  ToonzScene scene;
+  auto &sheet        = *scene.getTopXsheet();
+  TXshAMLevelP model = new TXshAMLevel(L"Receiver");
+  model->setScene(&scene);
+  model->setPath(TFilePath(temp.filePath("receiver.mdl")));
+  const TXshCell instance(model.getPointer(), 1);
+  check(sheet.setCell(0, 0, instance) && sheet.setCell(0, 1, instance),
+        "expose two instances of one model");
+  auto *target = sheet.getColumn(0)->getLevelColumn();
+
+  TXshSimpleLevelP red = new TXshSimpleLevel(L"Paint");
+  red->setScene(&scene);
+  red->setType(OVL_XSHLEVEL);
+  red->setPath(TFilePath(temp.filePath("paint..png")), true);
+  TRaster32P pixels(16, 16);
+  pixels->fill(TPixel32::Red);
+  red->setFrame(7, TRasterImageP(pixels));
+  const TXshCell drawing(red.getPointer(), 7);
+  TFileType::declare("svg", TFileType::VECTOR_IMAGE);
+  const auto path = temp.filePath("badge.svg");
+  QFile file(path);
+  const QByteArray bytes =
+      "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'>"
+      "<rect width='8' height='8' fill='#0000ff'/></svg>";
+  check(file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size(),
+        "write SVG badge");
+  file.close();
+  auto *blue = dynamic_cast<TXshSvgLevel *>(
+      SvgLevel::loadRetainedLevel(&scene, TFilePath(path)));
+  check(blue && blue->isReadOnly() && sheet.setCell(2, 2, drawing) &&
+            sheet.setCell(0, 3, TXshCell(blue, 1)),
+        "expose paint and SVG badge");
+  check(!DecalSource::canBind(sheet, 0) && DecalSource::canBind(sheet, 2) &&
+            DecalSource::canBind(sheet, 3),
+        "incorrect artwork candidates");
+  const std::unique_ptr<TStageObjectParams> params(
+      sheet.getStageObject(TStageObjectId::ColumnId(2))->getParams());
+  check(params->m_constraintIdentity.empty(),
+        "listing candidates created a persistent source identity");
+
+  DecalLayer paint{DecalSource::bind(sheet, 2)};
+  paint.opacity = 50;
+  paint.offset  = 2;
+  DecalLayer badge{DecalSource::bind(sheet, 3)};
+  badge.offset   = -4;
+  badge.fixedRow = 0;
+  check(paint.sourceFrame(.5) == 2.5 && paint.read(sheet, .5).cell == drawing &&
+            paint.read(sheet, 1).state == State::Blank &&
+            badge.read(sheet, 44).cell.getSimpleLevel() == blue,
+        "follow offset, subframe, blank row or fixed exposure changed");
+
+  const QRgb mixed = centerPixel(sheet, {paint, badge}, 0);
+  check(qAlpha(mixed) == 255 && qAbs(qRed(mixed) - 128) <= 1 &&
+            qAbs(qBlue(mixed) - 128) <= 1 &&
+            centerPixel(sheet, {badge, paint}, 0) == qRgb(0, 0, 255) &&
+            centerPixel(sheet, {paint, badge}, 1) == qRgb(0, 0, 255),
+        "artwork preview ignored stack order, opacity or timing");
+  check(sheet.setCell(0, 3, drawing) &&
+            centerPixel(sheet, {badge}, 44) == qRgb(255, 0, 0) &&
+            sheet.setCell(0, 3, TXshCell(blue, 1)),
+        "fixed row kept a stale drawing after a cell replacement");
+  badge.enabled   = false;
+  const QRgb solo = centerPixel(sheet, {paint, badge}, 0);
+  check(qAbs(qAlpha(solo) - 128) <= 1 && qRed(solo) == qAlpha(solo) &&
+            qBlue(solo) == 0 && pixels->pixels(0)[0] == TPixel32::Red &&
+            blue->isReadOnly(),
+        "muted artwork leaked or preview modified its source");
+
+  const DecalLayers layers{paint, badge};
+  target->setDecalLayers(layers);
+  const TXshColumnP clone(target->clone());
+  check(clone->getLevelColumn()->getDecalLayers() == layers &&
+            sheet.getColumn(1)->getLevelColumn()->getDecalLayers().empty(),
+        "layer stack did not belong to the model column");
+  clone->getLevelColumn()->setDecalLayers({});
+  check(target->getDecalLayers() == layers,
+        "editing a clone modified the original");
+
+  const auto reject = [&](const DecalLayers &bad) {
+    try {
+      target->setDecalLayers(bad);
+    } catch (const TException &) {
+      check(target->getDecalLayers() == layers,
+            "invalid edit replaced valid layers");
+      return;
+    }
+    throw std::runtime_error("accepted invalid decal layer settings");
+  };
+  reject({DecalLayer{}});
+  reject(DecalLayers(DecalLayer::MaxLayers + 1, paint));
+  auto invalid           = layers;
+  invalid.back().opacity = 101;
+  reject(invalid);
+  invalid                 = layers;
+  invalid.back().fixedRow = -2;
+  reject(invalid);
+  invalid               = layers;
+  invalid.back().offset = -(DecalLayer::MaxRow + 1);
+  reject(invalid);
+
+  sheet.moveColumn(2, 3);
+  const auto reopened =
+      reopenSheet(&sheet, TFilePath(temp.filePath("layers.xml")));
+  const auto saved = reopened->getColumn(0)->getLevelColumn()->getDecalLayers();
+  check(saved == layers && saved[0].source.columnIndex(*reopened) == 3 &&
+            saved[1].source.columnIndex(*reopened) == 2 &&
+            reopened->getColumn(1)->getLevelColumn()->getDecalLayers().empty(),
+        "reopening changed layer order, timing, visibility or source links");
+  sheet.removeColumn(3);
+  check(sheet.setCell(2, 3, drawing) && target->getDecalLayers() == layers &&
+            paint.read(sheet, 0).state == State::MissingSource,
+        "removed artwork rebound to a replacement column");
+  std::vector<State> states;
+  const auto missing =
+      DecalPreview::compose(sheet, layers, 0, QSize(32, 32), &states);
+  check(states == std::vector<State>{State::MissingSource, State::Blank} &&
+            !missing.isNull() && missing.pixel(16, 16) == 0,
+        "missing or muted artwork left a stale preview");
+}
+
+void checkVectorAction(const QTemporaryDir &temp) {
+  ToonzScene scene;
+  auto *sheet = scene.getTopXsheet();
+  scene.getProperties()->getOutputProperties()->setFrameRate(24);
+  TXshSimpleLevelP level = new TXshSimpleLevel(L"Vector Action Drawing");
+  level->setScene(&scene);
+  level->setType(PLI_XSHLEVEL);
+  level->setPath(TFilePath(temp.filePath("drawing.pli")));
+  level->setPalette(new TPalette);
+
+  TVectorImageP source(new TVectorImage);
+  source->setPalette(level->getPalette());
+  source->addStroke(new TStroke({{0, 0, 1}, {5, 0, 1}, {10, 0, 1}}), false);
+  source->getStroke(0)->setStyle(1);
+  const TFrameId fid(1);
+  level->setFrame(fid, source);
+  const TXshCell cell(level.getPointer(), fid);
+  check(sheet->setCell(1, 0, cell) && sheet->setCell(13, 0, cell) &&
+            sheet->setCell(13, 1, cell),
+        "expose the same vector drawing in two columns");
+  auto action = VectorAction::forDrawing(source);
+  VectorAction::Offsets offsets;
+  for (int i = 0; i < 3; ++i) offsets[{0, i}] = TPointD(40, 20);
+  action.setKeys(1, offsets);
+  auto *column = sheet->getColumn(0)->getLevelColumn();
+  column->setVectorAction({level.getPointer(), fid,
+                           TFilePath(temp.filePath("drawing.vact")), 1,
+                           std::make_shared<const VectorAction>(action)});
+  const auto decal = DecalSource::bind(*sheet, 0);
+  const TVectorImageP held(decal.read(*sheet, 13).image);
+  const TVectorImageP other(
+      DecalSource::bind(*sheet, 1).read(*sheet, 13).image);
+  check(held && other &&
+            held->getStroke(0)->getControlPoint(0) == TThickPoint(20, 10, 1) &&
+            source->getStroke(0)->getControlPoint(0) == TThickPoint(0, 0, 1) &&
+            other->getStroke(0)->getControlPoint(0) == TThickPoint(0, 0, 1),
+        "decal missed a held Vector Action or posed another instance");
+
+  const auto pose = [&](int row) {
+    return DecalPreview::compose(*sheet, {DecalLayer{decal}}, row,
+                                 QSize(512, 256));
+  };
+  check(pose(1) != pose(13), "preview ignored the animated vector stroke");
+  const auto restored =
+      reopenSheet(sheet, TFilePath(temp.filePath("vector-action-sheet.xml")));
+  check(decal.columnIndex(*restored) == 0,
+        "decal source identity was lost when the Xsheet reopened");
+}
+}  // namespace
+
+int main(int argc, char **argv) {
+  QApplication app(argc, argv);
+  TThread::init();
+  TRenderer::initialize();
+  try {
+    QTemporaryDir temp;
+    check(temp.isValid(), "temporary directory");
+    checkDecalSources(temp);
+    checkManager(temp);
+    checkVectorAction(temp);
+    checkDecalManager();
+  } catch (const TException &e) {
+    std::wcerr << e.getMessage() << '\n';
+    return 1;
+  } catch (const std::exception &e) {
+    std::cerr << e.what() << '\n';
+    return 1;
+  }
+  return 0;
+}

@@ -8,6 +8,7 @@
 #include "frameheadgadget.h"
 #include "floatingpanelcommand.h"
 #include "menubarcommandids.h"
+#include "exportlevelcommand.h"
 #include "filmstripselection.h"
 #include "onionskinmaskgui.h"
 #include "comboviewerpane.h"
@@ -1445,7 +1446,8 @@ void FilmstripFrames::timerEvent(QTimerEvent *) {
 //-----------------------------------------------------------------------------
 
 void FilmstripFrames::contextMenuEvent(QContextMenuEvent *event) {
-  QMenu *menu             = new QMenu();
+  QMenu contextMenu;
+  QMenu *menu             = &contextMenu;
   TXshSimpleLevel *sl     = getLevel();
   bool isSubsequenceLevel = (sl && sl->isSubsequence());
   bool isReadOnly         = (sl && sl->isReadOnly());
@@ -1478,6 +1480,11 @@ void FilmstripFrames::contextMenuEvent(QContextMenuEvent *event) {
     menu->addAction(cm->getAction(MI_MergeFrames));
   }
   menu->addAction(cm->getAction(MI_ExposeResource));
+  if (sl && sl->getType() == PLI_XSHLEVEL) {
+    const int index =
+        m_isVertical ? y2index(event->pos().y()) : x2index(event->pos().x());
+    IoCmd::addExportToSvgAction(*menu, sl, sl->getFrameId(index));
+  }
   if (!isSubsequenceLevel && !isReadOnly) {
     menu->addAction(cm->getAction(MI_AddFrames));
     menu->addAction(cm->getAction(MI_Renumber));

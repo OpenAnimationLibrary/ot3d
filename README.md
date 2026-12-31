@@ -1,5 +1,9 @@
 # OT3D
 
+<p align="center">
+  <img src="toonz/sources/toonz/Resources/splash.svg" width="610" alt="OpenToonz 3D splash with raised red and blue lettering">
+</p>
+
 OT3D is an experimental downstream of [OpenToonz](https://github.com/opentoonz/opentoonz)
 for productions that combine 2D artwork and externally authored 3D assets in one
 interactive virtual space.

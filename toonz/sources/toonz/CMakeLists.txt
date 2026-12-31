@@ -175,6 +175,8 @@ set(HEADERS
     ampaintdelta.h
     ampaintdialog.h
     modelproxybake.h
+    orbitstill.h
+    viewertarget.h
     ampaintstroke.h
     ampaintview.h
     vectoractionmenu.h
@@ -186,7 +188,11 @@ set(HEADERS
     columncommand.h
     columnselection.h
     customhelplink.h
+    splashimage.h
+    splashsettings.h
     curveio.h
+    decalmanager.h
+    decalpreview.h
     drawingdata.h
     exportlevelcommand.h
     filedata.h
@@ -246,11 +252,16 @@ set(SOURCES
     commandbar.cpp
     commandbarpopup.cpp
     history.cpp
+    decalmanager.cpp
+    decalmanagerpanel.cpp
+    decalpreview.cpp
     loadfoldercommand.cpp
     loadfolderpopup.cpp
     main.cpp
     mainwindow.cpp
     customhelplink.cpp
+    splashimage.cpp
+    splashrender.cpp
     matchline.cpp
     menubar.cpp
     menubarpopup.cpp
@@ -290,6 +301,7 @@ set(SOURCES
     liverendercontroller.cpp
     ../glb/livegpu.cpp
     hybridsceneviewer.cpp
+    orbitstill.cpp
     sceneviewer.cpp
     sceneviewerevents.cpp
     viewerdraw.cpp

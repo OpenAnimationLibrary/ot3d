@@ -36,6 +36,7 @@
 #define MI_SaveLevel "MI_SaveLevel"
 #define MI_SaveLevelAs "MI_SaveLevelAs"
 #define MI_ExportLevel "MI_ExportLevel"
+#define MI_ExportToSVG "MI_ExportToSVG"
 #define MI_ExportAllLevels "MI_ExportAllLevels"
 #define MI_SavePaletteAs "MI_SavePaletteAs"
 #define MI_OverwritePalette "MI_OverwritePalette"
@@ -49,6 +50,7 @@
 #define MI_OutputSettings "MI_OutputSettings"
 #define MI_PreviewSettings "MI_PreviewSettings"
 #define MI_Render "MI_Render"
+#define MI_RenderFrom3DView "MI_RenderFrom3DView"
 #define MI_FastRender "MI_FastRender"
 #define MI_Preview "MI_Preview"
 #define MI_SoundTrack "MI_SoundTrack"
@@ -511,6 +513,7 @@
 #define MI_ZoomOutAndFitPanel "MI_ZoomOutAndFitPanel"
 
 #define MI_OpenPrimitiveLibrary "MI_OpenPrimitiveLibrary"
+#define MI_OpenDecalManager "MI_OpenDecalManager"
 #define MI_OpenCustomPanels "MI_OpenCustomPanels"
 #define MI_CustomPanelEditor "MI_CustomPanelEditor"
 

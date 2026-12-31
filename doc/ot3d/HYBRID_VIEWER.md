@@ -1,5 +1,46 @@
 # Replacement hybrid Viewer — initial draft
 
+## Save a still from 3D View
+
+1. In the main Xsheet, stop playback and turn Preview off. Switch the Viewer
+   to **3D View**. Orbit, roll, pan and zoom to frame the shot.
+2. Right-click that Viewer and choose **Save 3D View as PNG...**.
+3. Choose **Viewer size**, **Full HD**, **4K UHD** or **Custom**. A wider
+   output shows more at the sides. A taller output shows more above and
+   below. The whole Viewer frame stays centered at the same proportions.
+4. Choose a transparent, white or black background. Keep **Include 2D
+   drawings behind models** checked to include the artwork. Select **Show
+   model wireframes** for a wireframe study. The default is solid.
+5. Click **Save As...** and choose a PNG file. OT3D asks before replacing an
+   existing image.
+
+This command draws a fresh image at the chosen resolution using the current
+frame's posed geometry, Camstand visibility and Viewer colors. It keeps the
+scene camera, keyframes, Viewer settings and Xsheet unchanged. The resulting
+8-bit PNG excludes the camera outline, 3D guides, onion skins, control points
+and other tool overlays. PNG export works without FFmpeg.
+
+The models share a depth buffer. As in the orbiting Viewer, drawings form a
+separate layer behind the models. This still uses the Viewer's geometry,
+including patch paint and an inspected 3D group where supported. It leaves
+out the final FX composite, display calibration and downstream lighting.
+It operates on the main sheet and does not traverse nested model columns.
+For full compositing, use the scene render workflow.
+
+The image limit is 8,192 pixels per side and 33,554,432 pixels total. GPU
+limits may be lower. If the Viewer would substitute bounds above one million
+triangles, hide some columns before exporting. Blank images and failed
+captures leave existing files untouched.
+
+### Check a saved view
+
+Use two overlapping models, a painted or translucent surface and an
+asymmetric 2D drawing. Pose a bone, roll and pan the view, then export a
+transparent image at twice the Viewer dimensions. Compare the framing,
+orientation, paint and depth at the overlap. Repeat on white, with drawings
+disabled and with one model hidden. Check that the camera keys and Viewer
+settings are unchanged and that canceling replacement preserves the first PNG.
+
 ## Drawing with a model proxy
 
 1. In the Xsheet or Timeline, right-click the name of an A:M or GLB model

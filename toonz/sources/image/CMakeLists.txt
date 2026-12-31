@@ -212,6 +212,18 @@ target_link_libraries(image
     ${EXTRA_LIBS}
 )
 
+if(BUILD_SVG_LEVEL_TESTS)
+    add_executable(svgrender_test tests/svgrender_test.cpp)
+    target_link_libraries(svgrender_test PRIVATE Qt5::Svg Qt5::Gui)
+    add_executable(svg_level_test tests/svg_level_test.cpp)
+    target_link_libraries(svg_level_test PRIVATE image toonzlib tnzcore tnzbase Qt5::Gui)
+    foreach(test_name svgrender svg_level)
+        add_test(NAME ${test_name} COMMAND ${test_name}_test)
+        ot_configure_native_test_runtime(${test_name})
+        set_property(TEST ${test_name} APPEND PROPERTY ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endforeach()
+endif()
+
 if(BUILD_EXR_TESTS)
     add_executable(tiio_exr_test tests/tiio_exr_test.cpp)
     target_link_libraries(tiio_exr_test PRIVATE image OpenEXR::OpenEXR)

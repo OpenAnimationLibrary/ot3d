@@ -108,6 +108,28 @@ void ensureHelpActions(QMenu *helpMenu) {
   enableQuicklinkEditing(helpMenu);
 }
 
+// Older room layouts can place Export Level in File, Level or a submenu.
+// Respect an existing SVG command anywhere in the saved layout.
+void ensureExportToSVG(QMenuBar *menuBar) {
+  auto *commands = CommandManager::instance();
+  auto *svg      = commands->getAction(MI_ExportToSVG);
+  if (!svg || menuBar->actions().contains(svg)) return;
+
+  auto *anchor    = commands->getAction(MI_ExportLevel);
+  QMenu *target   = nullptr;
+  QAction *before = nullptr;
+  for (QMenu *menu : menuBar->findChildren<QMenu *>()) {
+    const auto actions = menu->actions();
+    if (actions.contains(svg)) return;
+    const int index = actions.indexOf(anchor);
+    if (!target && index >= 0) {
+      target = menu;
+      before = actions.value(index + 1);
+    }
+  }
+  if (target) target->insertAction(before, svg);
+}
+
 bool menuContainsAction(QMenu *menu, QAction *target) {
   for (QAction *action : menu->actions()) {
     if (action == target) return true;
@@ -447,10 +469,14 @@ QMenuBar *StackedMenuBar::loadMenuBar(const TFilePath &fp) {
             if (title == QStringLiteral("Windows")) {
               ensureAlignmentPanelAction(menu);
               addExrInspector(menu);
-              ensureActionsAfter(menu, MI_OpenFileBrowser,
-                                 {MI_OpenPrimitiveLibrary});
+              ensureActionsAfter(
+                  menu, MI_OpenFileBrowser,
+                  {MI_OpenPrimitiveLibrary, MI_OpenDecalManager});
             }
-            if (title == QStringLiteral("Render")) ensureLiveRenderAction(menu);
+            if (title == QStringLiteral("Render")) {
+              ensureLiveRenderAction(menu);
+              ensureActionsAfter(menu, MI_Render, {MI_RenderFrom3DView});
+            }
             menuBar->addMenu(menu);
           } else {
             reader.raiseError(tr("Failed to load menu %1").arg(title));
@@ -487,6 +513,7 @@ QMenuBar *StackedMenuBar::loadMenuBar(const TFilePath &fp) {
     qDebug() << "XML error:" << reader.errorString();
     return 0;
   }
+  ensureExportToSVG(menuBar);
   return menuBar;
 }
 
@@ -565,6 +592,7 @@ QMenuBar *StackedMenuBar::createCleanupMenuBar() {
   addMenuItem(filesMenu, MI_SaveLevel);
   addMenuItem(filesMenu, MI_SaveLevelAs);
   addMenuItem(filesMenu, MI_ExportLevel);
+  addMenuItem(filesMenu, MI_ExportToSVG);
   addMenuItem(filesMenu, MI_OpenRecentLevel);
   filesMenu->addSeparator();
   addMenuItem(filesMenu, MI_ConvertFileWithInput);
@@ -623,6 +651,7 @@ QMenuBar *StackedMenuBar::createCleanupMenuBar() {
   QMenu *windowsMenu = addMenu(tr("Windows"), cleanupMenuBar);
   addMenuItem(windowsMenu, MI_OpenFileBrowser);
   addMenuItem(windowsMenu, MI_OpenPrimitiveLibrary);
+  addMenuItem(windowsMenu, MI_OpenDecalManager);
   addExrInspector(windowsMenu);
   addMenuItem(windowsMenu, MI_OpenPreproductionBoard);
   addMenuItem(windowsMenu, MI_OpenStyleControl);
@@ -699,6 +728,7 @@ QMenuBar *StackedMenuBar::createPltEditMenuBar() {
   addMenuItem(filesMenu, MI_SaveLevel);
   addMenuItem(filesMenu, MI_SaveLevelAs);
   addMenuItem(filesMenu, MI_ExportLevel);
+  addMenuItem(filesMenu, MI_ExportToSVG);
   addMenuItem(filesMenu, MI_OpenRecentLevel);
   addMenuItem(filesMenu, MI_LevelSettings);
   filesMenu->addSeparator();
@@ -792,11 +822,13 @@ QMenuBar *StackedMenuBar::createPltEditMenuBar() {
   renderMenu->addSeparator();
   addMenuItem(renderMenu, MI_OutputSettings);
   addMenuItem(renderMenu, MI_Render);
+  addMenuItem(renderMenu, MI_RenderFrom3DView);
 
   //---Windows Menu
   QMenu *windowsMenu = addMenu(tr("Windows"), pltEditMenuBar);
   addMenuItem(windowsMenu, MI_OpenFileBrowser);
   addMenuItem(windowsMenu, MI_OpenPrimitiveLibrary);
+  addMenuItem(windowsMenu, MI_OpenDecalManager);
   addExrInspector(windowsMenu);
   addMenuItem(windowsMenu, MI_OpenPreproductionBoard);
   addMenuItem(windowsMenu, MI_OpenFileViewer);
@@ -873,6 +905,7 @@ QMenuBar *StackedMenuBar::createInknPaintMenuBar() {
   addMenuItem(filesMenu, MI_SaveLevelAs);
   addMenuItem(filesMenu, MI_OpenRecentLevel);
   addMenuItem(filesMenu, MI_ExportLevel);
+  addMenuItem(filesMenu, MI_ExportToSVG);
   addMenuItem(filesMenu, MI_LevelSettings);
   addMenuItem(filesMenu, MI_CanvasSize);
   filesMenu->addSeparator();
@@ -988,6 +1021,7 @@ QMenuBar *StackedMenuBar::createInknPaintMenuBar() {
   addMenuItem(windowsMenu, MI_OpenColorModel);
   addMenuItem(windowsMenu, MI_OpenFileBrowser);
   addMenuItem(windowsMenu, MI_OpenPrimitiveLibrary);
+  addMenuItem(windowsMenu, MI_OpenDecalManager);
   addExrInspector(windowsMenu);
   addMenuItem(windowsMenu, MI_OpenPreproductionBoard);
   addMenuItem(windowsMenu, MI_OpenFilmStrip);
@@ -1080,6 +1114,7 @@ QMenuBar *StackedMenuBar::createXsheetMenuBar() {
   addMenuItem(levelsMenu, MI_SaveLevel);
   addMenuItem(levelsMenu, MI_SaveLevelAs);
   addMenuItem(levelsMenu, MI_ExportLevel);
+  addMenuItem(levelsMenu, MI_ExportToSVG);
   addMenuItem(levelsMenu, MI_OpenRecentLevel);
   addMenuItem(levelsMenu, MI_LevelSettings);
   addMenuItem(levelsMenu, MI_CanvasSize);
@@ -1167,6 +1202,7 @@ QMenuBar *StackedMenuBar::createXsheetMenuBar() {
   renderMenu->addSeparator();
   addMenuItem(renderMenu, MI_OutputSettings);
   addMenuItem(renderMenu, MI_Render);
+  addMenuItem(renderMenu, MI_RenderFrom3DView);
   renderMenu->addSeparator();
   addMenuItem(renderMenu, MI_Link);
 
@@ -1176,6 +1212,7 @@ QMenuBar *StackedMenuBar::createXsheetMenuBar() {
   addMenuItem(windowsMenu, MI_OpenComboViewer);
   addMenuItem(windowsMenu, MI_OpenFileBrowser);
   addMenuItem(windowsMenu, MI_OpenPrimitiveLibrary);
+  addMenuItem(windowsMenu, MI_OpenDecalManager);
   addExrInspector(windowsMenu);
   addMenuItem(windowsMenu, MI_OpenPreproductionBoard);
   addMenuItem(windowsMenu, MI_OpenFunctionEditor);
@@ -1252,6 +1289,7 @@ QMenuBar *StackedMenuBar::createBatchesMenuBar() {
   QMenu *windowsMenu = addMenu(tr("Windows"), batchesMenuBar);
   addMenuItem(windowsMenu, MI_OpenFileBrowser);
   addMenuItem(windowsMenu, MI_OpenPrimitiveLibrary);
+  addMenuItem(windowsMenu, MI_OpenDecalManager);
   addExrInspector(windowsMenu);
   addMenuItem(windowsMenu, MI_OpenPreproductionBoard);
   addMenuItem(windowsMenu, MI_OpenBatchServers);
@@ -1451,6 +1489,7 @@ QMenuBar *StackedMenuBar::createFullMenuBar() {
   addMenuItem(levelMenu, MI_SaveAllLevels);
   addMenuItem(levelMenu, MI_OpenRecentLevel);
   addMenuItem(levelMenu, MI_ExportLevel);
+  addMenuItem(levelMenu, MI_ExportToSVG);
   addMenuItem(levelMenu, MI_ExportAllLevels);
   levelMenu->addSeparator();
   addMenuItem(levelMenu, MI_AddFrames);
@@ -1607,6 +1646,7 @@ QMenuBar *StackedMenuBar::createFullMenuBar() {
   renderMenu->addSeparator();
   addMenuItem(renderMenu, MI_OutputSettings);
   addMenuItem(renderMenu, MI_Render);
+  addMenuItem(renderMenu, MI_RenderFrom3DView);
   renderMenu->addSeparator();
   addMenuItem(renderMenu, MI_FastRender);
 
@@ -1676,6 +1716,7 @@ QMenuBar *StackedMenuBar::createFullMenuBar() {
   windowsMenu->addSeparator();
   addMenuItem(windowsMenu, MI_OpenFileBrowser);
   addMenuItem(windowsMenu, MI_OpenPrimitiveLibrary);
+  addMenuItem(windowsMenu, MI_OpenDecalManager);
   addExrInspector(windowsMenu);
   addMenuItem(windowsMenu, MI_OpenPreproductionBoard);
   addMenuItem(windowsMenu, MI_OpenFileBrowser2);

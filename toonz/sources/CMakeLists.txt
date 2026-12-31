@@ -735,10 +735,11 @@ set(CMAKE_CXX_FLAGS "${CXX_WARNINGS} ${CMAKE_CXX_FLAGS}")
 include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/OpenEXR.cmake")
 include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/TestRuntime.cmake")
 
+option(BUILD_SVG_LEVEL_TESTS "Build retained SVG level and tile rendering tests" OFF)
 option(BUILD_EXR_TESTS "Build the OpenEXR image I/O and level source regression tests" OFF)
 option(BUILD_EXR_AOV_FX_TESTS "Build the OpenEXR AOV FX regression test" OFF)
 option(BUILD_AM_LEVEL_TESTS "Build native A:M level and stage regression tests" OFF)
-if(BUILD_EXR_TESTS OR BUILD_EXR_AOV_FX_TESTS OR BUILD_AM_LEVEL_TESTS)
+if(BUILD_SVG_LEVEL_TESTS OR BUILD_EXR_TESTS OR BUILD_EXR_AOV_FX_TESTS OR BUILD_AM_LEVEL_TESTS)
     enable_testing()
 endif()
 
@@ -756,6 +757,19 @@ add_subdirectory(image)
 add_subdirectory(exr)
 add_subdirectory(toonzqt)
 add_subdirectory(tnztools)
+
+if(BUILD_AM_LEVEL_TESTS)
+    add_executable(decalsource_test
+        toonzlib/tests/decalsource_test.cpp
+        toonzlib/tests/decalmanager_test.cpp
+        toonz/decalmanager.cpp
+        toonz/decalpreview.cpp
+    )
+    target_link_libraries(decalsource_test PRIVATE toonzlib tnzbase tnzcore otam otglb Qt5::Widgets)
+    add_test(NAME decalsource COMMAND decalsource_test)
+    ot_configure_native_test_runtime(decalsource)
+    set_property(TEST decalsource APPEND PROPERTY ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endif()
 
 add_subdirectory(${SDKROOT}/lzo/driver lzodriver)
 

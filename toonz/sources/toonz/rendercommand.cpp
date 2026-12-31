@@ -8,6 +8,8 @@
 #include "flipbook.h"
 #include "filebrowsermodel.h"
 #include "previewfxmanager.h"
+#include "menubarcommandids.h"
+#include "sceneviewer.h"
 
 // TnzQt includes
 #include "toonzqt/menubarcommand.h"
@@ -16,6 +18,9 @@
 
 // TnzLib includes
 #include "toonz/preferences.h"
+#include "toonz/amlevelrender.h"
+#include "toonz/childstack.h"
+#include "toonz/tframehandle.h"
 #include "toonz/toonzscene.h"
 #include "toonz/tscenehandle.h"
 #include "toonz/txsheet.h"
@@ -223,18 +228,22 @@ public:
       , m_timeStretchFactor(1)
       , m_multimediaRender(0) {
     setCommandHandler("MI_Render", this, &RenderCommand::onRender);
+    setCommandHandler(MI_RenderFrom3DView, this,
+                      &RenderCommand::onRenderFrom3DView);
     setCommandHandler("MI_FastRender", this, &RenderCommand::onFastRender);
     setCommandHandler("MI_Preview", this, &RenderCommand::onPreview);
   }
 
   bool init(bool isPreview);  // true if r0<=r1
-  void rasterRender(bool isPreview, int &buildingFrame);
+  void rasterRender(bool isPreview, int &buildingFrame,
+                    const AMModelCamera *view);
   void multimediaRender();
   void onRender();
+  void onRenderFrom3DView();
   void onFastRender();
   void onPreview();
   static void resetBgColor();
-  void doRender(bool isPreview);
+  void doRender(bool isPreview, const AMModelCamera *view = nullptr);
 };
 
 RenderCommand renderCommand;
@@ -457,7 +466,8 @@ public:
 
 //---------------------------------------------------------
 
-void RenderCommand::rasterRender(bool isPreview, int &buildingFrame) {
+void RenderCommand::rasterRender(bool isPreview, int &buildingFrame,
+                                 const AMModelCamera *view) {
   ToonzScene *scene = TApp::instance()->getCurrentScene()->getScene();
 
   if (isPreview) {
@@ -556,9 +566,9 @@ void RenderCommand::rasterRender(bool isPreview, int &buildingFrame) {
 
   // The renderer keeps a non-owning listener pointer. Until the render is
   // queued, destroy the modal dialog on any setup failure.
+  // init() has already applied the output step to the number of queued frames.
   auto listener = std::make_unique<RenderListener>(
-      movieRenderer.getTRenderer(), m_fp, ((m_numFrames - 1) / m_step) + 1,
-      isPreview);
+      movieRenderer.getTRenderer(), m_fp, m_numFrames, isPreview);
   QObject::connect(listener.get(), &RenderListener::canceled, &movieRenderer,
                    &MovieRenderer::onCanceled);
   movieRenderer.addListener(listener.get());
@@ -579,6 +589,10 @@ void RenderCommand::rasterRender(bool isPreview, int &buildingFrame) {
       QObject::tr("Building Schematic...", "RenderCommand"));
   progress.show();
 
+  const auto buildFrame = [&](double row) {
+    return view ? buildSceneFxFrom3DView(scene, row, *view, rs)
+                : buildSceneFx(scene, row, rs.m_shrinkX, isPreview);
+  };
   for (int i = 0; i < m_numFrames; ++i, m_r += m_stepd) {
     buildingFrame = tfloor(m_r) + 1;
     progress.setValue(i);
@@ -588,13 +602,12 @@ void RenderCommand::rasterRender(bool isPreview, int &buildingFrame) {
     });
     if (camera) scene->shiftCameraX(-rs.m_stereoscopicShift / 2);
     TFxPair fx;
-    fx.m_frameA = buildSceneFx(scene, m_r, rs.m_shrinkX, isPreview);
+    fx.m_frameA = buildFrame(m_r);
 
     if (fieldRendering || camera) {
       if (camera && !fieldRendering)
         scene->shiftCameraX(rs.m_stereoscopicShift);
-      fx.m_frameB = buildSceneFx(scene, m_r + 0.5 / m_timeStretchFactor,
-                                 rs.m_shrinkX, isPreview);
+      fx.m_frameB = buildFrame(m_r + 0.5 / m_timeStretchFactor);
     } else
       fx.m_frameB = TRasterFxP();
     movieRenderer.addFrame(m_r, fx);
@@ -807,6 +820,29 @@ void RenderCommand::multimediaRender() {
 
 void RenderCommand::onRender() { doRender(false); }
 
+void RenderCommand::onRenderFrom3DView() {
+  auto *app    = TApp::instance();
+  auto *viewer = app->getActiveViewer();
+  auto *scene  = app->getCurrentScene()->getScene();
+  if (!viewer || !viewer->isVisible() || !viewer->is3DView() ||
+      viewer->isPreviewEnabled() || app->getCurrentFrame()->isEditingLevel() ||
+      scene->getChildStack()->getAncestorCount()) {
+    DVGui::warning(
+        QObject::tr("Switch the active Viewer to 3D View in the main scene "
+                    "with Preview off."));
+    return;
+  }
+  try {
+    const auto view = cameraFrom3DView(
+        *scene->getCurrentCamera(), viewer->getViewportSize(),
+        viewer->getPan3D(), viewer->getZoomScale3D(), viewer->getPhi3D(),
+        viewer->getTheta3D(), viewer->getRoll3D());
+    doRender(false, &view);
+  } catch (const std::exception &e) {
+    DVGui::warning(QString::fromUtf8(e.what()));
+  }
+}
+
 void RenderCommand::onFastRender() {
   TOutputProperties *prop = TApp::instance()
                                 ->getCurrentScene()
@@ -843,12 +879,47 @@ void RenderCommand::onPreview() { doRender(true); }
 
 //---------------------------------------------------------
 
-void RenderCommand::doRender(bool isPreview) {
+void RenderCommand::doRender(bool isPreview, const AMModelCamera *view) {
   bool isWritable = true;
   bool isMultiFrame;
   /*-- Initialization. Calculate frame range and, for Render, also create output
    * path from OutputSettings --*/
   if (!init(isPreview)) return;
+  if (view) {
+    const auto *output = TApp::instance()
+                             ->getCurrentScene()
+                             ->getScene()
+                             ->getProperties()
+                             ->getOutputProperties();
+    const auto &settings = output->getRenderSettings();
+    if (m_multimediaRender || settings.m_stereoscopic ||
+        (m_fp.getType() == "exr" && output->getExrPasses())) {
+      DVGui::warning(QObject::tr(
+          "Render from 3D View requires a single output. Turn off multiple "
+          "rendering, stereoscopic output and EXR passes in Output Settings."));
+      return;
+    }
+    if (settings.m_useModelProxies) {
+      DVGui::warning(QObject::tr(
+          "Turn off Use Model Proxies in Output Settings. Model proxies "
+          "are framed by the scene camera."));
+      return;
+    }
+    // Keep the normal camera output and the saved scene settings intact.
+    m_fp = m_fp.withName(m_fp.getWideName() + L"-3DView");
+    const auto prompt =
+        QObject::tr(
+            "Render frames %1 to %2 (step %3) from the current 3D View?\n"
+            "The view stays fixed while the scene animates. Existing output "
+            "at this destination may be replaced.\n\n%4")
+            .arg(m_r0 + 1)
+            .arg(m_r1 + 1)
+            .arg(m_step)
+            .arg(toQString(m_fp));
+    if (DVGui::MsgBox(prompt, QObject::tr("Render"), QObject::tr("Cancel")) !=
+        1)
+      return;
+  }
   if (m_fp.getDots() == ".") {
     isMultiFrame = false;
     TFileStatus fs(m_fp);
@@ -916,10 +987,16 @@ void RenderCommand::doRender(bool isPreview) {
 
     else
       /*-- Normal rendering --*/
-      rasterRender(isPreview, buildingFrame);
+      rasterRender(isPreview, buildingFrame, view);
   } catch (TException &e) {
     DVGui::warning(QString::fromStdString(::to_string(e.getMessage())));
   } catch (const std::bad_alloc &) {
+    if (view) {
+      DVGui::warning(QObject::tr(
+          "Not enough memory to render from 3D View. Try a shorter range "
+          "or reduce the number of models."));
+      return;
+    }
     DVGui::warning(
         buildingFrame
             ? QObject::tr(

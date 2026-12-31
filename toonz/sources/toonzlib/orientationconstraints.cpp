@@ -23,16 +23,9 @@ std::string TStageObject::getConstraintIdentity() {
 }
 TStageObject *TStageObject::resolveConstraintTarget(
     const Constraint &link) const {
-  auto *target = m_tree->getStageObject(link.target, false);
-  if (link.targetIdentity.empty()) return target;
-  if (target && target->m_constraintIdentity == link.targetIdentity)
-    return target;
-  for (int i = 0; i < m_tree->getStageObjectCount(); ++i) {
-    auto *candidate = m_tree->getStageObject(i);
-    if (candidate->m_constraintIdentity == link.targetIdentity)
-      return candidate;
-  }
-  return nullptr;
+  if (link.targetIdentity.empty())
+    return m_tree->getStageObject(link.target, false);
+  return m_tree->findLinkedObject(link.target, link.targetIdentity);
 }
 TStageObjectId TStageObject::getConstraintTargetId(
     const Constraint &link) const {

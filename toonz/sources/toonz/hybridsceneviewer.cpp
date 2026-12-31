@@ -41,7 +41,11 @@
 #include "amframing.h"
 #include "amrigidview.h"
 #include "modelproxy.h"
-#include <QOpenGLFramebufferObject>
+#include "viewertarget.h"
+#include "toonz/onionskinmask.h"
+#include "toonz/txshsimplelevel.h"
+#include <QScopedValueRollback>
+#include <QtCore/qscopeguard.h>
 
 #include <QDebug>
 #include <QOpenGLContext>
@@ -420,67 +424,24 @@ void HybridSceneViewer::reportDiagnostic(const QString &message) {
   setToolTip(message);
 }
 
-// An isolated color + depth target for a single model, without the Viewer
-// background, overlays, 2D drawings, or the column's own opacity/filter.
-// The active framebuffer may belong to color calibration or a Qt widget.
-namespace {
-class ProxyTargetScope {
-  GLint m_framebuffer = 0, m_matrixMode = GL_MODELVIEW;
-
-public:
-  ProxyTargetScope() {
-    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &m_framebuffer);
-    glGetIntegerv(GL_MATRIX_MODE, &m_matrixMode);
-    glPushAttrib(GL_ALL_ATTRIB_BITS);
-    glPushClientAttrib(GL_CLIENT_PIXEL_STORE_BIT);
-    glMatrixMode(GL_PROJECTION);
-    glPushMatrix();
-    glMatrixMode(GL_MODELVIEW);
-    glPushMatrix();
-  }
-  ~ProxyTargetScope() {
-    auto *gl = QOpenGLContext::currentContext()->functions();
-    gl->glBindFramebuffer(GL_FRAMEBUFFER, GLuint(m_framebuffer));
-    glMatrixMode(GL_PROJECTION);
-    glPopMatrix();
-    glMatrixMode(GL_MODELVIEW);
-    glPopMatrix();
-    glMatrixMode(m_matrixMode);
-    glPopClientAttrib();
-    glPopAttrib();
-  }
-};
-}  // namespace
-
 struct HybridSceneViewer::ModelPass {
   TAffine view;
   int proxyColumn   = -1;
   int editingPoints = -1;
   bool painting = false, sculpting = false;
+  bool orbitStill = false, stillWireframe = false;
 };
 
 TRasterImageP HybridSceneViewer::captureModelProxy(int column,
                                                    const QSize &size,
                                                    const TAffine &view) {
-  ProxyTargetScope scope;
+  ViewerTarget::Scope scope;
   const int w = size.width(), h = size.height();
   for (int i = 0; glGetError() != GL_NO_ERROR; ++i)
     if (i >= 7) return {};
   QOpenGLFramebufferObject target(
       size, QOpenGLFramebufferObject::CombinedDepthStencil);
-  if (!target.isValid() || !target.bind() ||
-      target.attachment() == QOpenGLFramebufferObject::NoAttachment)
-    return {};
-  glViewport(0, 0, w, h);
-  glDisable(GL_SCISSOR_TEST);
-  glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-  glClearColor(0, 0, 0, 0);
-  glClear(GL_COLOR_BUFFER_BIT);
-  glMatrixMode(GL_PROJECTION);
-  glLoadIdentity();
-  glOrtho(-w * .5, w * .5, -h * .5, h * .5, -4000, 4000);
-  glMatrixMode(GL_MODELVIEW);
-  glLoadIdentity();
+  if (!ViewerTarget::bind(target, size)) return {};
   if (!drawModels({view, column}, {})) return {};
 
   // ModelDrawScope blends into transparent black with separate alpha.
@@ -495,6 +456,59 @@ TRasterImageP HybridSceneViewer::captureModelProxy(int column,
   raster->unlock();
   if (glGetError() != GL_NO_ERROR) return {};
   return TRasterImageP(raster);
+}
+
+QImage HybridSceneViewer::capture3DView(const QSize &size, bool drawings,
+                                        bool wireframe) {
+  if (!canSave3DView() || !isValid() || size.isEmpty() ||
+      size.width() > NativeModelProxyMaxSide ||
+      size.height() > NativeModelProxyMaxSide ||
+      qint64(size.width()) * size.height() > NativeModelProxyMaxPixels)
+    return {};
+  auto *previous = QOpenGLContext::currentContext();
+  auto *surface  = previous ? previous->surface() : nullptr;
+  if (previous != context()) makeCurrent();
+  const auto release = qScopeGuard([&] {
+    if (previous == context()) return;
+    if (QOpenGLContext::currentContext() == context()) doneCurrent();
+    if (previous && surface) previous->makeCurrent(surface);
+  });
+  if (!context() || QOpenGLContext::currentContext() != context()) return {};
+
+  return ViewerTarget::orbit({width(), height()}, size, [&] {
+    mult3DMatrix();
+    // Visit only the current exposure, with no onion skins, tools, guides
+    // or display checks. Models get their own shared depth pass afterwards.
+    if (drawings) {
+      QScopedValueRollback<bool> fill(TXshSimpleLevel::m_fillFullColorRaster,
+                                      false);
+      QScopedValueRollback<bool> rasterize(TXshSimpleLevel::m_rasterizePli,
+                                           false);
+      auto *app = TApp::instance();
+      OnionSkinMask mask;
+      mask.clear();
+      mask.setShowShiftOrigin(false);
+      Stage::VisitArgs args;
+      args.m_scene    = app->getCurrentScene()->getScene();
+      args.m_xsh      = app->getCurrentXsheet()->getXsheet();
+      args.m_row      = app->getCurrentFrame()->getFrame();
+      args.m_col      = -1;
+      args.m_osm      = &mask;
+      args.m_camera3d = true;
+      ImagePainter::VisualSettings settings;
+      settings.m_plasticVisualSettings.m_drawMeshesWireframe = false;
+      settings.m_useChecks                                   = false;
+      Stage::OpenGlPainter painter(
+          TAffine(), TRect(0, 0, size.width() - 1, size.height() - 1), settings,
+          false, true);
+      painter.enableCamera3D(true);
+      Stage::visit(painter, args);
+    }
+    ModelPass pass;
+    pass.orbitStill     = true;
+    pass.stillWireframe = wireframe;
+    drawModels(pass, {});
+  });
 }
 
 Stage::ModelProxies HybridSceneViewer::modelProxies(TXsheet *sheet, int row,
@@ -618,7 +632,15 @@ bool HybridSceneViewer::drawModels(const ModelPass &pass,
   const int frame = app->getCurrentFrame()->getFrame();
   const bool view3D = is3DView();
   const bool capturing    = pass.proxyColumn >= 0;
-  const bool wireframe    = !capturing && m_modelWireframe;
+  const bool wireframe =
+      pass.orbitStill ? pass.stillWireframe : !capturing && m_modelWireframe;
+  const auto checkBounds = [&] {
+    if (pass.orbitStill)
+      throw TException(
+          tr("This view exceeds the one-million-triangle Viewer limit. "
+             "Hide some models before saving.")
+              .toStdWString());
+  };
   const int editingPoints = pass.editingPoints;
   const bool painting = pass.painting, sculpting = pass.sculpting;
   const bool editing  = painting || sculpting;
@@ -690,6 +712,8 @@ bool HybridSceneViewer::drawModels(const ModelPass &pass,
           for (const auto &source : sources)
             count += source.scene->triangles.size();
           const bool boxes = count > 1000000;
+          if (boxes) checkBounds();
+          if (pass.orbitStill) triangles = count;
           for (const auto &view : sources) {
             const auto &source    = *view.scene;
             const auto &placement = view.affine;
@@ -775,7 +799,7 @@ bool HybridSceneViewer::drawModels(const ModelPass &pass,
                   }
             }
           }
-          if (!m_liveRender) {
+          if (!pass.orbitStill && !m_liveRender) {
             setLiveStatus(
                 tr("3D group: %1 models%2")
                     .arg(sources.size())
@@ -786,9 +810,10 @@ bool HybridSceneViewer::drawModels(const ModelPass &pass,
           groupedColumns.clear();
       } else {
         groupedColumns.clear();
-        if (!m_liveRender) m_liveStatus->hide();
+        if (!pass.orbitStill && !m_liveRender) m_liveStatus->hide();
       }
     } catch (const std::exception &error) {
+      if (pass.orbitStill) throw;
       groupedColumns.clear();
       items.clear();
       reportDiagnostic(QString::fromUtf8(error.what()));
@@ -811,11 +836,11 @@ bool HybridSceneViewer::drawModels(const ModelPass &pass,
         const bool sculptColumn =
             sculpting && i == app->getCurrentColumn()->getColumnIndex();
         const bool applyPlastic =
-            sculptColumn ||
+            pass.orbitStill || sculptColumn ||
             (plastic.m_applyPlasticDeformation &&
              plastic.m_showOriginalColumn != column && i != editingPoints);
         const bool applyNativeBones =
-            sculptColumn ||
+            pass.orbitStill || sculptColumn ||
             (i != editingPoints && plastic.m_showOriginalColumn != column);
         auto *level = cell.m_level->getAMLevel();
         auto *track = column->getLevelColumn();
@@ -886,6 +911,7 @@ bool HybridSceneViewer::drawModels(const ModelPass &pass,
         const double opacity = capturing ? 1.0 : column->getOpacity() / 255.0;
         if (triangles >= 1000000 ||
             snapshot->triangles.size() > 1000000 - triangles) {
+          checkBounds();
           if (capturing) return false;
           auto box = viewerBounds(*snapshot);
           triangles += box->triangles.size();
@@ -922,6 +948,7 @@ bool HybridSceneViewer::drawModels(const ModelPass &pass,
           }
         }
       } catch (const std::exception &error) {
+        if (pass.orbitStill) throw;
         reportDiagnostic(QString::fromUtf8(error.what()));
       }
       continue;
@@ -939,6 +966,7 @@ bool HybridSceneViewer::drawModels(const ModelPass &pass,
       if (geometry->triangles.empty()) continue;
       if (triangles >= 1000000 ||
           geometry->triangles.size() > 1000000 - triangles) {
+        checkBounds();
         geometry = viewerBounds(*geometry, geometry->stageUnitsPerModelUnit);
         reportDiagnostic(
             tr("Large 3D scene: extra models use wireframe bounds."));
@@ -959,10 +987,11 @@ bool HybridSceneViewer::drawModels(const ModelPass &pass,
       items.push_back({geometry, placement, object->getZ(frame),
                        column->getOpacity() / 255.0});
     } catch (const std::exception &error) {
+      if (pass.orbitStill) throw;
       reportDiagnostic(QString::fromUtf8(error.what()));
     }
   }
-  if (!capturing) {
+  if (!capturing && !pass.orbitStill) {
     for (auto it = m_rigidDraws.begin(); it != m_rigidDraws.end();) {
       if (!rigidColumns.count(it->first) && !proxies.count(it->first))
         it = m_rigidDraws.erase(it);
@@ -989,7 +1018,7 @@ bool HybridSceneViewer::drawModels(const ModelPass &pass,
 
   ModelDrawScope scope;
   const std::shared_ptr<const otam::PaintTexture> preview =
-      m_paintView.preview.lock();
+      pass.orbitStill ? nullptr : m_paintView.preview.lock();
   const auto paintFor = [&](const otam::Mesh &mesh)
       -> const std::shared_ptr<const otam::PaintTexture> & {
     return preview && &mesh == m_paintView.mesh.get() ? preview : mesh.paint;
@@ -1066,7 +1095,8 @@ bool HybridSceneViewer::drawModels(const ModelPass &pass,
       glPopMatrix();
       continue;
     }
-    const bool target = item.native && item.native == m_paintView.mesh;
+    const bool target =
+        !pass.orbitStill && item.native && item.native == m_paintView.mesh;
     if (target) {
       GLdouble matrix[16];
       glGetDoublev(GL_MODELVIEW_MATRIX, matrix);

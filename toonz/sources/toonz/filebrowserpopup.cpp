@@ -1277,7 +1277,12 @@ bool LoadLevelPopup::execute() {
       }
     }
 
-    return 0 < IoCmd::loadResources(args, true, 0);
+    const bool loaded = 0 < IoCmd::loadResources(args, true, 0);
+    // Canceling import or overwrite can exit before the SVG loader consumes
+    // this dialog's one-shot subsequence range.
+    if (!loaded && fp.getType() == "svg")
+      setLoadingLevelRange(TFrameId(1), TFrameId(0));
+    return loaded;
 
   } else {
     std::set<TFilePath>::const_iterator it;
@@ -1593,15 +1598,27 @@ SaveLevelAsPopup::SaveLevelAsPopup()
 bool SaveLevelAsPopup::execute() {
   if (m_selectedPaths.empty()) return false;
 
-  TFilePath &fp = (TFilePath &)*m_selectedPaths.begin();
+  TFilePath fp = *m_selectedPaths.begin();
 
   if (isSpaceString(QString::fromStdString(fp.getName()))) return false;
 
   // pointer to be replaced
   TXshLevel *levelToBeReplaced =
       TApp::instance()->getCurrentLevel()->getLevel();
+  if (!levelToBeReplaced) return false;
   TXsheet *xsh       = TApp::instance()->getCurrentXsheet()->getXsheet();
   int curColumnIndex = TApp::instance()->getCurrentColumn()->getColumnIndex();
+
+  // Use the actual SVG copy path for overwrite confirmation and reloading.
+  const bool retainedSvg = levelToBeReplaced->getType() == SVG_XSHLEVEL;
+  if (retainedSvg) {
+    if (fp.getType().empty()) fp = fp.withType("svg");
+    const bool sequence = levelToBeReplaced->getPath().isLevelName();
+    if (sequence && !fp.isLevelName())
+      fp = fp.withFrame();
+    else if (!sequence && fp.isLevelName())
+      fp = fp.withNoFrame();
+  }
 
   bool ret = IoCmd::saveLevel(fp);
 
@@ -1630,6 +1647,10 @@ bool SaveLevelAsPopup::execute() {
 
     IoCmd::LoadResourceArguments args(fp);
     args.expose = false;
+    if (retainedSvg) {
+      args.importPolicy = IoCmd::LoadResourceArguments::LOAD;
+      args.resourceDatas.front().m_retainSvg = true;
+    }
     int count   = IoCmd::loadResources(args);
     if (count == 0) return false;
     TXshLevelP xl = args.loadedLevels[0];

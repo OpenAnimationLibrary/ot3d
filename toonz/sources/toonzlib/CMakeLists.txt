@@ -46,6 +46,9 @@ set(HEADERS
     exrlevelsource.h
     imagebuilders.h
     ../include/toonz/txshexrlevel.h
+    ../include/toonz/txshsvglevel.h
+    ../include/toonz/svglevelloader.h
+    svgrender.h
     skeletonlut.h
     tcenterlinevectP.h
     texturemanager.h
@@ -85,6 +88,7 @@ set(HEADERS
     ../include/toonz/controlpointobserver.h
     ../include/toonz/customvectorbrushexporter.h
     ../include/toonz/currentimage.h
+    ../include/toonz/decalsource.h
     ../include/toonz/doubleparamcmd.h
     ../include/toonz/dpiscale.h
     ../include/toonz/fill.h
@@ -195,10 +199,13 @@ set(SOURCES
     columnfan.cpp
     convert2tlv.cpp
     customvectorbrushexporter.cpp
+    decalsource.cpp
     dpiscale.cpp
     exrlevelloader.cpp
     exrlevelsource.cpp
     txshexrlevel.cpp
+    txshsvglevel.cpp
+    svglevelloader.cpp
     fill.cpp
     fillutil.cpp
     fullcolorpalette.cpp
@@ -416,7 +423,7 @@ elseif(BUILD_ENV_UNIXLIKE)
     target_link_libraries(toonzlib Qt5::Core Qt5::Gui Qt5::OpenGL Qt5::Script Qt5::Multimedia ${GLUT_LIB} ${GL_LIB} ${GLEW_LIB} ${EXTRA_LIBS} ${MYPAINT_LIB_LDFLAGS})
 endif()
 
-target_link_libraries(toonzlib OpenEXR::OpenEXR otexrdocument)
+target_link_libraries(toonzlib Qt5::Svg OpenEXR::OpenEXR otexrdocument)
 
 # Native A:M parsing and shared spatial evaluation, without SDK runtime.
 target_link_libraries(toonzlib otam otglb ${Z_LIB})

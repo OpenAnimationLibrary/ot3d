@@ -58,6 +58,7 @@
 #include "toonz/txshamlevel.h"
 #include "toonz/txshglblevel.h"
 #include "toonz/txshexrlevel.h"
+#include "toonz/svglevelloader.h"
 #include "toonz/txshsimplelevel.h"
 #include "toonz/txshchildlevel.h"
 #include "toonz/txshlevelcolumn.h"
@@ -1178,8 +1179,9 @@ TXshLevel *loadLevel(
       isFirstTime && expose && !modelPosition && !choreographyInstance &&
       !projectPlacement &&
       Preferences::instance()->isAutoRemoveUnusedLevelsEnabled();
-  const bool isAM = actualPath.getType() == "mdl";
-  if (removeUnused && !isAM) {
+  // Keep the previous cast entry until the replacement is usable.
+  const bool deferRemoval = actualPath.getType() == "mdl" || rd.m_retainSvg;
+  if (removeUnused && !deferRemoval) {
     removeSameNamedUnusedLevel(scene, actualPath, levelName);
   }
 
@@ -1195,9 +1197,11 @@ TXshLevel *loadLevel(
       std::string format = actualPath.getType();
       if (format == "tzp" || format == "tzu") convertingPopup->show();
 
-      auto readLevel = [&] {
+      auto readLevel = [&]() -> TXshLevel * {
+        if (rd.m_retainSvg && format == "svg")
+          return SvgLevel::loadRetainedLevel(scene, actualPath, levelName);
         const auto *options = rd.m_options ? &*rd.m_options : nullptr;
-        // SVGs are treated as PLI. Ignore the fIds lists.
+        // The SVG-to-PLI converter reads its own frame list.
         if (format != "svg" && !fIds.empty() && doesFileActuallyExist)
           return scene->loadLevel(actualPath, options, levelName, fIds);
         return scene->loadLevel(actualPath, options);
@@ -1215,7 +1219,7 @@ TXshLevel *loadLevel(
         return 0;
       }
 
-      if (removeUnused && isAM)
+      if (removeUnused && deferRemoval)
         removeSameNamedUnusedLevel(scene, actualPath, levelName, xl);
 
       TXshSimpleLevel *sl = xl->getSimpleLevel();
@@ -3052,6 +3056,27 @@ int IoCmd::loadResources(LoadResourceArguments &args, bool updateRecentFile,
 
     bool isScene = (TFileType::getInfo(path) == TFileType::TOONZSCENE);
 
+    // Choose before process() copies or overwrites a project resource. A
+    // retained copy from Save Level As already has an explicit source type.
+    if (path.getType() == "svg" && !rd.m_retainSvg && !scene->isLoading()) {
+      if (getLevelByPath(scene, scene->decodeFilePath(path))) {
+        rd.m_retainSvg = true;
+      } else {
+        const int choice = DVGui::MsgBox(
+            QObject::tr("Keep %1 as a read-only SVG level or convert it to "
+                        "editable Toonz vectors?")
+                .arg(origName),
+            QObject::tr("Open as SVG Level"),
+            QObject::tr("Convert to Toonz Vector Level"), QObject::tr("Cancel"),
+            0);
+        if (choice != 1 && choice != 2) {
+          setLoadingLevelRange(TFrameId(1), TFrameId(0));
+          continue;
+        }
+        rd.m_retainSvg = choice == 1;
+      }
+    }
+
     if (scene->isExternPath(path) || isScene) {
       // extern resource: import or link?
       int ret = importDialog.askImportQuestion(path);
@@ -3277,7 +3302,8 @@ int IoCmd::loadResources(LoadResourceArguments &args, bool updateRecentFile,
                          args.expose, rds[i].m_frameIdSet, args.xFrom, args.xTo,
                          args.levelName, args.step, args.inc, args.frameCount,
                          args.doesFileActuallyExist, args.modelPosition);
-      if (updateRecentFile && (path.getType() != "mdl" || xl)) {
+      if (updateRecentFile &&
+          (xl || (path.getType() != "mdl" && path.getType() != "svg"))) {
         RecentFiles::instance()->addFilePath(
             toQString(scene->decodeFilePath(
                 xl && xl->getAMLevel() ? xl->getPath() : path)),
@@ -3287,9 +3313,10 @@ int IoCmd::loadResources(LoadResourceArguments &args, bool updateRecentFile,
       error(QString::fromStdWString(e.getMessage()));
     }
 
-    // An already-loaded level does not call load() again, so consume the
-    // one-shot range here as well. New EXR loads have already reset it.
-    if (path.getType() == "exr") setLoadingLevelRange(TFrameId(1), TFrameId(0));
+    // Reused levels, retained SVGs and cancelled imports can bypass the
+    // standard loader. Do not pass their range to the next level.
+    if (path.getType() == "exr" || path.getType() == "svg")
+      setLoadingLevelRange(TFrameId(1), TFrameId(0));
 
     // if load success
     if (!xl) continue;
@@ -3896,6 +3923,13 @@ public:
     //   error(QObject::tr("Save the scene first") + levelPath.getQString());
     //   return;
     // }
+
+    if (sl->getType() == SVG_XSHLEVEL) {
+      DVGui::warning(
+          QObject::tr("SVG levels are read-only. Use Save Level As "
+                      "to copy the original SVG artwork."));
+      return;
+    }
 
     // reset the undo before save level
     if (Preferences::instance()->getBoolValue(resetUndoOnSavingLevel))

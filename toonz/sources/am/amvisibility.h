@@ -82,6 +82,12 @@ struct VisibilityMask {
     }
   }
 
+  // The editing overlay and picking must agree, including at welded points.
+  bool hidesSegment(const Model &model, const SplineSegment &segment) const {
+    return hidden[model.points[segment.from].head] ||
+           hidden[model.points[segment.to].head];
+  }
+
   void filterPatches(Mesh &mesh, bool viewer) const {
     const auto &excluded = viewer ? hiddenPatches : invisiblePatches;
     auto &faces          = mesh.triangles;

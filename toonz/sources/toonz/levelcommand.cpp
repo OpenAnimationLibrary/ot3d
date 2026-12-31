@@ -302,6 +302,28 @@ bool loadLastSaveFids(TXshSimpleLevel *sl,
   return loadFids(path, sl, selectedFids);
 }
 
+// Refresh the read-only source as a whole. The generic SVG reader would
+// replace selected frames with editable Toonz vectors.
+void reloadSvgLevel(TXshSimpleLevel *sl) {
+  TFrameId from, to;
+  getLoadingLevelRange(from, to);
+  if (sl->isSubsequence() && !sl->isEmpty())
+    setLoadingLevelRange(sl->getFirstFid(), sl->getLastFid());
+  else
+    setLoadingLevelRange(TFrameId(1), TFrameId(0));
+  removeIcons(sl, sl->getFids());
+  bool loaded = false;
+  try {
+    sl->load();
+    loaded = !sl->isEmpty();
+  } catch (const TException &) {
+  }
+  setLoadingLevelRange(from, to);
+  if (!loaded)
+    DVGui::error(QObject::tr("Could not reload SVG level %1.")
+                     .arg(QString::fromStdWString(sl->getName())));
+}
+
 //=============================================================================
 // Undo RevertToCommandUndo
 //-----------------------------------------------------------------------------
@@ -389,6 +411,17 @@ void revertTo(bool isCleanedUp) {
       DVGui::error(QObject::tr("The current selection is invalid."));
       return;
     }
+    if (sl->getType() == SVG_XSHLEVEL) {
+      if (isCleanedUp) {
+        DVGui::error(QObject::tr(
+            "No cleaned up drawings available for the current selection."));
+        return;
+      }
+      reloadSvgLevel(sl);
+      app->getCurrentLevel()->notifyLevelChange();
+      app->getCurrentXsheet()->notifyXsheetChanged();
+      return;
+    }
     RevertToCommandUndo *undo =
         new RevertToCommandUndo(sl, selectedFids, isCleanedUp);
     bool commandExecuted = false;
@@ -407,11 +440,11 @@ void revertTo(bool isCleanedUp) {
   /*-- セル選択の場合 --*/
   else if (cellSelection) {
     std::set<TXshSimpleLevel *> levels;
+    std::set<TXshSimpleLevel *> svgLevels;
     int r0, r1, c0, c1;
     cellSelection->getSelectedCells(r0, c0, r1, c1);
     TXsheet *xsheet = app->getCurrentXsheet()->getXsheet();
     // Cerco tutti i livelli, con estensensione "tlv", contenuti nella selezione
-    bool selectionContainLevel = false;
     /*-- セル選択範囲の各セルについて --*/
     int c, r;
     for (c = c0; c <= c1; c++)
@@ -422,18 +455,28 @@ void revertTo(bool isCleanedUp) {
         std::string ext = level->getPath().getType();
         int type        = level->getType();
         /*-- Revert可能なLevelタイプの条件 --*/
-        if ((isCleanedUp && type == TZP_XSHLEVEL) ||
-            (!isCleanedUp && (type == TZP_XSHLEVEL || type == PLI_XSHLEVEL ||
-                              type == OVL_XSHLEVEL))) {
+        if (!isCleanedUp && type == SVG_XSHLEVEL)
+          svgLevels.insert(level);
+        else if ((isCleanedUp && type == TZP_XSHLEVEL) ||
+                 (!isCleanedUp &&
+                  (type == TZP_XSHLEVEL || type == PLI_XSHLEVEL ||
+                   type == OVL_XSHLEVEL))) {
           levels.insert(level);
-          selectionContainLevel = true;
         }
       }
-    if (levels.empty() || !selectionContainLevel) {
+    if (levels.empty() && svgLevels.empty()) {
       DVGui::error(
           QObject::tr("The Reload command is not supported for "
                       "the current selection."));
       return;
+    }
+    if (!svgLevels.empty()) {
+      for (auto *sl : svgLevels) reloadSvgLevel(sl);
+      app->getCurrentLevel()->notifyLevelChange();
+      if (levels.empty()) {
+        app->getCurrentXsheet()->notifyXsheetChanged();
+        return;
+      }
     }
     // Per ogni livello trovo i TFrameId contenuti nella selezione e richiamo
     // loadLastSaveFids.

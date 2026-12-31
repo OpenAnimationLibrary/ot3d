@@ -40,6 +40,7 @@ class HybridSceneViewer final : public SceneViewer {
   Stage::ModelProxies modelProxies(TXsheet *sheet, int row, int editingColumn);
   TRasterImageP captureModelProxy(int column, const QSize &size,
                                   const TAffine &view);
+  QImage capture3DView(const QSize &size, bool drawings, bool wireframe);
   bool drawModels(const ModelPass &pass, const Stage::ModelProxies &proxies);
   struct RigidDraw;
   std::map<int, std::unique_ptr<RigidDraw>> m_rigidDraws;
@@ -72,6 +73,8 @@ public:
     update();
   }
   void frame3DGroupWithCamera();
+  bool canSave3DView() const;
+  void save3DViewAsPng();
 
 signals:
   void liveRenderToggled(bool enabled);

@@ -18,11 +18,15 @@ points do not define a renderable span. Selecting one shared corner leaves
 neighboring surfaces intact. Welded points share visibility and hooks follow
 the endpoints of their host span.
 
-Hidden points are excluded from editing and sculpt picking. Visible patches
-keep their original paint tiles and material groups. The mask does not alter
-palette alpha, model topology, Action keys or the source MDL. Live Render,
-selected FX group results and render proxies use the output rules. The
-ordinary model editing view bypasses cached proxies during hide and isolate.
+Hidden points are excluded from editing and sculpt picking. In Spline mode,
+a span with either endpoint hidden cannot intercept a click on a visible
+spline. Clicking a visible span selects the spline's visible control points.
+
+Visible patches keep their original paint tiles and material groups.
+The mask preserves palette alpha, model topology, Action keys and the
+source MDL. Live Render, selected FX group results and render proxies use
+the output rules. The ordinary model editing view bypasses cached proxies
+during hide and isolate.
 
 Visibility is stored on the model level in the scene and affects all its
 instances and frames. Replacing the source suspends its visibility settings
@@ -38,3 +42,6 @@ that cannot read the new visibility block.
 3. Make a complete surface invisible with a material FX attached. Verify
    Preview and output, save and reopen, then choose Show All. Check that
    the material, attached Action and paint still match the original.
+4. At a crossing, hide the nearer spline and click the crossing in Spline
+   mode. Check that the other spline is selected. Choose Show All and
+   confirm that the nearer spline can be selected again.

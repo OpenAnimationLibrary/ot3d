@@ -35,6 +35,8 @@
 #include "toonz/txshlevel.h"
 #include "toonz/txshcell.h"
 #include "toonz/txshsimplelevel.h"
+#include "toonz/txshsvglevel.h"
+#include "toonz/svglevelloader.h"
 #include "toonz/txshpalettelevel.h"
 #include "toonz/txshleveltypes.h"
 #include "toonz/levelset.h"
@@ -841,12 +843,16 @@ bool TLevelColumnFx::canHandle(const TRenderSettings &info, double frame) {
 
   if (!m_levelColumn) return true;
 
-  TXshCell cell = m_levelColumn->getCell(m_levelColumn->getFirstRow());
+  // A column can switch between raster and scalable drawings.
+  TXshCell cell = m_levelColumn->getCell((int)frame);
+  if (cell.isEmpty())
+    cell = m_levelColumn->getCell(m_levelColumn->getFirstRow());
   if (cell.isEmpty()) return true;
 
   TXshSimpleLevel *sl = cell.m_level->getSimpleLevel();
   if (!sl) return true;
 
+  if (sl->getType() == SVG_XSHLEVEL) return true;
   return (sl->getType() == PLI_XSHLEVEL &&
           !vectorMustApplyCmappedFx(info.m_data));
 }
@@ -857,12 +863,16 @@ TAffine TLevelColumnFx::handledAffine(const TRenderSettings &info,
                                       double frame) {
   if (!m_levelColumn) return TAffine();
 
-  TXshCell cell = m_levelColumn->getCell(m_levelColumn->getFirstRow());
+  // A column can switch between raster and scalable drawings.
+  TXshCell cell = m_levelColumn->getCell((int)frame);
+  if (cell.isEmpty())
+    cell = m_levelColumn->getCell(m_levelColumn->getFirstRow());
   if (cell.isEmpty()) return TAffine();
 
   TXshSimpleLevel *sl = cell.m_level->getSimpleLevel();
   if (!sl) return TAffine();
 
+  if (sl->getType() == SVG_XSHLEVEL) return info.m_affine;
   if (sl->getType() == PLI_XSHLEVEL)
     return vectorMustApplyCmappedFx(info.m_data)
                ? TRasterFx::handledAffine(info, frame)
@@ -951,7 +961,7 @@ void TLevelColumnFx::doDryCompute(TRectD &rect, double frame,
   // In case this is a vector level, the image is renderized quickly and
   // directly at the
   // correct resolution. Caching is disabled in such case, at the moment.
-  if (sl->getType() == PLI_XSHLEVEL) return;
+  if (sl->getType() == PLI_XSHLEVEL || sl->getType() == SVG_XSHLEVEL) return;
 
   int renderStatus =
       TRenderer::instance().getRenderStatus(TRenderer::renderId());
@@ -1001,6 +1011,36 @@ void TLevelColumnFx::doCompute(TTile &tile, double frame,
   if (sl->getType() == META_XSHLEVEL) return;
 
   TFrameId fid = cell.m_frameId;
+
+  if (auto *svg = dynamic_cast<TXshSvgLevel *>(sl)) {
+    // As for PLI, keep the affine until vector evaluation. Split large
+    // requests so a 4K/8K output never allocates a full temporary texture.
+    TRasterP out = tile.getRaster();
+    out->clear();
+    const TAffine view =
+        TScale(1.0 / info.m_shrinkX, 1.0 / info.m_shrinkY) * info.m_affine;
+    constexpr int side = 2048;
+    for (int y = 0; y < out->getLy(); y += side) {
+      for (int x = 0; x < out->getLx(); x += side) {
+        if (info.m_isCanceled && *info.m_isCanceled) return;
+        const TDimension size(std::min(side, out->getLx() - x),
+                              std::min(side, out->getLy() - y));
+        const TAffine placement =
+            TTranslation(-tile.m_pos.x - x, -tile.m_pos.y - y) * view;
+        TRaster32P pixels = SvgLevel::renderTile(*svg, fid, size, placement);
+        if (!pixels) {
+          out->clear();
+          return;
+        }
+        TRasterP part = out->extract(x, y, x + size.lx - 1, y + size.ly - 1);
+        if (TRaster32P dest = part)
+          dest->copy(pixels);
+        else
+          TRop::convert(part, pixels);
+      }
+    }
+    return;
+  }
 
   TImageP img;
   TImageInfo imageInfo;
@@ -1469,6 +1509,7 @@ bool TLevelColumnFx::doGetBBox(double frame, TRectD &bBox,
   // Discriminate for level type
   int type = xshl->getType();
   if (type != PLI_XSHLEVEL) {
+    if (type == SVG_XSHLEVEL && !sl->isFid(cell.m_frameId)) return false;
     TImageInfo imageInfo;
     getImageInfo(imageInfo, sl, cell.m_frameId);
 
@@ -1577,6 +1618,12 @@ std::string TLevelColumnFx::getAlias(double frame,
     fp = path;
 
   std::string rdata;
+  if (auto *svg = dynamic_cast<TXshSvgLevel *>(sl)) {
+    // A single SVG and frame 1 of a sequence can share the expanded path.
+    // Explicit Reload must also invalidate previously rendered tiles.
+    rdata += "svg:" + sl->getImageId(cell.m_frameId) + ":" +
+             std::to_string(svg->revision());
+  }
   std::vector<TRasterFxRenderDataP>::const_iterator it = info.m_data.begin();
   for (; it != info.m_data.end(); ++it) {
     TRasterFxRenderDataP data = *it;

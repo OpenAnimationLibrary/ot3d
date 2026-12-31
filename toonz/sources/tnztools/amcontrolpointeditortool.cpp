@@ -1,7 +1,9 @@
 #include "actionpointselection.h"
 #include "amaction.h"
+#include "amconnected.h"
 #include "amselection.h"
 #include "amtoolprojection.h"
+#include "ampicking.h"
 #include "tools/alignmentselection.h"
 #include "tools/tool.h"
 #include "tools/toolcommandids.h"
@@ -746,6 +748,10 @@ public:
     bind(AMModel);
     m_selectionType.addValue(L"Rectangular");
     m_selectionType.addValue(L"Freehand");
+    if (m_selectionTool) {
+      m_selectionType.addValue(L"Spline");
+      m_selectionType.addValue(L"Patch");
+    }
     m_selectionType.setId("Type");
     m_selectionType.setValue(L"Rectangular");
     m_properties.bind(m_selectionType);
@@ -757,6 +763,10 @@ public:
     m_selectionType.setQStringName(QObject::tr("Type:"));
     m_selectionType.setItemUIName(L"Rectangular", QObject::tr("Rectangular"));
     m_selectionType.setItemUIName(L"Freehand", QObject::tr("Freehand"));
+    if (m_selectionTool) {
+      m_selectionType.setItemUIName(L"Spline", QObject::tr("Spline"));
+      m_selectionType.setItemUIName(L"Patch", QObject::tr("Patch"));
+    }
   }
 
   ToolType getToolType() const override { return ColumnTool; }
@@ -842,9 +852,7 @@ public:
       for (std::size_t i = 0; i + 1 < size || (spline.closed && i < size);
            ++i) {
         const auto segment = otam::splineSegment(*model, spline, i);
-        if (mask && (mask->hidden[model->points[segment.from].head] ||
-                     mask->hidden[model->points[segment.to].head]))
-          continue;
+        if (mask && mask->hidesSegment(*model, segment)) continue;
         const bool selected =
             m_occurrence
                 ? m_occurrence == segment.from || m_occurrence == segment.to
@@ -908,6 +916,26 @@ public:
       TSelectionHandle::getCurrent()->notifySelectionChanged();
   }
 
+  HeadSelection pickPatch(const Target &active, const otam::Model &model,
+                          const TPointD &pos) const {
+    // Sample the same pre-rig pose used by this tool. Work in stage space
+    // so a triangle crossing the near plane remains pickable.
+    const auto mesh = prepareNativeModelGeometry(
+        active.xsheet, active.column, active.row, false, false, false);
+    if (!mesh) return {};
+    const auto placement =
+        amModelPlacement(active.xsheet, active.column, active.row);
+    const auto point = [&](double z) {
+      return otam::transform(placement, m_projection->unproject(pos, z));
+    };
+    const bool camera = m_projection->perspective;
+    const auto patch =
+        otam::picking::patchAt(*mesh, point(camera ? -1 : 4000),
+                               point(camera ? -1000 : -4000), camera);
+    if (!patch || *patch >= model.patches.size()) return {};
+    return otam::picking::members(model, model.patches[*patch].points);
+  }
+
   void leftButtonDown(const TPointD &, const TMouseEvent &event) override {
     finishDrag();
     m_selectionGesture.reset();
@@ -919,6 +947,34 @@ public:
     if (!model || m_revision != active.level->revision()) return;
     const bool actionMode = bool(actionBinding(active).action);
     m_pointSelection.makeCurrent();
+    if (m_selectionTool && (m_selectionType.getValue() == L"Spline" ||
+                            m_selectionType.getValue() == L"Patch")) {
+      try {
+        const auto &pos = event.m_pos;
+        auto heads =
+            m_selectionType.getValue() == L"Patch"
+                ? pickPatch(active, *model, pos)
+                : otam::picking::splineAt(
+                      *model, pos.x, pos.y, 7 * getViewer()->getDevPixRatio(),
+                      [&](const Vec3 &p) { return m_projection->project(p); },
+                      active.level->visibilityMask().get());
+        if (event.isShiftPressed() || event.isCtrlPressed()) {
+          auto combined = m_selectedHeads;
+          for (auto h : heads) {
+            if (event.isCtrlPressed())
+              combined.erase(h);
+            else
+              combined.insert(h);
+          }
+          heads = std::move(combined);
+        }
+        setSelection(std::move(heads));
+      } catch (const std::exception &e) {
+        QMessageBox::warning(nullptr, QObject::tr("A:M Selection"),
+                             QString::fromUtf8(e.what()));
+      }
+      return;
+    }
     const auto transform = (m_selectionTool || actionMode) && m_transformBox &&
                                    !event.isCtrlPressed()
                                ? m_transformBox->hit(event.m_pos)
@@ -1098,6 +1154,51 @@ public:
                      const otam::Model &model) {
     const auto revision = m_revision;
     const auto groups   = active.level->pointGroups();
+    if (!model.groups.empty())
+      menu->addAction(
+          QObject::tr("Select A:M Group..."), menu,
+          [this, active, revision, menu] {
+            if (!(currentTarget() == active) ||
+                active.level->revision() != revision)
+              return;
+            const auto source = active.level->editableModel();
+            if (!source) return;
+            QStringList names;
+            for (const auto &group : source->groups)
+              names << QStringLiteral("%1. %2")
+                           .arg(names.size() + 1)
+                           .arg(QString::fromStdString(group.name));
+            bool ok         = false;
+            const auto item = QInputDialog::getItem(
+                menu, QObject::tr("Select A:M Group"),
+                QObject::tr("Imported group:"), names, 0, false, &ok);
+            if (!ok || !(currentTarget() == active) || isDragging() ||
+                active.level->revision() != revision ||
+                !(m_drawTarget == active) ||
+                active.level->editableModel() != source)
+              return;
+            const int i = names.indexOf(item);
+            if (i < 0) return;
+            setSelection(
+                otam::picking::members(*source, source->groups[i].points));
+            m_pointSelection.makeCurrent();
+          });
+    if (!m_selectedHeads.empty()) {
+      for (bool grow : {true, false})
+        menu->addAction(grow ? QObject::tr("Grow Selection")
+                             : QObject::tr("Shrink Selection"),
+                        menu, [this, active, revision, grow] {
+                          if (!(currentTarget() == active) || isDragging() ||
+                              active.level->revision() != revision ||
+                              !(m_drawTarget == active))
+                            return;
+                          const auto source = active.level->editableModel();
+                          if (!source) return;
+                          setSelection(otam::picking::resizeSelection(
+                              *source, m_selectedHeads, grow));
+                          m_pointSelection.makeCurrent();
+                        });
+    }
     if (!m_selectedHeads.empty()) {
       std::vector<otam::Id> ids;
       for (auto head : m_selectedHeads) ids.push_back(model.points[head].id);
@@ -1122,6 +1223,12 @@ public:
             changeGroups(active, groups, updated, revision);
           });
     }
+    if (!m_selectedHeads.empty())
+      menu->addAction(QObject::tr("Select Connected\t/"), menu,
+                      [this, active, revision] {
+                        if (active == currentTarget() && m_revision == revision)
+                          selectConnected();
+                      });
     if (groups.empty()) return;
     auto *selectMenu = menu->addMenu(QObject::tr("Select Point Group"));
     auto *removeMenu = menu->addMenu(QObject::tr("Delete Point Group"));
@@ -1206,7 +1313,40 @@ public:
     });
   }
 
+  bool canSelectConnected() const {
+    if (!m_selectionTool || !isEnabled() || isDragging() ||
+        m_selectedHeads.empty() || !m_projection || !getViewer() ||
+        getViewer() != m_drawViewer || getViewer()->isPreviewEnabled())
+      return false;
+    const auto active = currentTarget();
+    return active.level && m_drawTarget == active &&
+           active.level->revision() == m_revision;
+  }
+
+  void selectConnected() {
+    if (!canSelectConnected()) return;
+    const auto model = m_drawTarget.level->editableModel();
+    if (!model || *m_selectedHeads.rbegin() >= model->points.size()) return;
+    setSelection(otam::connectedHeads(*model, m_selectedHeads));
+    m_pointSelection.makeCurrent();
+  }
+
+  // Let Onion Skin and other global shortcuts keep their usual bindings
+  // outside the editable Selection Tool context.
+  bool isEventAcceptable(QEvent *event) override {
+    if (event->type() != QEvent::ShortcutOverride &&
+        event->type() != QEvent::KeyPress)
+      return false;
+    const auto *key = static_cast<QKeyEvent *>(event);
+    return key->key() == Qt::Key_Slash && key->modifiers() == Qt::NoModifier &&
+           canSelectConnected();
+  }
+
   bool keyDown(QKeyEvent *event) override {
+    if (isEventAcceptable(event)) {
+      if (!event->isAutoRepeat()) selectConnected();
+      return true;
+    }
     if (event->key() != Qt::Key_Escape || !isDragging()) return false;
     if (m_selectionGesture) {
       m_selectionGesture.reset();
