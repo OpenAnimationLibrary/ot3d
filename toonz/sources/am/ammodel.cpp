@@ -549,6 +549,7 @@ Document parse(std::string source, const Limits &limits) {
           if (value == "Not Set") return;
           const auto percent = std::clamp(number<double>(value), 0.0, 100.0);
           g.opacity          = float(1.0 - percent / 100.0);
+          g.hasTransparency  = true;
         };
         for (const auto &line : lines(d, n)) {
           if (line.compare(0, 13, "Transparency=") == 0)
@@ -1134,6 +1135,10 @@ Mesh previewMesh(const Model &model, const std::vector<std::string> &warnings,
           }))
         continue;
       out.patchGroups[p].push_back(m.groups[g].name);
+      if (m.groups[g].hasTransparency) {
+        if (out.patchOpacity.empty()) out.patchOpacity.resize(m.patches.size());
+        out.patchOpacity[p] = {int(g), m.groups[g].opacity};
+      }
       if (m.groups[g].hasColor) {
         color      = m.groups[g].color;
         colorGroup = int(g);
@@ -1362,6 +1367,7 @@ static Mesh projectTriangles(const Mesh &mesh, double cx, double cy, double cz,
   Mesh out;
   out.warnings        = mesh.warnings;
   out.patchGroups     = mesh.patchGroups;
+  out.patchOpacity     = mesh.patchOpacity;
   out.amMaterials     = mesh.amMaterials;
   out.paint            = mesh.paint;
   out.adjoiningPatches = mesh.adjoiningPatches;

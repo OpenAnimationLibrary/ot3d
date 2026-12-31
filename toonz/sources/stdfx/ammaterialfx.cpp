@@ -27,6 +27,7 @@ class AMMaterialFx final : public TStandardRasterFx,
   T3DSourcePort m_source;
   TStringParamP m_materialFile, m_group;
   TIntEnumParamP m_diffuseSource, m_unsupportedMode;
+  TBoolParamP m_inheritUnset;
   TBoolParamP m_overrideSpecular;
   TDoubleParamP m_specularSize, m_specularIntensity;
   TPixelParamP m_specularColor;
@@ -66,7 +67,10 @@ class AMMaterialFx final : public TStandardRasterFx,
       }
       result.material = *m_cache->material;
     }
+    result.inheritUnset = m_inheritUnset->getValue();
     if (m_overrideSpecular->getValue()) {
+      result.material.authored.insert(
+          {"SpecularSize", "SpecularIntensity", "SpecularColor"});
       auto &surface             = result.material.surface;
       surface.specularSize      = m_specularSize->getValue(frame) / 100.0;
       surface.specularIntensity = m_specularIntensity->getValue(frame) / 100.0;
@@ -91,6 +95,7 @@ public:
       , m_group(new TStringParam())
       , m_diffuseSource(new TIntEnumParam(0, "Material File"))
       , m_unsupportedMode(new TIntEnumParam(0, "Report Error"))
+      , m_inheritUnset(false)
       , m_overrideSpecular(false)
       , m_specularSize(25.0)
       , m_specularIntensity(100.0)
@@ -100,6 +105,7 @@ public:
     m_unsupportedMode->addItem(1, "Supported Attributes Preview");
     bindParam(this, "materialFile", m_materialFile);
     bindParam(this, "group", m_group);
+    bindParam(this, "inheritUnset", m_inheritUnset);
     bindParam(this, "diffuseSource", m_diffuseSource);
     bindParam(this, "unsupportedAttributes", m_unsupportedMode);
     bindParam(this, "overrideSpecular", m_overrideSpecular);
@@ -134,6 +140,17 @@ public:
     const auto &s        = evaluated.material.surface;
     std::wostringstream out;
     out.imbue(std::locale::classic());
+    const auto inherited = [&](const char *key) {
+      return evaluated.inheritUnset && !evaluated.specularOnly &&
+             !evaluated.material.authored.count(key);
+    };
+    const auto percent = [&](const char *key, double value) {
+      if (inherited(key)) return std::wstring(L"Inherited");
+      std::wostringstream text;
+      text.imbue(std::locale::classic());
+      text << std::setprecision(6) << value * 100 << L"%";
+      return text.str();
+    };
     out << std::setprecision(6);
     out << L"Material: "
         << (m_materialFile->getValue().empty() ? L"Input Surface"
@@ -148,7 +165,9 @@ public:
                                                  : L"Material File")
         << L"\nSpecular Shader: " << (s.phong ? L"Phong" : L"Blinn (Legacy)")
         << L"\nSpecular Size: " << s.specularSize * 100 << L"%"
-        << L"\nSpecular Intensity: " << s.specularIntensity * 100 << L"%";
+        << (inherited("SpecularSize") ? L" fallback (inherited)" : L"")
+        << L"\nSpecular Intensity: "
+        << percent("SpecularIntensity", s.specularIntensity);
     const auto printColor = [&](const wchar_t *name,
                                 const std::optional<otam::Color> &color) {
       out << L"\n" << name << L": ";
@@ -158,28 +177,49 @@ public:
       else
         out << L"Follows Diffuse Color";
     };
-    printColor(L"Specular Color (RGB)", s.specularColor);
+    if (inherited("SpecularColor"))
+      out << L"\nSpecular Color (RGB): Inherited";
+    else
+      printColor(L"Specular Color (RGB)", s.specularColor);
     if (evaluated.specularOnly) {
       out << L"\nDiffuse / Ambiance / Transparency: Inherited from input"
           << L"\n(Level Palette when no upstream material is assigned.)"
           << L"\nScene reflections: Deferred";
     } else {
-      if (evaluated.paletteColor || !s.diffuse)
+      if (evaluated.inheritUnset)
+        out << L"\nA:M inheritance enabled. Unset values follow the input. "
+               L"File values below are shown before group overrides.";
+      if (evaluated.inheritUnset && !evaluated.paletteColor && !s.diffuse)
+        out << L"\nDiffuse Color: Inherited";
+      else if (evaluated.paletteColor || !s.diffuse)
         out << L"\nDiffuse Color: Level Palette";
       else
         printColor(L"Diffuse Color (RGB)", s.diffuse);
-      out << L"\nDiffuse Falloff: " << s.diffuseFalloff * 100 << L"%"
-          << L"\nAmbiance: " << s.ambiance * 100 << L"%" << L"\nTransparency: "
-          << s.transparency * 100 << L"%" << L"\nReflectivity: "
-          << s.reflectivity * 100 << L"%" << L"\nReflective Blend: "
-          << s.reflectiveBlend * 100 << L"%"
-          << L"\nReflection Falloff Distance: " << s.reflectivityFalloff
-          << L" (0 = infinite)"
-          << L"\nConnect Environment Reflections FX to evaluate reflections.";
+      out << L"\nDiffuse Falloff: "
+          << percent("DiffuseFalloff", s.diffuseFalloff) << L"\nAmbiance: "
+          << percent("Ambiance", s.ambiance) << L"\nTransparency: "
+          << percent("Transparency", s.transparency) << L"\nReflectivity: "
+          << percent("Reflectivity", s.reflectivity) << L"\nReflective Blend: ";
+      if (evaluated.material.authored.count("ReflectiveBlend"))
+        out << s.reflectiveBlend * 100 << L"%";
+      else
+        out << (evaluated.inheritUnset ? L"Inherited (legacy fallback 0%)"
+                                       : L"Unset (legacy fallback 0%)")
+            << L". A:M Technical Reference p. 19 specifies 100%";
+      out << L"\nReflection Falloff Distance: ";
+      if (inherited("ReflectivityFalloff"))
+        out << L"Inherited";
+      else
+        out << s.reflectivityFalloff << L" (0 = infinite)";
+      out << L"\nConnect Environment Reflections FX to evaluate reflections.";
     }
     out << L"\n\nHighlights respond to direct lights and camera position."
         << L"\nExact A:M highlight matching is not yet validated.";
-    for (const auto &attribute : evaluated.material.unsupported)
+    if (evaluated.inheritUnset && (s.refraction != 1 || s.density > 0))
+      out << L"\nRefraction and density are unsupported on transparent "
+             L"surfaces."
+          << L" The renderer checks final patch opacity.";
+    for (const auto &attribute : evaluated.unsupportedBeforeComposition())
       out << L"\n"
           << (evaluated.previewUnsupported ? L"Preview omits: "
                                            : L"Cannot render: ")

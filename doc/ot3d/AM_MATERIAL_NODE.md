@@ -27,7 +27,7 @@ group, palette, or material file is modified.
 **Diffuse Color Source** chooses Material File or Level Palette. An unset file
 color also inherits the level color. Level Palette uses the existing evaluated
 palette keys at the Xsheet row, including held exposures (PR #21). Other material
-attributes still come from the file. Each node assigns one complete surface;
+attributes still come from the file. By default each file assigns a complete surface and
 later nodes override earlier nodes on overlapping selections.
 
 Materials pass through geometry/camera transforms, chained lighting and 3D Merge
@@ -45,6 +45,35 @@ There is an 8 MiB file limit and 64-assignment chain limit.
 transparency (or inherited-surface status), reflection settings, and
 unsupported attributes at the current frame. **Clear** removes the reference without deleting its source file.
 
+## Inherit Unset Properties (A:M)
+
+Enable **Inherit Unset Properties (A:M)** on consecutive file nodes to
+apply the precedence in the *Technical Reference*, pp. 14–15 and 71.
+For example, assign a material containing only Specular Size to a canopy
+group. The group keeps its palette alpha. Setting Transparency explicitly
+to 0% on the group file makes the canopy opaque.
+
+1. Start with the level palette. Apply whole-model files in FX order.
+2. Apply group RGB and any authored group transparency. A group with
+   a diffuse style uses its evaluated palette alpha if transparency was
+   set. An edited translucent group style also contributes its alpha.
+3. Apply group files in FX order. Only authored properties replace earlier
+   values. Choosing Level Palette explicitly restores palette RGB.
+
+This covers the supported constant shading properties. Group data is still
+limited to color and opacity. Files with inheritance disabled and fileless
+overrides keep their positions in the chain and separate runs of inheriting
+files. **Inspect** reports file values before per-patch resolution. An unset
+Reflective Blend still falls back to OT3D's 0% when nothing supplies it.
+The reference specifies 100% on p. 19. An untouched A:M 19.5 file is needed
+to check storage before changing this default.
+
+Refraction and Density require a transparent surface to be active. With
+inheritance enabled, OT3D checks each patch's final opacity, including
+palette changes. Each property follows the **Unsupported Attributes**
+setting on the node that supplied it. Preview reports each omitted effect
+once per model.
+
 ## Palette transparency and material priority
 
 Change **A** on a model's level palette to control a surface's opacity. Zero
@@ -60,10 +89,10 @@ Older scenes retain the alpha already saved in their palette.
 | Surface assignment | Opacity in Preview and rendering |
 | --- | --- |
 | No matching material file | Evaluated palette alpha |
-| Matching A:M Material file | File opacity, even with **Level Palette** selected for RGB. A file with no transparency value is opaque. |
+| Matching A:M Material file with inheritance off | File opacity, even with **Level Palette** selected for RGB. A file with no transparency value is opaque. |
 | **Override Specular** without a file | Incoming opacity from the palette or a preceding material |
 
-A matching file replaces the previous opacity. For example, a surface with
+With inheritance off, a matching file replaces the previous opacity. For example, a surface with
 alpha 56 and a 50% transparent material renders at 50% opacity per surface
 hit. Bypass the material to see the palette value again. Two models with
 linked material nodes follow the same rule independently. To check the
@@ -81,7 +110,7 @@ Specular Intensity and Specular Color in OT3D. With this switch off, imported
 values stay authoritative. With no material file, the node adds shine to the
 level's existing palette surface. A fileless specular node after another material
 changes only its specular attributes, preserving that material's color, ambiance
-and opacity. A node with a file still assigns a complete surface.
+and opacity. A file assigns a complete surface by default.
 
 Three sample materials are included in `stuff/library/materials`:
 `AM_Specular_Matte.mat`, `AM_Specular_Tight.mat` and

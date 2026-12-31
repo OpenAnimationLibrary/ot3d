@@ -2,6 +2,8 @@
 
 #include "ammodel.h"
 #include <optional>
+#include <set>
+#include <string_view>
 
 namespace otam {
 // A:M percentages are normalized once at the file boundary. Unset colors
@@ -20,6 +22,8 @@ struct Surface {
 struct Material {
   std::string source, name, version;
   Surface surface;
+  // Distinguish an authored zero/default from an omitted value.
+  std::set<std::string> authored;
   std::vector<std::string> unsupported;
   std::vector<std::string>
       deferred;  // Retained scene reflections; no ray scene yet.
@@ -30,8 +34,34 @@ struct MaterialBinding {
   bool paletteColor = false;
   bool specularOnly = false;  // Fileless controls preserve an upstream surface.
   bool previewUnsupported = false;
+  bool inheritUnset       = false;
+
+  // Inheriting files defer opacity-dependent diagnostics until composition.
+  std::vector<std::string> unsupportedBeforeComposition() const;
 };
 using MaterialBindings = std::vector<MaterialBinding>;
+
+// A:M Technical Reference pp. 14–15. Within each run of inheriting files,
+// apply model assignments before group assignments, preserving ties.
+std::vector<std::size_t> materialOrder(const MaterialBindings &bindings);
+
+struct ResolvedSurface {
+  Surface surface;
+  bool paletteColor      = true;
+  bool inheritOpacity    = true;
+  bool useGroupColor     = false;
+  bool useGroupOpacity   = false;
+  bool checkTransparency = false;
+  bool previewRefraction = false;
+  bool previewDensity    = false;
+
+  void apply(const Mesh &mesh, const Triangle &triangle, Color &rgb,
+             float &opacity) const;
+  void checkTransparentEffects(float opacity,
+                               std::set<std::string_view> &omitted) const;
+};
+ResolvedSurface resolveMaterial(const MaterialBinding &binding,
+                                const ResolvedSurface *input = nullptr);
 
 // Modern tagged MATERIALFILE, one constant ATTRIBUTE. Complex material trees
 // are rejected, never flattened by accidentally taking their first attribute.
