@@ -25,6 +25,7 @@ struct InkStyle {
   bool unfilledOnly = false;
   std::string group;
   std::optional<InkProfile> profile;
+  bool renderAsLines = false;  // Named A:M groups on unpatched segments.
 };
 using InkBindings = std::vector<InkStyle>;
 

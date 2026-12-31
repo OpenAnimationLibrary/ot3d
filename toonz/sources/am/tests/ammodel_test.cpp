@@ -379,6 +379,66 @@ void testNativeBones() {
         "partial weights without an owner did not leave drawable geometry");
 }
 
+void testHookOwners() {
+  using namespace otam;
+  // A midpoint hook (3) shares its position with CP 9 on another spline.
+  // The attachment has a different primary assignment from the hook.
+  auto fixture      = replace(amtest::rigidBoneSource(), "262145 1 3 2 . .",
+                              "262161 1 3 0.5 1");
+  fixture           = replace(fixture, "<PATCHES>",
+                              "<SPLINE>\n262145 1 9 3 . .\n262145 0 10 1 2 0 . .\n"
+                                        "</SPLINE>\n<PATCHES>");
+  fixture           = replace(fixture, ">1 4 5 8<", ">1 4 5 8 9<");
+  const auto verify = [](const std::string &text, int expectedOwner) {
+    const auto doc = parse(text);
+    auto model     = doc.models.front();
+    check(doc.source == text && model.bones.size() == 2 &&
+              model.points[8].head == 2 && model.boneByHead[8] == -1 &&
+              model.boneByHead[2] == expectedOwner,
+          "a hook attachment displaced its explicit primary owner");
+    check(std::any_of(doc.warnings.begin(), doc.warnings.end(),
+                      [](const std::string &s) {
+                        return s.find("explicit spline hook owners") != s.npos;
+                      }),
+          "hook ownership recovery was silent");
+    const auto rest = model.points[2].position;
+    BoneAnimation action;
+    translateBone(action.tracks[model.bones[1].path][0], 0, 2);
+    check(applyBoneAnimation(model, action, 0), "host did not move");
+    updateSplineHooks(model);
+    const auto host = splineSegment(model, model.splines[0], 0).bezier();
+    check(model.points[2].position != rest &&
+              model.points[2].position == sampleSpline(host, .5) &&
+              splineSegment(model, model.splines[4], 0).outgoing.origin ==
+                  model.points[2].position,
+          "a posed hook or attachment left its host curve");
+  };
+  verify(fixture, 1);
+  const auto reversed =
+      replace(replace(fixture, "1 4 5 8 9<", "1 4 5 8 3<"), ">2 3<", ">2 9<");
+  verify(reversed, 0);
+  const auto one = replace(fixture, ">2 3<", ">2<");
+  check(parse(one).models.front().boneByHead.at(2) == 0,
+        "a hook with only an attachment lost its primary assignment");
+  const auto ambiguous = replace(
+      replace(one, "262145 1 7 6 . .", "262145 1 7 3 . ."), ">2<", ">2 7<");
+  for (const auto &bad :
+       {ambiguous, replace(fixture, ">2 3<", ">2 3 9<"),
+        replace(fixture, "1 4 5 8 9<", "1 4 5 8 9 3<"),
+        replace(fixture, "262161 1 3 0.5 1", "262145 0 3 0 -1 0 . .")}) {
+    const auto result = parse(bad);
+    const auto &shape = result.models.front();
+    check(shape.bones.empty() && shape.boneByHead.empty() &&
+              !shape.patches.empty() &&
+              std::any_of(result.warnings.begin(), result.warnings.end(),
+                          [](const std::string &s) {
+                            return s.find("conflicting bone assignments") !=
+                                   s.npos;
+                          }),
+          "an ambiguous rig was accepted or lost its base geometry");
+  }
+}
+
 void testBoneWeights() {
   using namespace otam;
   // The parent names CP 3 (welded to 2) before the child's primary
@@ -614,6 +674,61 @@ void testSpatialPlasticBones() {
   near(twisted.points[0].position[2], 4.5);
 }
 
+void testRenderAsLines(const otam::Mesh &filled) {
+  using namespace otam;
+  const auto text =
+      replace(amtest::splineSource, "Name=Lower",
+              "Name=Lower\nDiffuseColor=255 0 0\nTransparency=50");
+  auto mesh = previewMesh(parse(text));
+  InkStyle ink;
+  ink.renderAsLines = true;
+  ink.widths.fill(8);
+  ink.colors.fill({{0, 1, 0, .5f}});
+  const auto draw = [&](const Mesh &m) {
+    return strokeSplines(m, {ink}, nullptr, identity());
+  };
+  check(draw(filled).empty(), "Render As Lines included a patch boundary");
+  const auto red = draw(mesh);
+  check(!red.empty(), "Render As Lines omitted a named group");
+  for (const auto &tri : red) {
+    for (int k = 0; k < 3; ++k) {
+      near(std::abs(tri.vertices[k][1] + .5), 4);
+      check(tri.colors[k] == InkColor{{.25f, 0, 0, .25f}},
+            "group alpha or profile alpha applied incorrectly");
+    }
+  }
+  // Both segment endpoints must belong to the same named group.
+  const auto partial =
+      previewMesh(parse(replace(text, "1 2</CPS>", "1 3</CPS>")));
+  check(draw(partial).empty(), "partial group membership emitted ink");
+  const auto unnamed = previewMesh(parse(replace(text, "Name=Lower", "Name=")));
+  check(draw(unnamed).empty(), "unnamed segment was included");
+  const auto fallback =
+      previewMesh(parse(replace(text, "DiffuseColor=255 0 0", "")));
+  check(draw(fallback).at(0).colors[0] == InkColor{{0, .25f, 0, .25f}},
+        "group without a palette style lost ink RGB or transparency");
+
+  const auto nested =
+      previewMesh(parse(replace(text, "</GROUPS>",
+                                "<GROUP>\nName=Other\nDiffuseColor=0 0 "
+                                "255\n<CPS>1 2</CPS>\n</GROUP></GROUPS>")));
+  check(draw(nested).at(0).colors[0] == InkColor{{0, 0, .5f, .5f}},
+        "overlapping groups ignored source order");
+  ink.group = "Lower";
+  check(draw(nested).at(0).colors[0] == red.front().colors[0],
+        "explicit group picked a different group's color");
+  ink.profile.emplace();
+  ink.profile->colors.emplace_back(0, InkColor{{0, 0, 1, .25f}});
+  check(draw(mesh).at(0).colors[0] == InkColor{{0, 0, .125f, .125f}},
+        "ramp did not replace group RGB while retaining alpha");
+  mesh.splineStyles[0].opacity = 0;
+  check(draw(mesh).empty(), "zero palette opacity left visible ink");
+  InkStyle manual;
+  manual.group = "Lower";
+  check(!strokeSplines(mesh, {ink, manual}, nullptr, identity()).empty() &&
+            strokeSplines(mesh, {manual, ink}, nullptr, identity()).empty(),
+        "downstream color choice lost ink precedence");
+}
 void testInk(const otam::Mesh &filled) {
   const auto mesh = otam::previewMesh(otam::parse(amtest::splineSource));
   check(mesh.triangles.empty() && mesh.splines.size() == 2,
@@ -917,9 +1032,11 @@ int main() {
               std::abs(opacity("Transparency=78") - .22f) < 1e-6,
           "constant A:M group transparency");
     testInk(mesh);
+    testRenderAsLines(mesh);
     testOmittedBoneStarts();
     testBoneAxes();
     testNativeBones();
+    testHookOwners();
     testBoneWeights();
     testRigidView();
     testVisibility();

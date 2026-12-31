@@ -40,6 +40,46 @@ std::vector<const Node *> children(const Document &d, const Node &n,
   return v;
 }
 using Rig = std::map<std::string, NativeBone>;
+using Curve = std::map<int, double>;
+struct BoneCurves {
+  const NativeBone *bone;
+  std::array<Curve, 3> translate, euler;
+  bool hasEuler = false;
+};
+
+// Source axes can have different key times. Hold an axis at its endpoints
+// and keep angles unwrapped until the destination row has been sampled.
+double sampleCurve(const Curve &keys, double tick) {
+  if (keys.empty()) return 0;
+  const auto next = keys.upper_bound(int(std::floor(tick)));
+  if (next == keys.begin()) return next->second;
+  const auto prev = std::prev(next);
+  if (next == keys.end() || tick == prev->first) return prev->second;
+  const auto t = (tick - prev->first) / (next->first - prev->first);
+  return (1 - t) * prev->second + t * next->second;
+}
+
+void checkRotationFrame(const Document &d, const Node &driver,
+                        const NativeBone &bone) {
+  const auto parent = field(d, driver, "ParentToBone");
+  if (parent.empty()) return;
+  std::istringstream in(parent);
+  in.imbue(std::locale::classic());
+  Quaternion q;
+  for (auto &component : q)
+    if (!(in >> component) || !std::isfinite(component))
+      throw std::runtime_error("invalid rotation parent orientation");
+  std::string extra;
+  if (in >> extra)
+    throw std::runtime_error("invalid rotation parent orientation");
+  const auto basis = rotation(q);
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j)
+      if (std::abs(basis[4 * i + j] - bone.restLocal[4 * i + j]) > 1e-5)
+        throw std::runtime_error("Rotation parent orientation differs for " +
+                                 bone.name);
+}
+
 // Return whether sampling can be affected by interpolation flags.
 bool bindBoneAction(const Document &d, const Node &action, const Rig &rig,
                     ProjectModel &model, double fps, int first,
@@ -49,7 +89,9 @@ bool bindBoneAction(const Document &d, const Node &action, const Rig &rig,
   // A:M Technical Reference pp. 11, 214. Keep source times in native
   // ticks until sampling the destination scene. The existing 1000 second
   // limit keeps every tick index within the integer track key range.
-  BoneAnimation keys;
+  BoneAnimation quaternions;
+  std::map<std::string, BoneCurves> curves;
+  bool interpolated = false;
   int last = 0;
   for (auto group : children(d, action, "OBJECTSHORTCUT")) {
     if (field(d, *group, "MatchName") != "Bones") continue;
@@ -59,27 +101,48 @@ bool bindBoneAction(const Document &d, const Node &action, const Rig &rig,
       if (b == rig.end() || b->second.path.empty())
         throw std::runtime_error("missing or ambiguous bone " + name);
       const auto &bone = b->second;
-      if (keys.tracks.count(bone.path))
-        throw std::runtime_error("duplicate bone");
-      auto &track = keys.tracks[bone.path];
+      const auto inserted = curves.emplace(bone.path, BoneCurves{&bone});
+      if (!inserted.second) throw std::runtime_error("duplicate bone");
+      auto &motion = inserted.first->second;
+      auto &track  = quaternions.tracks[bone.path];
       std::map<int, unsigned> masks;
+      bool hasTranslation = false, hasRotation = false;
       for (auto transform : children(d, *target, "EMPTYDRIVER")) {
         if (field(d, *transform, "MatchName") != "Transform") continue;
         for (auto i : transform->children) {
-          auto &driver = d.nodes[i];
-          bool rot     = driver.name == "QUATERNIONROTATEDRIVER";
-          if (!rot && (driver.name != "EMPTYDRIVER" ||
-                       field(d, driver, "MatchName") != "Translate"))
-            throw std::runtime_error("unsupported transform");
-          for (auto channel :
-               children(d, driver,
-                        rot ? "CHANNELDRIVER" : "TRANSLATECHANNELDRIVER")) {
-            auto axis    = field(d, *channel, "MatchName");
-            auto k       = std::string(rot ? "XYZW" : "XYZ").find(axis);
+          const auto &driver    = d.nodes[i];
+          const bool quaternion = driver.name == "QUATERNIONROTATEDRIVER";
+          const bool euler      = driver.name == "EULERROTATEDRIVER";
+          const bool rot        = quaternion || euler;
+          const auto match      = field(d, driver, "MatchName");
+          if (rot) {
+            if (hasRotation || (!match.empty() && match != "Rotate"))
+              throw std::runtime_error(
+                  "duplicate or unsupported rotation driver");
+            hasRotation     = true;
+            motion.hasEuler = euler;
+            checkRotationFrame(d, driver, bone);
+          } else if (driver.name == "EMPTYDRIVER" && match == "Translate" &&
+                     !hasTranslation) {
+            hasTranslation = true;
+          } else {
+            throw std::runtime_error("unsupported or duplicate transform");
+          }
+          const auto channels = children(
+              d, driver, rot ? "CHANNELDRIVER" : "TRANSLATECHANNELDRIVER");
+          if (channels.empty() || channels.size() != driver.children.size())
+            throw std::runtime_error(
+                "missing or unsupported transform channels");
+          unsigned axes = 0;
+          for (auto channel : channels) {
+            const auto axis = field(d, *channel, "MatchName");
+            const auto k = std::string(quaternion ? "XYZW" : "XYZ").find(axis);
             auto splines = children(d, *channel, "SPLINE");
             if (axis.size() != 1 || k == std::string::npos ||
-                splines.size() != 1)
-              throw std::runtime_error("invalid channel");
+                splines.size() != 1 || (axes & (1u << k)))
+              throw std::runtime_error("invalid or duplicate channel");
+            axes |= 1u << k;
+            std::size_t count = 0;
             std::istringstream lines(text(d, *splines.front()));
             for (std::string line; std::getline(lines, line);) {
               if (line.find_first_not_of(" \t\r") == std::string::npos)
@@ -97,52 +160,67 @@ bool bindBoneAction(const Document &d, const Node &action, const Rig &rig,
               if (ticks > 1000 * ActionTicksPerSecond)
                 throw std::runtime_error("Action exceeds duration limit");
               const int t  = int(ticks);
-              unsigned bit = 1u << (k + (rot ? 0 : 4));
-              if (masks[t] & bit) throw std::runtime_error("duplicate key");
-              masks[t] |= bit;
-              if (rot)
+              if (quaternion) {
+                const unsigned bit = 1u << k;
+                if (masks[t] & bit) throw std::runtime_error("duplicate key");
+                masks[t] |= bit;
                 track[t].rotation[k] = value / 100;
-              else
-                track[t].translation[k] = value;
+              } else {
+                auto &keys = (euler ? motion.euler : motion.translate)[k];
+                if (!keys.emplace(t, value).second)
+                  throw std::runtime_error("duplicate key");
+              }
+              ++count;
               last = std::max(t, last);
             }
+            if (!count) throw std::runtime_error("empty channel");
+            if (count > 1) interpolated = true;
           }
         }
       }
-      if (track.empty()) throw std::runtime_error("no supported keys");
+      if (!hasTranslation && !hasRotation)
+        throw std::runtime_error("no supported keys");
       for (auto &[t, key] : track) {
-        if (masks[t] != masks.begin()->second ||
-            ((masks[t] & 15) != 0 && (masks[t] & 15) != 15))
+        if (masks[t] != 15)
           throw std::runtime_error("requires synchronized quaternion keys");
         double norm = 0;
         for (double v : key.rotation) norm += v * v;
         if (norm < 1e-10) throw std::runtime_error("zero quaternion");
         for (double &v : key.rotation) v /= std::sqrt(norm);
-        // A:M translations use parent axes. OT3D applies them after restLocal.
-        const auto v  = key.translation;
-        const auto &m = bone.restLocal;
-        for (int j = 0; j < 3; ++j)
-          key.translation[j] = m[j] * v[0] + m[4 + j] * v[1] + m[8 + j] * v[2];
       }
     }
   }
-  if (keys.tracks.empty()) throw std::runtime_error("no supported bone tracks");
+  if (curves.empty()) throw std::runtime_error("no supported bone tracks");
   // Include the first scene row on or after the end. Snapping an off-grid
   // endpoint to the preceding row changes that row (possibly even row 0).
   const int end = int(std::ceil(last * fps / ActionTicksPerSecond));
-  if (end > 100000 || keys.tracks.size() > budget / (end + 1) ||
+  if (end > 100000 || curves.size() > budget / (end + 1) ||
       first > std::numeric_limits<int>::max() - end - 1)
     throw std::runtime_error("Action exceeds key budget");
-  budget -= keys.tracks.size() * (end + 1);
+  budget -= curves.size() * (end + 1);
   model.frames = end + 1;
-  bool interpolated = false;
-  for (const auto &entry : keys.tracks) {
-    if (entry.second.size() > 1) interpolated = true;
-    auto &dest = model.animation.tracks[entry.first];
+  for (const auto &[path, motion] : curves) {
+    auto &dest = model.animation.tracks[path];
     for (int i = 0; i <= end; ++i) {
       const double tick =
           i == end ? last : double(i) * ActionTicksPerSecond / fps;
-      dest.emplace(first + i, sampleBone(keys, entry.first, tick));
+      auto key = sampleBone(quaternions, path, tick);
+      if (motion.hasEuler) {
+        // Technical Reference p. 139. rotateBone post-multiplies, so
+        // Y * X * Z applies Z first. A 720-degree spin keeps both turns.
+        for (int axis : {1, 0, 2})
+          rotateBone(key, axis,
+                     sampleCurve(motion.euler[axis], tick) *
+                         (std::acos(-1.0) / 180.0));
+      }
+      // Translate in parent axes before changing to the rest-local basis.
+      Vec3 v;
+      for (int axis = 0; axis < 3; ++axis)
+        v[axis] = sampleCurve(motion.translate[axis], tick);
+      const auto &m = motion.bone->restLocal;
+      for (int j = 0; j < 3; ++j)
+        key.translation[j] = m[j] * v[0] + m[4 + j] * v[1] + m[8 + j] * v[2];
+      dest.emplace(first + i, key);
     }
   }
   return interpolated;
@@ -158,6 +236,11 @@ Project parseProject(std::string source, double fps, int first) {
   Project result;
   std::map<std::string, size_t> index;
   std::vector<Rig> rigs;
+  // Keep only CPs and spline references for compact Action validation.
+  const bool hasMuscle = std::any_of(
+      d.nodes.begin(), d.nodes.end(),
+      [](const Node &n) { return n.name == "COMPACTMUSCLECHANNELS"; });
+  std::vector<Model> targets;
   std::map<std::string, std::string> hints;
   for (auto windows : children(d, root, "WINDOWPLACEMENTS"))
     for (auto w : children(d, *windows, "ACTIONWINDOW"))
@@ -180,6 +263,11 @@ Project parseProject(std::string source, double fps, int first) {
       for (auto &b : doc.models.front().bones)
         if (!rigs.back().emplace(b.name, b).second)
           rigs.back()[b.name].path.clear();
+      if (hasMuscle) {
+        auto &target   = targets.emplace_back();
+        target.points  = std::move(doc.models.front().points);
+        target.splines = std::move(doc.models.front().splines);
+      }
       result.models.push_back({name, std::move(src), {}});
     }
   if (result.models.empty())
@@ -201,10 +289,37 @@ Project parseProject(std::string source, double fps, int first) {
       try {
         if (target == index.end())
           throw std::runtime_error("no matching model");
-        auto i = target->second;
-        if (bindBoneAction(d, *n, rigs[i], result.models[i], fps, first,
-                           budget))
+        const auto i = target->second;
+        auto &model  = result.models[i];
+        // One muscle and one skeletal Action can share a column. A single
+        // mixed Action must pass the complete reader or stay unbound.
+        if (!children(d, *n, "SPLINECONTAINERSHORTCUT").empty()) {
+          if (model.muscle)
+            throw std::runtime_error(
+                "additional muscle Action saved separately");
+          auto muscle = parseAction(result.actions.back());
+          if (muscle.channels.empty())
+            throw std::runtime_error("no compact position keys");
+          validateAction(muscle, targets.at(i));
+          const auto ticks =
+              std::llround(muscle.duration * ActionTicksPerSecond);
+          const double end = std::ceil(ticks * fps / ActionTicksPerSecond);
+          size_t count     = 0;
+          for (const auto &entry : muscle.channels)
+            count += entry.second.keys.size();
+          if (muscle.duration > 1000 || end > 100000 || count > budget ||
+              first > std::numeric_limits<int>::max() - end - 1)
+            throw std::runtime_error("muscle Action exceeds key budget");
+          budget -= count;
+          model.frames      = std::max(model.frames, int(end) + 1);
+          model.muscle      = std::make_shared<const Action>(std::move(muscle));
+          model.muscleIndex = result.actions.size() - 1;
+          continue;
+        }
+        const int held = model.frames;
+        if (bindBoneAction(d, *n, rigs[i], model, fps, first, budget))
           interpolated = true;
+        model.frames = std::max(held, model.frames);
       } catch (const std::runtime_error &e) {
         result.warnings.push_back(name + ": " + e.what());
       }
@@ -214,7 +329,8 @@ Project parseProject(std::string source, double fps, int first) {
   if (interpolated)
     result.warnings.emplace_back(
         "Bone Action interpolation modes were not imported. OT3D uses linear "
-        "translation and spherical quaternion interpolation.");
+        "translation and Euler channels, and spherical quaternion "
+        "interpolation.");
   return result;
 }
 }  // namespace otam

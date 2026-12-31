@@ -937,6 +937,13 @@ std::shared_ptr<const otam::Mesh> TXshAMLevel::meshWithColorsLocked(
     const std::map<int, TPixel32> &overrides) const {
   if (overrides.empty()) return mesh;
   auto colored = std::make_shared<otam::Mesh>(*mesh);
+  for (std::size_t i = 0; i < colored->splineStyles.size(); ++i) {
+    const auto found = overrides.find(m_styleByGroup.at(i));
+    if (found == overrides.end()) continue;
+    const auto &p            = found->second;
+    colored->splineStyles[i] = {
+        {{p.r / 255.f, p.g / 255.f, p.b / 255.f}}, p.m / 255.f, true};
+  }
   for (auto &triangle : colored->triangles) {
     const int style = triangle.colorGroup < 0
                           ? DefaultStyle

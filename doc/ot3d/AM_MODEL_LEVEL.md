@@ -43,6 +43,27 @@ world-space editing and model picking are NOT implemented; select via Xsheet.
 The existing planar handles continue to edit XY/Z and Rz. Do not interpret their
 2D outlines as the full 3D bounding box.
 
+### Import control point Actions from a project
+
+Stop playback and select the starting cell in the top Xsheet. Choose
+**File > Import > Animation:Master Project…** and select a text `.prj`
+with embedded models and Actions. OT3D uses the Action window's model name
+when it matches a model in the project, then tries `DefaultModel`. It checks
+each keyed control point and its spline reference before attaching the Action.
+
+Each model column can receive one compact muscle Action and one separate
+bone Action. The muscle offsets apply before the bone pose. The column
+starts at the selected row and extends through both clips. A one-second
+Action starting on frame 10 reaches its last key on frame 34 at 24 fps.
+When any model is animated, the importer hides the static model columns.
+
+The project stays unchanged. Extracted files live in a new folder under
+`+extras/AM-Projects`. Use **Action > Reload Action from File…** on the
+model cell to reload its extracted muscle Action. The scene also keeps
+its own editable copy. Additional muscle Actions, mixed channels in the
+same Action, active stride, and incompatible keys are saved separately
+and reported in the import summary.
+
 ### Paint directly in the Hybrid Viewer
 
 1. Expose [SculptPad.mdl](samples/SculptPad.mdl) or another editable A:M
@@ -144,6 +165,29 @@ level style's main color when possible and offers its own color picker.
 For pressure-sensitive drawing use the Hybrid Viewer. Texture export
 remains future work. GPU Live Render falls back to the normal Viewer for
 painted models.
+
+### Render As Lines
+
+For whiskers, antennae or rope, use a named group of unpatched splines
+(A:M Technical Reference, p. 71). In the FX Schematic connect **Ink Line**
+to the native model, then enable Preview.
+
+1. Set **Ink Scope** to **Render As Lines (A:M Groups)**.
+2. Use **Group > Choose...** for a single group, or leave it empty for all
+   named groups. A segment needs both endpoints in the group. Patch
+   boundaries stay uninked. The last matching group in model order wins
+   at overlaps.
+3. Adjust **Width / Start Width**, fades or the width profile. Edit the
+   group's level palette style to change RGB and opacity, including keyed
+   colors. A group without diffuse color uses the FX color. Ink alpha
+   multiplies group opacity, so a 50% ink over a 50% group gives 25% opacity.
+
+The Spline Profile color ramp overrides RGB and retains group opacity.
+For complete manual control choose **Unfilled Splines / Strokes Only**.
+On vector levels both scopes target unfilled strokes with manual color.
+The **Roughness** slider uses OT3D's own stroke variation. Native A:M line
+switches, widths, randomness and glow are not imported. Source models are
+unchanged.
 
 ### Control Point Editor
 
@@ -247,6 +291,13 @@ assigned to the jaw with a 0.2 head weight follows 80% of the jaw motion and
 Control Point Action. OT3D blends these positions once per welded point before
 Plastic deformation. The Control Point Editor displays the pre-rig geometry.
 Preview and final rendering evaluate the animated pose.
+
+A spline hook and a CP attached to it can name different primary bones.
+When the hook itself has an explicit assignment, OT3D keeps that assignment
+and reports the number of conflicting attachments. Both points still follow
+the same position on the posed host spline. Multiple owners for the same CP,
+conflicting assignments on an ordinary weld, or conflicting attachments
+without a direct hook assignment still cause OT3D to skip the rig.
 
 See the A:M Technical Reference, pp. 193–197 for assigning weights and p. 207
 for linear blending. The saved fractions and primary shares follow the rig
