@@ -82,6 +82,7 @@ the shot. **Models**, **Character** and **Props** are empty for now.
 - [Mission and principles](doc/ot3d/MISSION.md)
 - [Development roadmap](doc/ot3d/ROADMAP.md)
 - [External asset compatibility contract](doc/ot3d/COMPATIBILITY.md)
+- [Animation:Master Technical Reference compatibility plan](doc/ot3d/AM_TECHREF_COMPATIBILITY.md)
 - [Release policy](doc/ot3d/RELEASES.md)
 - [OpenToonz relationship and upstream policy](doc/ot3d/UPSTREAM.md)
 - [Initial 3D source migration record](doc/ot3d/THREE_D_MIGRATION.md)
