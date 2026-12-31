@@ -26,6 +26,7 @@
 #include <QRegularExpression>
 
 #include <atomic>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 
@@ -162,7 +163,8 @@ AMActionBinding TXshLevelColumn::getAMAction() const {
 
 void TXshLevelColumn::setAMAction(const AMActionBinding &binding) {
   if (binding.action &&
-      (!binding.level || !binding.level->getAMLevel() || binding.startRow < 0))
+      (!binding.level || !binding.level->getAMLevel() || binding.startRow < 0 ||
+       !binding.playback.valid(binding.action->duration)))
     throw TException("A:M action: invalid column attachment");
   std::shared_ptr<const AMActionBinding> replacement;
   if (binding.action)
@@ -392,6 +394,7 @@ void TXshLevelColumn::loadData(TIStream &is) {
   m_modelProxyEnabled = false;
   m_modelProxyId      = 0;
   VectorActionBinding stack;
+  std::optional<otam::ActionPlayback> playback;
   DecalLayers decals;
   std::string tagName;
   while (is.openChild(tagName)) {
@@ -521,6 +524,18 @@ void TXshLevelColumn::loadData(TIStream &is) {
         throw TException(e.what());
       }
       setAMSculpt(binding);
+    } else if (tagName == "amActionPlayback") {
+      if (playback) throw TException("Duplicate A:M Action playback settings");
+      auto &p = playback.emplace();
+      QString first, last;
+      int hold = -1;
+      is >> first >> last >> p.span >> p.repeat >> hold;
+      bool validFirst, validLast;
+      p.cropIn  = first.toLongLong(&validFirst);
+      p.cropOut = last.toLongLong(&validLast);
+      if (!validFirst || !validLast || (hold != 0 && hold != 1))
+        throw TException("Invalid A:M Action playback settings");
+      p.holdLast = hold != 0;
     } else if (tagName == "amAction") {
       if (getAMAction().action)
         throw TException("A:M action: duplicate column attachment");
@@ -564,6 +579,13 @@ void TXshLevelColumn::loadData(TIStream &is) {
       throw TException("TXshLevelColumn, unknown tag: " + tagName);
     }
     is.closeChild();
+  }
+  if (playback) {
+    auto binding = getAMAction();
+    if (!binding.action)
+      throw TException("Missing A:M Action for playback settings");
+    binding.playback = *playback;
+    setAMAction(binding);
   }
   setDecalLayers(decals);
   if (stack.action) setVectorAction(stack);
@@ -641,6 +663,13 @@ void TXshLevelColumn::saveData(TOStream &os) {
     // Keep the native ACTIONFILE payload separate from the scene's tags.
     os.child("amAction") << binding.level.getPointer() << binding.path
                          << binding.startRow << bytes.toBase64().toStdString();
+    // Default columns retain the original scene format. Store source times
+    // as integer tick strings rather than rounded floating point values.
+    const auto &p = binding.playback;
+    if (!(p == otam::ActionPlayback{}))
+      os.child("amActionPlayback") << QString::number(qlonglong(p.cropIn))
+                                   << QString::number(qlonglong(p.cropOut))
+                                   << p.span << p.repeat << int(p.holdLast);
   }
 
   const auto bones = getAMBones();

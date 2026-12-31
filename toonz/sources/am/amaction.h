@@ -13,6 +13,27 @@ constexpr std::int64_t ActionTicksPerSecond = 135000;
 enum class ActionTimeFormat { Compact, Project };
 std::int64_t readActionTicks(std::string_view text, ActionTimeFormat format);
 
+// Playback belongs to one column. The Action's own keys and duration never
+// change when fitting a cycle to an exposure range.
+struct ActionPlayback {
+  // Source ticks. A crop out of -1 follows the Action duration.
+  std::int64_t cropIn = 0, cropOut = -1;
+  int span = 0;  // Scene frame intervals from start to end. 0 uses source time.
+  int repeat    = 1;
+  bool holdLast = true;
+
+  bool operator==(const ActionPlayback &other) const {
+    return cropIn == other.cropIn && cropOut == other.cropOut &&
+           span == other.span && repeat == other.repeat &&
+           holdLast == other.holdLast;
+  }
+  bool valid(double duration) const;
+  // A negative result bypasses the Action. Editing an ordinary attachment can
+  // extend its duration. Repeated clips share their keys across cycles.
+  double sourceTime(double duration, double relativeFrame, double fps,
+                    bool editing = false) const;
+};
+
 struct MuscleChannel {
   Id reference = 0;             // First CP occurrence in the target's spline.
   std::map<double, Vec3> keys;  // Action-local seconds to model-space offsets.

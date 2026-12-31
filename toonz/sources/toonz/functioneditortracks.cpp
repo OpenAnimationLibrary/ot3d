@@ -467,7 +467,7 @@ void showAMActionInFunctionEditor(TXshLevelColumn *column,
   if (!editor) return;
   for (auto id : pointIds) {
     const QString label =
-        QObject::tr("%1 · Column %2 · CP %3")
+        QObject::tr("%1 · Column %2 · CP %3 (Source)")
             .arg(QString::fromStdWString(binding.level->getName()))
             .arg(column->getIndex() + 1)
             .arg(qlonglong(id));

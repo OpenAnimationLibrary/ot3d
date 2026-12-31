@@ -449,9 +449,14 @@ void modelProxyKeys(const QTemporaryDir &temp) {
   check(!(base == key()), "rig edit kept a stale proxy");
   column->setAMBones({});
   auto action                 = std::make_shared<otam::Action>();
+  action->duration            = 1;
   action->channels[1].keys[0] = {{1, 0, 0}};
   column->setAMAction({TXshLevelP(level), TFilePath(), 0, action});
   const auto started = key();
+  auto cropped            = column->getAMAction();
+  cropped.playback.cropIn = otam::ActionTicksPerSecond / 2;
+  column->setAMAction(cropped);
+  check(!(started == key()), "crop change kept a stale proxy");
   column->setAMAction({TXshLevelP(level), TFilePath(), 1, action});
   check(!(base == started) && !(started == key()), "Action timing ignored");
   column->setAMAction({});

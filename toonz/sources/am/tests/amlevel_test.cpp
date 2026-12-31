@@ -1322,6 +1322,34 @@ int main(int argc, char **argv) {
     check(startFx->getAlias(1, TRenderSettings()) !=
               sampleFx->getAlias(sample, TRenderSettings()),
           "different action poses share a render cache identity");
+    constexpr int clipColumn = 5;
+    for (int row = 0; row <= 25; ++row)
+      check(xsheet->setCell(row, clipColumn, TXshCell(level, TFrameId(1))),
+            "hold playback model exposure");
+    auto *clipTrack = xsheet->getColumn(clipColumn)->getLevelColumn();
+    auto clip       = binding;
+    clip.playback   = {33750, 101250, 20, 2, false};
+    clipTrack->setAMAction(clip);
+    const auto clipPose = amModelAt(xsheet, clipColumn, sample);
+    check(clipPose && clipPose != actionPose, "clip reused the wrong pose");
+    nearlyEqual(clipPose->points[1].position[0], moved.position[0] + .75);
+    check(amModelAt(xsheet, clipColumn, 0) == level->editableModel() &&
+              amModelAt(xsheet, clipColumn, 22) == level->editableModel(),
+          "clip leaked outside the scene range");
+    const auto clipEnd = amModelAt(xsheet, clipColumn, 21);
+    check(bool(clipEnd), "clip end frame missing");
+    nearlyEqual(clipEnd->points[1].position[0], moved.position[0] + 1.5);
+    const TXshColumnP clipClone(clipTrack->clone());
+    check(
+        clipClone->getLevelColumn()->getAMAction().playback == clip.playback &&
+            animatedColumn->getAMAction().playback == otam::ActionPlayback{},
+        "clip timing lost on clone or leaked across instances");
+    const TRasterFxP clipFx(
+        makeNativeModelRenderFx(xsheet, clipColumn, sample, false));
+    check(clipFx->getAlias(sample, TRenderSettings()) !=
+              sampleFx->getAlias(sample, TRenderSettings()),
+          "clip timing missing from render tree");
+
     auto editedAction = std::make_shared<otam::Action>(*action);
     otam::setPositionKey(*editedAction, *level->editableModel(), head.id, 1,
                          {{4, 0, 0}});
@@ -1499,6 +1527,14 @@ int main(int argc, char **argv) {
     const auto reopenedAction =
         restored->getColumn(actionColumn)->getLevelColumn()->getAMAction();
     const auto reopenedPose = amModelAt(restored, actionColumn, sample);
+    const auto restoredClip =
+        restored->getColumn(clipColumn)->getLevelColumn()->getAMAction();
+    const auto restoredClipPose = amModelAt(restored, clipColumn, sample);
+    check(restoredClip.playback == clip.playback && restoredClipPose &&
+              restoredClipPose->points[1].position ==
+                  clipPose->points[1].position &&
+              reopenedAction.playback == otam::ActionPlayback{},
+          "clip settings or legacy timing lost on scene reload");
     check(
         reopenedAction.level.getPointer() == restoredLevel &&
             reopenedAction.path == actPath && reopenedAction.startRow == 1 &&
