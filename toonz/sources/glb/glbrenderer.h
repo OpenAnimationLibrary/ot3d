@@ -250,6 +250,7 @@ struct RenderTile {
   std::array<double, 6> affine{{1, 0, 0, 0, 1, 0}};
   bool depthPass    = false;
   double depthBlack = -10, depthWhite = 0;
+  std::optional<AmbientOcclusion> ambientVisibility;
 };
 
 struct SceneSource {
