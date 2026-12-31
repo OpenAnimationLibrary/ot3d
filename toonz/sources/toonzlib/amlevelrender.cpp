@@ -4,6 +4,7 @@
 #include "amrigidview.h"
 #include "amsculpt.h"
 #include "ext/plasticskeletondeformation.h"
+#include "tools/viewer3drotation.h"
 #include "toonz/sceneproperties.h"
 #include "toonz/toonzscene.h"
 #include "toonz/t3drendersource.h"
@@ -57,6 +58,36 @@ AMModelCamera amModelCamera(TXsheet *xsheet, double frame, bool preview) {
       {a.a11, a.a12, 0, a.a13, a.a21, a.a22, 0, a.a23, 0, 0, 1, 0, 0, 0, 0, 1}};
   return result;
 }
+
+AMModelCamera cameraFrom3DView(const TCamera &output, TDimension viewport,
+                               TPointD pan, double zoom, double phi,
+                               double theta, double roll) {
+  const auto size = output.getSize();
+  const auto res  = output.getRes();
+  if (viewport.lx <= 0 || viewport.ly <= 0 || res.lx <= 0 || res.ly <= 0 ||
+      !std::isfinite(size.lx) || !std::isfinite(size.ly) || size.lx <= 0 ||
+      size.ly <= 0 || !std::isfinite(pan.x) || !std::isfinite(pan.y) ||
+      !std::isfinite(zoom) || zoom <= 0 || !std::isfinite(phi) ||
+      !std::isfinite(theta) || !std::isfinite(roll))
+    throw std::runtime_error("Invalid 3D View or output dimensions");
+  AMModelCamera result;
+  result.orthographic = true;
+  // OpenGL stores the world-to-view rotation in column-major order. Its
+  // transpose is the camera-to-world rotation in our row-major convention.
+  const auto rotation = viewer3DRotation(phi, theta, roll);
+  std::copy_n(rotation.a, 16, result.pose.begin());
+  // Keep the full viewport centered. Compensate the final camera DPI stage
+  // so one Viewer pixel always maps to the same number of X and Y pixels.
+  const double fit =
+      std::min(double(res.lx) / viewport.lx, double(res.ly) / viewport.ly);
+  const double sx = fit * Stage::inch * size.lx / res.lx;
+  const double sy = fit * Stage::inch * size.ly / res.ly;
+  result.imageToStage =
+      otam::multiply(otam::translation(pan.x * sx, pan.y * sy, 0),
+                     otam::scaling(sx * zoom, sy * zoom, 1));
+  return result;
+}
+
 static otam::Matrix modelPlacement(TXsheet *xsheet, int column, double frame,
                                    double units) {
   auto *object       = xsheet->getStageObject(TStageObjectId::ColumnId(column));
@@ -324,6 +355,7 @@ bool NativeModelProxyKey::operator==(const NativeModelProxyKey &other) const {
          same(action, other.action) && same(animation, other.animation) &&
          same(sculpt, other.sculpt) && actionTime == other.actionTime &&
          poseFrame == other.poseFrame && placement == other.placement &&
+         camera.orthographic == other.camera.orthographic &&
          camera.pose == other.camera.pose &&
          camera.imageToStage == other.camera.imageToStage &&
          plasticBones == other.plasticBones;
@@ -924,6 +956,7 @@ public:
     hash.addData(reinterpret_cast<const char *>(m_camera.imageToStage.data()),
                  int(16 * sizeof(double)));
     hash.addData(m_project ? "world" : "projected");
+    if (m_camera.orthographic) hash.addData("orthographic");
     m_key = hash.result().toHex().toStdString();
     if (sample.cage.rest) setCageSource(std::move(sample.cage));
   }
@@ -1117,6 +1150,12 @@ public:
           otam::transformInPlace(mesh, matrix);
         }
       }
+    const bool orbit       = m_camera.orthographic;
+    const bool perspective = m_project && !orbit;
+    // A parallel camera has one direction toward the viewer for all points.
+    // Evaluate it after any explicit Camera-target Transform 3D nodes.
+    const otam::Vec3 towardViewer{
+        {cameraPose[2], cameraPose[6], cameraPose[10]}};
     const bool hasEnvironment = lighting && !lighting->environments.empty();
     const bool hasPointLights =
         lighting &&
@@ -1168,9 +1207,10 @@ public:
         const otam::Vec3 center{{(a[0] + b[0] + c[0]) / 3,
                                  (a[1] + b[1] + c[1]) / 3,
                                  (a[2] + b[2] + c[2]) / 3}};
-        const otam::Vec3 view{{cameraPose[3] - center[0],
-                               cameraPose[7] - center[1],
-                               cameraPose[11] - center[2]}};
+        const auto view     = orbit ? towardViewer
+                                    : otam::Vec3{{cameraPose[3] - center[0],
+                                                  cameraPose[7] - center[1],
+                                                  cameraPose[11] - center[2]}};
         const double facing = n[0] * view[0] + n[1] * view[1] + n[2] * view[2];
         for (double &v : n) v /= facing < 0 ? -length : length;
         triangle.color = litPaletteColor(
@@ -1182,26 +1222,36 @@ public:
     if (ink && !mesh.splines.empty()) {
       const auto view =
           m_project ? otam::inverse(cameraPose) : otam::identity();
-      strokes = otam::strokeSplines(mesh, *ink, m_project ? &view : nullptr,
+      if (orbit)
+        for (auto &spline : mesh.splines)
+          for (auto &curve : spline.curves)
+            for (auto &p : curve.points) p = otam::transform(view, p);
+      strokes = otam::strokeSplines(mesh, *ink, perspective ? &view : nullptr,
                                     m_camera.imageToStage, canceled);
     }
-    if (m_project)
+    // Orthographic positions are affine and retain eye-space Z. Leave the
+    // working mesh in world space for shading, paint and point lighting.
+    const auto orbitProjection =
+        orbit ? otam::multiply(m_camera.imageToStage, otam::inverse(cameraPose))
+              : otam::identity();
+    if (perspective)
       mesh = otam::projected(mesh, cameraPose, m_camera.imageToStage, 1000, 1,
                              sampleLights ? &sourceFaces : nullptr);
     auto scene        = std::make_shared<otglb::RenderScene>();
     scene->paint      = mesh.paint;
     scene->warnings   = mesh.warnings;
-    scene->depthSpace = {3, double(m_project)};
+    scene->depthSpace = {3, orbit ? 2.0 : double(m_project)};
     scene->depthSpace.insert(scene->depthSpace.end(), cameraPose.begin(),
                              cameraPose.end());
     scene->depthSpace.insert(scene->depthSpace.end(),
                              m_camera.imageToStage.begin(),
                              m_camera.imageToStage.end());
     const auto filmInverse = otam::inverse(m_camera.imageToStage);
-    scene->unprojectPoint  = [project = m_project, cameraPose,
+    scene->unprojectPoint  = [project = m_project, cameraPose, orbit,
                              filmInverse](const otglb::ProjectedVertex &v) {
       if (!project) return otam::Vec3{{v.x, v.y, v.depth}};
       const auto p = otam::transform(filmInverse, {{v.x, v.y, v.depth}});
+      if (orbit) return otam::transform(cameraPose, p);
       if (!(p[2] > 0)) throw std::runtime_error("Invalid native model depth");
       return otam::transform(cameraPose,
                               {{p[0] / p[2], p[1] / p[2], -1000 / p[2]}});
@@ -1216,13 +1266,15 @@ public:
     const bool project      = m_project;
     const auto imageToStage = m_camera.imageToStage;
     scene->projectTriangle =
-        [project, cameraPose,
+        [perspective, cameraPose, orbit, orbitProjection,
          imageToStage](const otglb::RenderScene::WorldTriangle &vertices) {
           otam::Mesh mesh;
           otam::Triangle triangle{};
           triangle.vertices = vertices;
           mesh.triangles.push_back(triangle);
-          if (project) mesh = otam::projected(mesh, cameraPose, imageToStage);
+          if (orbit) otam::transformInPlace(mesh, orbitProjection);
+          if (perspective)
+            mesh = otam::projected(mesh, cameraPose, imageToStage);
           std::vector<otglb::RenderTriangle> result;
           for (const auto &t : mesh.triangles) {
             otglb::RenderTriangle r{};
@@ -1234,13 +1286,13 @@ public:
           }
           return result;
         };
-    scene->placeWorldPoint = [project, cameraPose, imageToStage](
+    scene->placeWorldPoint = [project, perspective, cameraPose, imageToStage](
                                  const otam::Vec3 &p,
                                  const std::array<double, 6> &a) {
       auto v = project ? otam::transform(otam::inverse(cameraPose), p) : p;
-      if (project && std::abs(v[2]) < 1e-9) return p;
-      const double k = project ? 1000.0 / -v[2] : 1;
-      otam::Vec3 screen{{v[0] * k, v[1] * k, project ? k : v[2]}};
+      if (perspective && std::abs(v[2]) < 1e-9) return p;
+      const double k = perspective ? 1000.0 / -v[2] : 1;
+      otam::Vec3 screen{{v[0] * k, v[1] * k, perspective ? k : v[2]}};
       if (project) screen = otam::transform(imageToStage, screen);
       const double x = screen[0], y = screen[1];
       screen[0] = a[0] * x + a[1] * y + a[2];
@@ -1286,7 +1338,12 @@ public:
     for (const auto &t : mesh.triangles) {
       if (canceled && *canceled) return {};
       translucent |= t.opacity < 1;
-      appendTriangle(t.vertices, t.color);
+      if (orbit) {
+        auto projected = t.vertices;
+        for (auto &p : projected) p = otam::transform(orbitProjection, p);
+        appendTriangle(projected, t.color);
+      } else
+        appendTriangle(t.vertices, t.color);
       if (mesh.paint)
         scene->triangles.back().uv = otam::atlasUV(mesh.paint->layout, t);
       scene->triangles.back().toonSurface  = true;
@@ -1321,7 +1378,7 @@ public:
         sample.color = triangle.color;
         if (sampleLights) {
           const auto face =
-              m_project ? sourceFaces.at(samples.size()) : samples.size();
+              perspective ? sourceFaces.at(samples.size()) : samples.size();
           sample.color = unlitColors.at(face);
         }
         sample.opacity    = triangle.opacity;
@@ -1334,7 +1391,7 @@ public:
           if (!binding.inheritOpacity)
             sample.opacity = float(1 - binding.surface.transparency);
         }
-        if (m_project)
+        if (perspective)
           for (auto &p : sample.positions) {
             p                     = otam::transform(imageInverse, p);
             const double distance = 1000.0 / p[2];
@@ -1345,7 +1402,6 @@ public:
         samples.push_back(sample);
       }
       const auto bindings = materials ? *materials : otam::MaterialBindings();
-      const bool perspective = m_project;
       const bool useRig      = lighting && !lighting->preserveDefaultLighting;
       const auto rig         = lighting ? *lighting : otglb::LightingRig();
       const otam::Vec3 eye{{cameraPose[3], cameraPose[7], cameraPose[11]}};
@@ -1361,8 +1417,9 @@ public:
       }
       auto shade = [samples  = std::move(samples),
                     surfaces = std::move(surfaces), perspective, useRig, rig,
-                    eye, sampleLights, smoothLighting, paint = mesh.paint,
-                    paintUV = std::move(paintUV), depths = std::move(depths)](
+                    eye, orbit, towardViewer, sampleLights, smoothLighting,
+                    paint = mesh.paint, paintUV = std::move(paintUV),
+                    depths = std::move(depths)](
                        std::size_t index, const std::array<double, 3> &bary) {
         const auto &sample = samples.at(index);
         auto weights        = bary;
@@ -1412,7 +1469,7 @@ public:
             position[k] += weights[j] * sample.positions[j][k];
           a[k]    = sample.positions[1][k] - sample.positions[0][k];
           b[k]    = sample.positions[2][k] - sample.positions[0][k];
-          view[k] = eye[k] - position[k];
+          view[k] = orbit ? towardViewer[k] : eye[k] - position[k];
         }
         const auto dot = [](const otam::Vec3 &a, const otam::Vec3 &b) {
           return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -1649,12 +1706,13 @@ TRasterFx *makeAMLevelRenderFx(std::shared_ptr<const otam::Mesh> geometry) {
   return fx;
 }
 static TRasterFx *makeModelSnapshot(TXsheet *xsheet, int column, double frame,
-                                    bool previewCamera, bool allowGlb) {
+                                    bool previewCamera, bool allowGlb,
+                                    const AMModelCamera *view = nullptr) {
   auto sample = sampleNativeModel(xsheet, column, frame, allowGlb, true);
   if (!sample) return nullptr;
   auto fx = std::make_unique<NativeModelRenderFx>();
   fx->setGeometry(std::move(sample), true,
-                  amModelCamera(xsheet, frame, previewCamera));
+                  view ? *view : amModelCamera(xsheet, frame, previewCamera));
   return fx.release();
 }
 TRasterFx *makeAMLevelRenderFx(TXsheet *xsheet, int column, double frame,
@@ -1664,6 +1722,10 @@ TRasterFx *makeAMLevelRenderFx(TXsheet *xsheet, int column, double frame,
 TRasterFx *makeNativeModelRenderFx(TXsheet *xsheet, int column, double frame,
                                    bool previewCamera) {
   return makeModelSnapshot(xsheet, column, frame, previewCamera, true);
+}
+TRasterFx *makeNativeModelRenderFx(TXsheet *xsheet, int column, double frame,
+                                   const AMModelCamera &view) {
+  return makeModelSnapshot(xsheet, column, frame, false, true, &view);
 }
 bool setAMLevelColorFilter(TRasterFx *fx, const TPixel32 &color) {
   auto *model = dynamic_cast<NativeModelRenderFx *>(fx);

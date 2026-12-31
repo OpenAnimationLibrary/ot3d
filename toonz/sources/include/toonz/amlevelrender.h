@@ -18,12 +18,19 @@
 #define DVAPI DV_IMPORT_API
 #endif
 class TXsheet;
+class TCamera;
 
 // Model-space editor and rasterizer share the column and camera transforms.
 struct AMModelCamera {
   otam::Matrix pose         = otam::translation(0, 0, 1000);
   otam::Matrix imageToStage = otam::identity();
+  bool orthographic         = false;
 };
+// Snapshot navigation once on the UI thread. Only the output format (size,
+// resolution) comes from the scene camera. The viewport is in device pixels.
+DVAPI AMModelCamera cameraFrom3DView(const TCamera &output, TDimension viewport,
+                                     TPointD pan, double zoom, double phi,
+                                     double theta, double roll);
 DVAPI AMModelCamera amModelCamera(TXsheet *xsheet, double frame,
                                   bool preview = false);
 DVAPI otam::Matrix amModelPlacement(TXsheet *xsheet, int column, double frame);
@@ -93,6 +100,9 @@ DVAPI otam::Vec3 nativeModelDropPosition(TXsheet *xsheet, int frame,
                                          double halfExtent);
 DVAPI TRasterFx *makeNativeModelRenderFx(TXsheet *xsheet, int column,
                                          double frame, bool previewCamera);
+DVAPI TRasterFx *makeNativeModelRenderFx(TXsheet *xsheet, int column,
+                                         double frame,
+                                         const AMModelCamera &view);
 DVAPI TRasterFx *makeAMLevelRenderFx(TXsheet *xsheet, int column, double frame,
                                      bool previewCamera = false);
 DVAPI TRasterFx *makeSpatialDrawingFx(TRasterFx *input,

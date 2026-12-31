@@ -473,7 +473,10 @@ QMenuBar *StackedMenuBar::loadMenuBar(const TFilePath &fp) {
                   menu, MI_OpenFileBrowser,
                   {MI_OpenPrimitiveLibrary, MI_OpenDecalManager});
             }
-            if (title == QStringLiteral("Render")) ensureLiveRenderAction(menu);
+            if (title == QStringLiteral("Render")) {
+              ensureLiveRenderAction(menu);
+              ensureActionsAfter(menu, MI_Render, {MI_RenderFrom3DView});
+            }
             menuBar->addMenu(menu);
           } else {
             reader.raiseError(tr("Failed to load menu %1").arg(title));
@@ -819,6 +822,7 @@ QMenuBar *StackedMenuBar::createPltEditMenuBar() {
   renderMenu->addSeparator();
   addMenuItem(renderMenu, MI_OutputSettings);
   addMenuItem(renderMenu, MI_Render);
+  addMenuItem(renderMenu, MI_RenderFrom3DView);
 
   //---Windows Menu
   QMenu *windowsMenu = addMenu(tr("Windows"), pltEditMenuBar);
@@ -1198,6 +1202,7 @@ QMenuBar *StackedMenuBar::createXsheetMenuBar() {
   renderMenu->addSeparator();
   addMenuItem(renderMenu, MI_OutputSettings);
   addMenuItem(renderMenu, MI_Render);
+  addMenuItem(renderMenu, MI_RenderFrom3DView);
   renderMenu->addSeparator();
   addMenuItem(renderMenu, MI_Link);
 
@@ -1641,6 +1646,7 @@ QMenuBar *StackedMenuBar::createFullMenuBar() {
   renderMenu->addSeparator();
   addMenuItem(renderMenu, MI_OutputSettings);
   addMenuItem(renderMenu, MI_Render);
+  addMenuItem(renderMenu, MI_RenderFrom3DView);
   renderMenu->addSeparator();
   addMenuItem(renderMenu, MI_FastRender);
 

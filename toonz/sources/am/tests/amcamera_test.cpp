@@ -150,6 +150,141 @@ void checkProxyCache(const NativeModelProxyKey &source) {
   fail = false;
   check(frame(0, edited).image && captures == 6, "failed proxy was cached");
 }
+void checkOrbitProjection(ToonzScene &scene) {
+  auto *sheet = scene.getXsheet();
+  TCamera output;
+  output.setSize(TDimensionD(320 / Stage::inch, 240 / Stage::inch));
+  output.setRes(TDimension(320, 240));
+  const auto rotation = viewer3DRotation(35, 17, -12);
+  const auto view =
+      cameraFrom3DView(output, {160, 100}, {7, -9}, .75, 35, 17, -12);
+  // Native A:M and GLB columns share one ortho depth space, including
+  // signed depths. Reproject light geometry through that same camera.
+  std::vector<double> depthSpace;
+  for (int col : {0, 1}) {
+    const auto world = prepareNativeModelGeometry(sheet, col, 0, false);
+    TRasterFxP fx    = makeNativeModelRenderFx(sheet, col, 0, view);
+    auto *source     = dynamic_cast<T3DRenderSource *>(fx.getPointer());
+    check(source && world && !world->triangles.empty(), "orbit source");
+    const auto result = source->get3DRenderScene(0, nullptr);
+    check(result && !result->surfacePerspective &&
+              result->triangles.size() == world->triangles.size(),
+          "orbit clipped a native model");
+    if (!col) depthSpace = result->depthSpace;
+    check(depthSpace == result->depthSpace, "different orbit depth spaces");
+    const auto &face     = world->triangles.front();
+    const auto projected = result->projectTriangle(face.vertices);
+    check(projected.size() == 1, "orbit light projection lost a face");
+    for (int k = 0; k < 3; ++k) {
+      const auto &p      = face.vertices[k];
+      const auto rotated = rotation * T4DPointD(p[0], p[1], p[2], 1);
+      const auto &vertex = result->triangles.front().vertices[k];
+      nearlyEqual(vertex.x, 2 * (7 + .75 * rotated.x));
+      nearlyEqual(vertex.y, 2 * (-9 + .75 * rotated.y));
+      nearlyEqual(vertex.depth, rotated.z);
+      nearlyEqual(projected.front().vertices[k].x, vertex.x);
+      nearlyEqual(projected.front().vertices[k].y, vertex.y);
+      const auto original = result->unprojectPoint(vertex);
+      for (int i = 0; i < 3; ++i) nearlyEqual(original[i], p[i]);
+    }
+  }
+}
+
+void checkOrbitOutput(const TFilePath &path) {
+  ToonzScene scene;
+  scene.setScenePath(path.withType("tnz"));
+  auto *sheet = scene.getXsheet();
+  auto *level = scene.loadLevel(path);
+  check(level && level->getAMLevel(), "load orbit fixture");
+  for (int row : {0, 1})
+    check(sheet->setCell(row, 0, TXshCell(level, TFrameId(1))),
+          "orbit exposure");
+  auto *camera =
+      sheet->getStageObject(sheet->getStageObjectTree()->getCurrentCameraId());
+  set(camera, TStageObject::T_X, 5);
+  set(camera, TStageObject::T_X, -4, 1);
+  auto *column = sheet->getStageObject(TStageObjectId::ColumnId(0));
+  set(column, TStageObject::T_Z, -35);
+  set(column, TStageObject::T_Z, 35, 1);
+  auto *format = scene.getCurrentCamera();
+  format->setSize(TDimensionD(192 / Stage::inch, 128 / Stage::inch));
+  format->setRes(TDimension(192, 128));
+  scene.getProperties()->setBgColor(TPixel32::Transparent);
+  TFxP light  = new ThreePointLightFx;
+  auto *model = sheet->getColumn(0)->getFx();
+  light->getInputPort(0)->setFx(model);
+  auto *dag = sheet->getFxDag();
+  dag->getInternalFxs()->addFx(light.getPointer());
+  dag->removeFromXsheet(model);
+  dag->addToXsheet(light.getPointer());
+
+  auto view = cameraFrom3DView(*format, {192, 128}, {0, 0}, 1, 45, 0, 0);
+  TRenderSettings settings;
+  settings.m_disableDefaultLighting = true;
+  const auto build                  = [&](int row) {
+    return buildSceneFxFrom3DView(&scene, row, view, settings);
+  };
+  const auto before = amModelCamera(sheet, 0);
+  const auto after  = amModelCamera(sheet, 1);
+  // Queue both frames, move the Viewer, then compute in reverse order.
+  const auto first  = build(0);
+  const auto second = build(1);
+  matrixEqual(before.pose, amModelCamera(sheet, 0).pose);
+  matrixEqual(after.pose, amModelCamera(sheet, 1).pose);
+  view = cameraFrom3DView(*format, {192, 128}, {300, 0}, 1, 45, 0, 0);
+  check(first->getAlias(0, settings) != build(0)->getAlias(0, settings),
+        "render alias ignored Viewer pan");
+  const auto center = [&](const TFxP &tree, int row) {
+    auto *fx = dynamic_cast<TRasterFx *>(tree.getPointer());
+    check(fx, "missing orbit render tree");
+    TRaster32P image(192, 128);
+    TTile tile(image, TPointD(-96, -64));
+    RenderSession session(row);
+    fx->compute(tile, row, settings);
+    double sum = 0;
+    int count  = 0;
+    for (int y = 0; y < 128; ++y)
+      for (int x = 0; x < 192; ++x)
+        if (image->pixels(y)[x].r) {
+          sum += x - 95.5;
+          ++count;
+        }
+    check(count > 0, "missing lit pixels in orbit output");
+    return sum / count;
+  };
+  check(center(second, 1) > 10 && center(first, 0) < -10,
+        "3D View did not carry animated Z through the lighting schematic");
+
+  // A drawing at the same depth must land at the same horizontal position.
+  // It stays a normal raster column and retains its own DPI.
+  TXshSimpleLevelP artwork = new TXshSimpleLevel(L"Orbit drawing");
+  artwork->setScene(&scene);
+  artwork->setType(OVL_XSHLEVEL);
+  artwork->setPath(path.getParentDir() + TFilePath("orbit..png"));
+  artwork->getProperties()->setDpi(Stage::inch);
+  TRaster32P raster(24, 12);
+  raster->fill(TPixel32::Red);
+  TRasterImageP image = new TRasterImage(raster);
+  image->setDpi(Stage::inch, Stage::inch);
+  artwork->setFrame(TFrameId(1), image);
+  check(sheet->setCell(2, 1, TXshCell(artwork.getPointer(), TFrameId(1))),
+        "orbit drawing exposure");
+  set(sheet->getStageObject(TStageObjectId::ColumnId(1)), TStageObject::T_Z,
+      35);
+  view = cameraFrom3DView(*format, {192, 128}, {0, 0}, 1, 45, 0, 0);
+  check(std::abs(center(build(2), 2) - center(second, 1)) < 2,
+        "orbit drawing and model depths diverged");
+
+  settings.m_useModelProxies = true;
+  bool rejected              = false;
+  try {
+    build(0);
+  } catch (const std::runtime_error &) {
+    rejected = true;
+  }
+  check(rejected, "3D View accepted a camera-framed proxy");
+}
+
 void checkProxyOutput(ToonzScene &scene) {
   auto *sheet  = scene.getXsheet();
   auto *camera = sheet->getStageObjectTree()->getCurrentCamera();
@@ -348,6 +483,7 @@ void modelProxyKeys(const QTemporaryDir &temp) {
   set(camera, TStageObject::T_RotationY, 5);
   check(!(base == key()), "optical camera edit kept a stale proxy");
   set(camera, TStageObject::T_RotationY, 0);
+  checkOrbitProjection(scene);
   checkProxyOutput(scene);
 }
 
@@ -1019,6 +1155,7 @@ int main(int argc, char **argv) {
                 qint64(amtest::source.size()),
             "write fixture");
     }
+    checkOrbitOutput(TFilePath(path));
     queuedModelSnapshots(TFilePath(path));
     ToonzScene scene;
     scene.setScenePath(TFilePath(temp.filePath("scene.tnz")));

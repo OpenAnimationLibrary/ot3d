@@ -41,6 +41,8 @@
 
 #include <QList>
 #include <QMap>
+#include <cmath>
+#include <stdexcept>
 
 /*
   TODO: Some parts of the following render-tree building procedure should be
@@ -285,7 +287,7 @@ public:
                               : (m_columnIndex < pf.m_columnIndex);
   }
 
-  TFxP makeFx() {
+  TFxP makeFx() const {
     return (!m_fx)                ? TFxP()
            : (m_aff == TAffine()) ? m_fx
                                   : TFxUtil::makeAffine(m_fx, m_aff);
@@ -342,13 +344,37 @@ bool getColumnPlacement(TAffine &aff, TXsheet *xsh, double row, int col,
 
 //-------------------------------------------------------------------
 
+// Projection of a planar column is affine, even with a spatial parent.
+// Motion-aware effects must sample the very same view between frames.
+static TAffine orbitPlacement(const AMModelCamera &view, TStageObject *object,
+                              double row) {
+  if (!object) return TAffine();
+  const auto matrix = otam::multiply(
+      view.imageToStage,
+      otam::multiply(otam::inverse(view.pose), object->getAMPlacement(row)));
+  return TAffine(matrix[0], matrix[1], matrix[3], matrix[4], matrix[5],
+                 matrix[7]);
+}
+
 static bool getColumnPlacement(PlacedFx &pf, TXsheet *xsh, double row, int col,
-                               bool isPreview) {
+                               bool isPreview, const AMModelCamera *view,
+                               bool nativeModel = false) {
   if (col < 0) return false;
   TStageObject *pegbar = xsh->getStageObject(TStageObjectId::ColumnId(col));
-  TAffine objAff       = pegbar->getPlacement(row);
+  TAffine objAff       = view ? TAffine() : pegbar->getPlacement(row);
   pf.m_z               = pegbar->getZ(row);
   pf.m_so              = pegbar->getSO(row);
+
+  if (view) {
+    // The model snapshot already evaluates its own world placement.
+    if (nativeModel) return true;
+    const auto projected = orbitPlacement(*view, pegbar, row);
+    // Edge-on planes have no coverage. Never hand a singular placement to
+    // a raster effect that may invert it.
+    if (std::abs(projected.det()) < 1e-12) return false;
+    pf.m_aff = projected;
+    return true;
+  }
 
   TStageObjectId cameraId;
   if (isPreview)
@@ -422,11 +448,18 @@ TStageObjectId getMotionObjectId(MotionObjectType type, int index) {
 
 //-------------------------------------------------------------------
 
-static TPointD getColumnSpeed(TXsheet *xsh, double row, int col,
-                              bool isPreview) {
+static TPointD getColumnSpeed(TXsheet *xsh, double row, int col, bool isPreview,
+                              const AMModelCamera *view) {
   TAffine aff;
   TPointD a, b;
   const double h = 0.001;
+  if (view) {
+    if (col < 0) return TPointD();
+    auto *object = xsh->getStageObject(TStageObjectId::ColumnId(col));
+    a            = orbitPlacement(*view, object, row + h) * TPointD();
+    b            = orbitPlacement(*view, object, row - h) * TPointD();
+    return (b - a) * (0.5 / h);
+  }
   getColumnPlacement(aff, xsh, row + h, col, isPreview);
 
   /*-- Reacts to columns and camera movement --*/
@@ -456,7 +489,8 @@ static QList<TPointD> getColumnMotionPoints(TXsheet *xsh, double row, int col,
                                             TStageObjectId &objectId,
                                             bool isPreview, double shutterStart,
                                             double shutterEnd,
-                                            int traceResolution) {
+                                            int traceResolution,
+                                            const AMModelCamera *view) {
   /*-- Returns an empty list if the previous and next frames are both zero. --*/
   if (shutterStart == 0.0 && shutterEnd == 0.0) return QList<TPointD>();
 
@@ -469,22 +503,25 @@ static QList<TPointD> getColumnMotionPoints(TXsheet *xsh, double row, int col,
   TStageObject *camera = xsh->getStageObject(cameraId);
   TAffine dpiAff       = getDpiAffine(camera->getCamera());
 
-  /*-- 基準点の位置を得る --*/
-  TAffine aff;
-
-  /*-- objectIdが有効なものかどうかチェック --*/
-  bool useOwnMotion = false;
-  if (objectId == TStageObjectId::NoneId ||
-      !xsh->getStageObjectTree()->getStageObject(objectId, false)) {
-    getColumnPlacement(aff, xsh, row, col, isPreview);
-    useOwnMotion = true;
-  } else {
-    getStageObjectPlacement(aff, xsh, row, objectId, isPreview);
-  }
-
-  TAffine cameraAff = camera->getPlacement(row);
-  TPointD basePos =
-      dpiAff.inv() * aff * TPointD(-cameraAff.a13, -cameraAff.a23);
+  const bool useOwnMotion =
+      objectId == TStageObjectId::NoneId ||
+      !xsh->getStageObjectTree()->getStageObject(objectId, false);
+  const auto positionAt = [&](double time) {
+    if (view) {
+      if (useOwnMotion && col < 0) return TPointD();
+      auto *obj = xsh->getStageObject(
+          useOwnMotion ? TStageObjectId::ColumnId(col) : objectId);
+      return dpiAff.inv() * orbitPlacement(*view, obj, time) * TPointD();
+    }
+    TAffine aff;
+    if (useOwnMotion)
+      getColumnPlacement(aff, xsh, time, col, isPreview);
+    else
+      getStageObjectPlacement(aff, xsh, time, objectId, isPreview);
+    const auto cameraAff = camera->getPlacement(time);
+    return dpiAff.inv() * aff * TPointD(-cameraAff.a13, -cameraAff.a23);
+  };
+  const auto basePos = positionAt(row);
 
   /*-- 結果を収めるリスト --*/
   QList<TPointD> points;
@@ -505,18 +542,7 @@ static QList<TPointD> getColumnMotionPoints(TXsheet *xsh, double row, int col,
     // Proper position cannot be obtained for frame = -1.0
     if (targetFrame == -1.0) targetFrame = -0.9999;
 
-    /*-- 自分自身の動きを使うか、別オブジェクトの動きを使うか --*/
-    if (useOwnMotion)
-      getColumnPlacement(aff, xsh, targetFrame, col, isPreview);
-    else
-      getStageObjectPlacement(aff, xsh, targetFrame, objectId, isPreview);
-
-    TAffine cameraAff = camera->getPlacement(targetFrame);
-    TPointD tmpPos =
-        dpiAff.inv() * aff * TPointD(-cameraAff.a13, -cameraAff.a23);
-
-    /*-- 基準位置との差を記録 --*/
-    points.append(tmpPos - basePos);
+    points.append(positionAt(targetFrame) - basePos);
   }
   return points;
 }
@@ -529,7 +555,8 @@ static QList<TPointD> getColumnMotionPoints(TXsheet *xsh, double row, int col,
 static void getColumnMotionAffines(TAffine &aff_Before, TAffine &aff_After,
                                    TXsheet *xsh, double row, int col,
                                    TStageObjectId &objectId, bool isPreview,
-                                   double shutterLength) {
+                                   double shutterLength,
+                                   const AMModelCamera *view) {
   /*-- 現在のカメラを得る --*/
   TStageObjectId cameraId;
   if (isPreview)
@@ -558,6 +585,13 @@ static void getColumnMotionAffines(TAffine &aff_Before, TAffine &aff_After,
     // Proper position cannot be obtained for frame = -1.0
     if (targetFrame == -1.0) targetFrame = -0.9999;
 
+    if (view) {
+      if (useOwnMotion && col < 0) continue;
+      auto *obj = xsh->getStageObject(
+          useOwnMotion ? TStageObjectId::ColumnId(col) : objectId);
+      retAff[i] = dpiAff.inv() * orbitPlacement(*view, obj, targetFrame);
+      continue;
+    }
     /*-- 自分自身の動きを使うか、別オブジェクトの動きを使うか --*/
     if (useOwnMotion)
       getColumnPlacement(aff, xsh, targetFrame, col, isPreview);
@@ -607,6 +641,7 @@ public:
   bool m_isPreview;
   bool m_expandXSheet;
   TRenderSettings m_renderSettings;
+  const AMModelCamera *m_view;  // borrowed for synchronous tree construction
 
   // A builder owns one Xsheet, frame and camera selection. Different columns
   // exposing the same model may have different poses or placements.
@@ -630,7 +665,8 @@ public:
 public:
   FxBuilder(ToonzScene *scene, TXsheet *xsh, double frame, int whichLevels,
             bool isPreview = false, bool expandXSheet = true,
-            const TRenderSettings *settings = nullptr);
+            const TRenderSettings *settings = nullptr,
+            const AMModelCamera *view       = nullptr);
 
   TFxP buildFx();
   TFxP buildFx(const TFxP &root, BSFX_Transforms_Enum transforms);
@@ -652,7 +688,7 @@ public:
 
 FxBuilder::FxBuilder(ToonzScene *scene, TXsheet *xsh, double frame,
                      int whichLevels, bool isPreview, bool expandXSheet,
-                     const TRenderSettings *settings)
+                     const TRenderSettings *settings, const AMModelCamera *view)
     : m_scene(scene)
     , m_xsh(xsh)
     , m_frame(frame)
@@ -664,7 +700,12 @@ FxBuilder::FxBuilder(ToonzScene *scene, TXsheet *xsh, double frame,
                    : (isPreview ? scene->getProperties()->getPreviewProperties()
                                 : scene->getProperties()->getOutputProperties())
                          ->getRenderSettings())
+    , m_view(view)
     , m_particleDescendentCount(0) {
+  if (m_view) {
+    m_cameraZ = 0;
+    return;
+  }
   TStageObjectId cameraId;
   if (m_isPreview)
     cameraId = m_xsh->getStageObjectTree()->getCurrentPreviewCameraId();
@@ -719,6 +760,8 @@ TFxP FxBuilder::getFxWithColumnMovements(const PlacedFx &pf) {
   TFxP fx = pf.m_fx;
   if (!fx) return fx;
 
+  // A live AffineFx would reapply the scene camera at compute time.
+  if (m_view) return pf.makeFx();
   if (pf.m_columnIndex == -1 || pf.m_cameraPlaced) return pf.m_fx;
 
   TStageObjectId id    = TStageObjectId::ColumnId(pf.m_columnIndex);
@@ -828,6 +871,11 @@ PlacedFx FxBuilder::makePF(TFx *fx) {
     return makePF(zcfx);
   else if (TXsheetFx *xsfx = dynamic_cast<TXsheetFx *>(fx))
     return makePF(xsfx);
+  else if (m_view && fx->getFxType() == "STD_imagePlaneFx" &&
+           fx->getAttributes()->isEnabled() && !m_renderSettings.m_flatRender)
+    throw std::runtime_error(
+        "Image Plane FX uses its own camera. Use a drawing column or "
+        "disable the effect to render from the 3D View.");
   else if (m_renderSettings.m_flatRender && fx->getInputPortCount() > 0) {
     const int preferred = fx->getPreferredInputPort();
     return preferred >= 0 && preferred < fx->getInputPortCount()
@@ -986,25 +1034,28 @@ PlacedFx FxBuilder::makePF(TLevelColumnFx *lcfx) {
   PlacedFx pf;
   pf.m_columnIndex = lcfx->getColumn()->getIndex();
   // Build column placement
-  bool columnVisible =
-      getColumnPlacement(pf, m_xsh, m_frame, pf.m_columnIndex, m_isPreview);
+  const bool nativeModel =
+      !cell.isEmpty() && isNativeModelLevel(cell.m_level->getType());
+  bool columnVisible = getColumnPlacement(pf, m_xsh, m_frame, pf.m_columnIndex,
+                                          m_isPreview, m_view, nativeModel);
 
   // if the cell is empty, only inherits its placement
   if ((m_particleDescendentCount == 0 && cell.isEmpty())) return pf;
 
   pf.m_fx = lcfx;
 
-  const bool nativeModel =
-      !cell.isEmpty() && isNativeModelLevel(cell.m_level->getType());
   if (nativeModel) {
     // The shared snapshot already includes the model's full 3D placement and
-    // per-vertex camera perspective. Do not apply the old planar column affine
-    // a second time. FxBuilder applies the camera's final affine once later.
+    // per-vertex camera projection. Do not apply the old planar column affine
+    // a second time. FxBuilder applies the output DPI once later.
     // A model may feed several ports, e.g. both Source and Target of a light.
     // Share its geometry and alias, keeping filters and FX connections local
     // to each branch.
     auto &snapshot = m_modelSnapshots[pf.m_columnIndex];
-    if (!snapshot)
+    if (!snapshot && m_view)
+      snapshot =
+          makeNativeModelRenderFx(m_xsh, pf.m_columnIndex, m_frame, *m_view);
+    else if (!snapshot)
       snapshot =
           m_renderSettings.m_useModelProxies
               ? makeModelProxyFx(m_xsh, pf.m_columnIndex, m_frame, m_isPreview)
@@ -1040,7 +1091,8 @@ PlacedFx FxBuilder::makePF(TLevelColumnFx *lcfx) {
   }
 
   const bool spatialDrawing =
-      !nativeModel && !cell.isEmpty() && cell.m_level->getSimpleLevel() &&
+      !m_view && !nativeModel && !cell.isEmpty() &&
+      cell.m_level->getSimpleLevel() &&
       m_xsh->getStageObject(TStageObjectId::ColumnId(pf.m_columnIndex))
           ->hasSpatialOrientation();
   if (spatialDrawing) columnVisible = true;  // Clip the plane, not its origin.
@@ -1170,10 +1222,16 @@ PlacedFx FxBuilder::makePF(TZeraryColumnFx *zcfx) {
   // if the cell is empty, only inherits its placement
   if (cell.isEmpty()) {
     // Add the column placement NaAffineFx
-    if (!getColumnPlacement(pf, m_xsh, m_frame, pf.m_columnIndex, m_isPreview))
+    if (!getColumnPlacement(pf, m_xsh, m_frame, pf.m_columnIndex, m_isPreview,
+                            m_view))
       return PlacedFx();
     return pf;
   }
+
+  if (m_view && fx->getFxType() == "STD_glbModelFx")
+    throw std::runtime_error(
+        "GLB Model FX uses its own camera. Load the GLB as a model level "
+        "to render it from the 3D View.");
 
   // set m_fx only when the current cell is not empty
   pf.m_fx =
@@ -1231,13 +1289,14 @@ PlacedFx FxBuilder::makePF(TZeraryColumnFx *zcfx) {
       TAffine aff_Before, aff_After;
       getColumnMotionAffines(aff_Before, aff_After, m_xsh, m_frame,
                              pf.m_columnIndex, objectId, m_isPreview,
-                             shutterLength);
+                             shutterLength, m_view);
       pf.m_fx->getAttributes()->setMotionAffines(aff_Before, aff_After);
     }
   }
 
   // Add the column placement NaAffineFx
-  if (getColumnPlacement(pf, m_xsh, m_frame, pf.m_columnIndex, m_isPreview))
+  if (getColumnPlacement(pf, m_xsh, m_frame, pf.m_columnIndex, m_isPreview,
+                         m_view))
     return pf;
   else
     return PlacedFx();
@@ -1317,10 +1376,10 @@ PlacedFx FxBuilder::makePFfromUnaryFx(TFx *fx) {
         TStageObjectId objectId = getMotionObjectId(type, index);
         fx->getAttributes()->setMotionPoints(getColumnMotionPoints(
             m_xsh, m_frame, pf.m_columnIndex, objectId, m_isPreview,
-            shutterStart, shutterEnd, traceResolution));
+            shutterStart, shutterEnd, traceResolution, m_view));
       } else {
-        TPointD speed =
-            getColumnSpeed(m_xsh, m_frame, pf.m_columnIndex, m_isPreview);
+        TPointD speed = getColumnSpeed(m_xsh, m_frame, pf.m_columnIndex,
+                                       m_isPreview, m_view);
         fx->getAttributes()->setSpeed(speed);
       }
     }
@@ -1441,7 +1500,7 @@ PlacedFx FxBuilder::makePFfromGenericFx(TFx *fx) {
             TStageObjectId objectId = getMotionObjectId(type, index);
             pf.m_fx->getAttributes()->setMotionPoints(getColumnMotionPoints(
                 m_xsh, m_frame, pf.m_columnIndex, objectId, m_isPreview,
-                shutterStart, shutterEnd, traceResolution));
+                shutterStart, shutterEnd, traceResolution, m_view));
           }
         }
 
@@ -1483,9 +1542,12 @@ TFxP buildSceneFx(ToonzScene *scene, TXsheet *xsh, double row, int whichLevels,
                       properties->getRenderSettings());
 }
 
-TFxP buildSceneFx(ToonzScene *scene, TXsheet *xsh, double row, int whichLevels,
-                  int shrink, bool isPreview, const TRenderSettings &settings) {
-  FxBuilder builder(scene, xsh, row, whichLevels, isPreview, true, &settings);
+static TFxP buildOutputFx(ToonzScene *scene, TXsheet *xsh, double row,
+                          int whichLevels, int shrink, bool isPreview,
+                          const TRenderSettings &settings,
+                          const AMModelCamera *view) {
+  FxBuilder builder(scene, xsh, row, whichLevels, isPreview, true, &settings,
+                    view);
   TFxP fx = builder.buildFx();
   TStageObjectId cameraId;
   if (isPreview)
@@ -1513,6 +1575,26 @@ TFxP buildSceneFx(ToonzScene *scene, TXsheet *xsh, double row, int whichLevels,
 }
 
 //===================================================================
+
+TFxP buildSceneFx(ToonzScene *scene, TXsheet *xsh, double row, int whichLevels,
+                  int shrink, bool isPreview, const TRenderSettings &settings) {
+  return buildOutputFx(scene, xsh, row, whichLevels, shrink, isPreview,
+                       settings, nullptr);
+}
+
+TFxP buildSceneFxFrom3DView(ToonzScene *scene, double frame,
+                            const AMModelCamera &view,
+                            const TRenderSettings &settings) {
+  if (!view.orthographic || settings.m_useModelProxies ||
+      settings.m_stereoscopic)
+    throw std::runtime_error(
+        "3D View rendering requires a single orthographic view and full model "
+        "geometry.");
+  const auto *output = scene->getProperties()->getOutputProperties();
+  return buildOutputFx(scene, scene->getXsheet(), frame,
+                       output->getWhichLevels(), settings.m_shrinkX, false,
+                       settings, &view);
+}
 
 TFxP buildSceneFx(ToonzScene *scene, TXsheet *xsh, double row, int shrink,
                   bool isPreview) {
