@@ -142,17 +142,17 @@ jobs:
           mkdir build
           cd build
 
-          cmake ..\sources -G "%MSVCVERSION%" -T v142 -Ax64 -DQT_PATH="%QT_PATH%" -DBOOST_ROOT="%BOOST_ROOT%" -DOpenCV_DIR="%OpenCV_DIR%" -DWITH_WINTAB=Y -DBUILD_EXR_TESTS=ON -DBUILD_EXR_AOV_FX_TESTS=ON -DBUILD_GLB_FX_TESTS=ON -DBUILD_AM_LEVEL_TESTS=ON
+          cmake ..\sources -G "%MSVCVERSION%" -T v142 -Ax64 -DQT_PATH="%QT_PATH%" -DBOOST_ROOT="%BOOST_ROOT%" -DOpenCV_DIR="%OpenCV_DIR%" -DWITH_WINTAB=Y -DBUILD_SVG_LEVEL_TESTS=ON -DBUILD_EXR_TESTS=ON -DBUILD_EXR_AOV_FX_TESTS=ON -DBUILD_GLB_FX_TESTS=ON -DBUILD_AM_LEVEL_TESTS=ON
         shell: cmd
 
-      - name: Build and test OpenEXR image I/O and level source
+      - name: Build and test SVG and OpenEXR image sources
         shell: cmd
         run: |
           cd toonz\build
-          cmake --build . --config RelWithDebInfo --target tiio_exr_test tiio_exr_level_test deepexrrender_test --parallel
+          cmake --build . --config RelWithDebInfo --target tiio_exr_test tiio_exr_level_test deepexrrender_test svgrender_test svg_level_test --parallel
           if %errorlevel% neq 0 exit /b %errorlevel%
           set "PATH=%QT_PATH%\bin;%GITHUB_WORKSPACE%\thirdparty\glut\3.7.6\lib;%GITHUB_WORKSPACE%\thirdparty\glew\glew-1.9.0\bin\64bit;%GITHUB_WORKSPACE%\thirdparty\libmypaint\dist\64;C:\tools\opencv\build\x64\vc16\bin;%PATH%"
-          ctest -C RelWithDebInfo --output-on-failure --no-tests=error -R "^(tiio_exr(_level)?|deepexrrender)$"
+          ctest -C RelWithDebInfo --output-on-failure --no-tests=error -R "^(tiio_exr(_level)?|deepexrrender|svgrender|svg_level)$"
           if %errorlevel% neq 0 exit /b %errorlevel%
 
       # Run the focused regression before the longer application build.
@@ -211,6 +211,7 @@ jobs:
           REM Create Opentoonz directory and copy files from RelWithDebInfo
           mkdir Opentoonz
           copy /Y RelWithDebInfo\*.* Opentoonz\
+          del /Q Opentoonz\svgrender_test.exe Opentoonz\svg_level_test.exe
           REM Copy required DLLs for proper functionality
           copy /Y ..\..\thirdparty\glut\3.7.6\lib\glut64.dll Opentoonz
           copy /Y ..\..\thirdparty\glew\glew-1.9.0\bin\64bit\glew32.dll Opentoonz

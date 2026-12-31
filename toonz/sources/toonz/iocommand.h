@@ -95,6 +95,9 @@ struct LoadResourceArguments {
     boost::optional<LevelOptions>
         m_options;  //!< User-defined properties to be applied as a level.
 
+    // Retain the source through import, including Save Level As re-exposure.
+    bool m_retainSvg = false;
+
   public:
     ResourceData() {}
     ResourceData(const TFilePath &path) : m_path(path) {}

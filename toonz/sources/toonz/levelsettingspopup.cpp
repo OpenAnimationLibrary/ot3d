@@ -674,6 +674,8 @@ SelectedLevelType LevelSettingsPopup::getType(TXshLevelP level_p) {
   switch (level_p->getType()) {
   case TZP_XSHLEVEL:
     return ToonzRaster;
+  case SVG_XSHLEVEL:
+    return RetainedSvg;
   case OVL_XSHLEVEL: {
     if (level_p->getPath().getType() == "exr")
       return LinearRaster;
@@ -718,6 +720,9 @@ LevelSettingsValues LevelSettingsPopup::getValues(TXshLevelP level) {
   switch (levelType) {
   case ToonzRaster:
     values.typeStr = tr("Toonz Raster level");
+    break;
+  case RetainedSvg:
+    values.typeStr = tr("SVG level (read-only)");
     break;
   case NonLinearRaster:
   case LinearRaster:
@@ -1143,6 +1148,7 @@ void LevelSettingsPopup::onPathChanged() {
   }
 
   if (oldType != newType ||
+      (sl && sl->getType() == SVG_XSHLEVEL && newPath.getType() != "svg") ||
       (sl && sl->getType() == TZP_XSHLEVEL && newPath.getType() != "tlv") ||
       (sl && sl->getType() != TZP_XSHLEVEL && newPath.getType() == "tlv") ||
       (pl && newPath.getType() != "tpl")) {

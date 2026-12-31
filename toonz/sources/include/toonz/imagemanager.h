@@ -204,6 +204,9 @@ empty, the result is equivalent to invalidate().
   //! must \b not be deleted.
   ImageBuilder *getBuilder(const std::string &id);
 
+  //! Retain the builder under the table lock for use across source reloads.
+  TSmartPointerT<ImageBuilder> acquireBuilder(const std::string &id);
+
   //! Returns whether the identifier has an associated image in cache.
   bool isCached(const std::string &id);
 
