@@ -257,6 +257,48 @@ void testOmittedBoneStarts() {
         "malformed root Start was treated as omitted");
 }
 
+void testBoneAxes() {
+  // A:M Technical Reference pp. 56, 59, 193. Z runs along the bone and
+  // Y points at the roll handle. Both bones point along world Y. The
+  // child's model-space rest orientation adds 90 degrees of roll.
+  const auto fixture = replace(source, "<BONE>Name=Retained</BONE>", R"AM(
+<SEGMENT>
+Name=Upright
+Start=2 3 5
+End=2 11 5
+Rotate=-0.7071067811865476 0 0 0.7071067811865476
+<SEGMENT>
+Name=Rolled
+Rotate=-0.5 0.5 0.5 0.5
+Length=3
+</SEGMENT>
+</SEGMENT>
+)AM");
+  const auto doc     = otam::parse(fixture);
+  const auto &model  = doc.models.at(0);
+  check(model.bones.size() == 2, "axis fixture lost the rig");
+  const auto verify = [&](const otam::BoneAnimation *action,
+                          otam::Vec3 parentHandle, otam::Vec3 childHandle) {
+    const auto pose  = otam::poseBones(model, action, 0);
+    const auto point = [&](std::size_t i, otam::Vec3 local,
+                           otam::Vec3 expected) {
+      const auto world = otam::transform(pose.at(i).frame, local);
+      for (int k = 0; k < 3; ++k) near(world[k], expected[k]);
+    };
+    point(0, {0, 0, 8}, {2, 11, 5});
+    point(0, model.bones[0].tip, {2, 11, 5});
+    point(0, {0, 1, 0}, parentHandle);
+    point(1, {}, {2, 11, 5});
+    point(1, model.bones[1].tip, {2, 14, 5});
+    point(1, {0, 1, 0}, childHandle);
+  };
+  verify(nullptr, {2, 3, 4}, {1, 11, 5});
+  otam::BoneAnimation roll;
+  otam::rotateBone(roll.tracks[model.bones[0].path][0], 2, std::acos(-1.0) / 2);
+  // Rolling around local Z changes both handles, leaving both tips fixed.
+  verify(&roll, {1, 3, 5}, {2, 11, 6});
+}
+
 void testNativeBones() {
   const auto fixture = amtest::rigidBoneSource();
   const auto doc     = otam::parse(fixture);
@@ -760,6 +802,7 @@ int main() {
           "constant A:M group transparency");
     testInk(mesh);
     testOmittedBoneStarts();
+    testBoneAxes();
     testNativeBones();
     testRigidView();
     testVisibility();

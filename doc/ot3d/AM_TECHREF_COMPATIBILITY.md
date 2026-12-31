@@ -16,13 +16,13 @@ The reference does not document the file formats. A page number justifies a
 target behavior. It does not prove that a parser reads the matching record.
 The PDF is copyrighted and is not stored in this repository.
 
-## Fix first
+## A1 baseline from the initial review
 
-These are places where OT3D accepts A:M data today and does something the
-reference contradicts. The first six were reproduced with synthetic input on
-the standalone `otam` library. The rest come from reading the source.
+The reviewed revision disagreed with the reference in nine areas. The first
+six were reproduced with synthetic input on the standalone `otam` library.
+The remaining three came from reading the source.
 
-| ID | Reference | OT3D now | Evidence |
+| ID | Reference | Reviewed revision | Evidence |
 | --- | --- | --- | --- |
 | D1 | Euler rotation is applied Z, then X, then Y (p. 139, 171, 242) | Choreography import copies X/Y/Z into a column that applies X, then Y, then Z. One-axis rotations match. (30°, 40°, 50°) lands 39.9° off | Probe |
 | D2 | Keys sit at exact times in seconds, and project FPS is variable (p. 11, 214) | The project importer accepts only whole 1/30 s keys. A key at `1.1125` (one frame at 24 fps) drops the whole bone Action. The muscle `.act` reader already accepts that time form | Probe |
@@ -39,6 +39,22 @@ what A:M 19.5 writes when the property is untouched before changing the default.
 Fixing D1, D7 or D8 changes existing scenes, so each needs a versioned
 setting or an import-only conversion.
 
+### Reproducing the A1 checks
+
+Use the standalone `am` and `glb` builds for numerical checks. Record the
+OT3D commit, A:M release, frame rate and source units with each comparison.
+Keep the original text files and capture the matching values or frames
+from A:M before importing. A successful parse alone cannot establish parity.
+
+| Check | What to hold fixed | What to compare |
+| --- | --- | --- |
+| Bone axes (pp. 56, 59, 193) | Two upright bones, child rolled 90°, plus a 90° local Z roll on the parent | Compare both tips and the local Y handles before and after the roll. The tips stay fixed. The synthetic `testBoneAxes` covers both poses. Confirm the handles separately in A:M. |
+| D1 | The same three-axis layout with Euler and quaternion drivers | Compare the transformed basis vectors. Multiple Euler triples can describe the same orientation. |
+| D2, D3 | Two keys on a single channel. Save once per interpolation mode, recording the channel default and any per-key override separately. Repeat at 24 and 30 fps. | Record time in seconds, values at the keys and between them, the channel's Interpolation field and the entire key records. The leading integer alone does not establish the mode. |
+| D4–D7 | Neutral material, then one changed property per copy. Include omitted, explicitly unset and explicit zero. | Compare falloff at 100% and 200%. With nonzero reflectivity, compare untouched Reflective Blend against explicit 0% and 100%. Add only shine to a transparent group and check alpha. |
+| D8 | A white surface facing one light at half, one and twice its Fall-Off distance. Disable ambient light and use linear samples. | At twice the distance, expect relative intensity 1, 0.5 and 0.25 at 0%, 50% and 100% attenuation. Measure intermediate settings separately. |
+| D9 | Black diffuse, white highlight, single light, fixed exposure and normal | Sweep the view angle. Compare peak direction and half-maximum width at several Specular Sizes. A Phong lobe alone does not establish the size conversion. |
+
 ## Coverage
 
 **Match**: agrees with the reference. **Partial**: a bounded subset works.
@@ -50,7 +66,7 @@ setting or an import-only conversion.
 | Feature | Pages | State | Target | Gate |
 | --- | --- | --- | --- | --- |
 | Centimeter units | 15, 53, 66 | Match | Keep. Confirms the current calibration | – |
-| Bone axes: Z along the bone, Y at the roll handle | 56, 59, 193 | Match | Keep, and add a fixture | A1 |
+| Bone axes: Z along the bone, Y at the roll handle | 56, 59, 193 | Match | Check local Z and the Y roll handle in `ammodel_test` | A1 |
 | Quaternion channels: scaled by 100, shortest path | 138–139, 241–242 | Partial | Same rule in project and choreography readers | A1 |
 | Embedded and linked project objects | 11 | Partial | Linked files through the existing locate dialog | A6 |
 | Frame 0 start; Cel mode starts at 1 and changes Action ranges | 245–246 | Partial | Time 0 maps to the insertion row. Read Cel mode explicitly | A3 |
