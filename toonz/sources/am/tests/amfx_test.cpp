@@ -12,6 +12,7 @@
 #include "../../stdfx/pointlightfx.cpp"
 #include "../../stdfx/merge3dfx.cpp"
 #include "../../stdfx/multiplemodelsfx.cpp"
+#include "../../stdfx/renderpass3dfx.cpp"
 #include "../../stdfx/glbmodelfx.cpp"
 #include "../../glb/tests/glbfixture.h"
 #include "amfixture.h"
@@ -1848,6 +1849,115 @@ void testRenderModes(ToonzScene &scene, TXshLevel *level, const QString &path) {
           "render modes changed unlit image source colors");
   scene.getProperties()->getOutputProperties()->setRenderSettings(normal);
 }
+
+void testRenderPassLooks(ToonzScene &source, const QTemporaryDir &temp) {
+  // Projected native geometry with an elevated red plate on a green receiver.
+  auto mesh  = std::make_shared<otam::Mesh>();
+  auto plate = [&](double left, double right, double z, otam::Color color) {
+    const otam::Vec3 a{{left, -14.5, z}}, b{{right, -14.5, z}};
+    const otam::Vec3 c{{right, 14.5, z}}, d{{left, 14.5, z}};
+    mesh->triangles.push_back({{{a, b, c}}, color});
+    mesh->triangles.push_back({{{a, c, d}}, color});
+  };
+  plate(-14.5, 14.5, -5, {{0, 1, 0}});
+  plate(0, 12, -3, {{1, 0, 0}});
+  TRasterFxP native(makeAMLevelRenderFx(mesh));
+  RenderPass3DFx fx;
+  auto *mode = dynamic_cast<TIntEnumParam *>(fx.getParams()->getParam("pass"));
+  require(mode && mode->getValue() == 0, "3D Render Pass default changed");
+  fx.getInputPort(0)->setFx(native.getPointer());
+  TRenderSettings info;
+  info.m_bpp            = 128;
+  const auto renderPass = [&](int id, bool linear) {
+    mode->setValue(id);
+    TRasterFP raster(32, 32);
+    raster->setLinear(linear);
+    TTile tile(raster, TPointD(-16, -16));
+    fx.doCompute(tile, 0, info);
+    return raster;
+  };
+  const auto coveragePass = renderPass(0, false);
+  const auto depth        = renderPass(1, false);
+  require(coveragePass->pixels(16)[8].r == 1 &&
+              std::abs(depth->pixels(16)[8].r - .5f) < 1e-6f,
+          "legacy coverage or depth pass changed");
+  set(fx, "radius", 8);
+  const auto visibility  = renderPass(2, false);
+  const auto rawLinear   = renderPass(2, true);
+  const auto classic     = renderPass(3, false);
+  const auto whiteLinear = renderPass(3, true);
+  const auto studio      = renderPass(4, false);
+  bool contact = false, partial = false, lit = false;
+  for (int y = 0; y < 32; ++y)
+    for (int x = 0; x < 32; ++x) {
+      const auto mask  = visibility->pixels(y)[x];
+      const auto white = classic->pixels(y)[x];
+      const auto clay  = studio->pixels(y)[x];
+      require(mask.r == rawLinear->pixels(y)[x].r &&
+                  mask.r == whiteLinear->pixels(y)[x].r && mask.r == mask.g &&
+                  mask.g == mask.b && mask.r >= 0 && mask.r <= mask.m &&
+                  mask.m == coveragePass->pixels(y)[x].m && white.m == mask.m &&
+                  clay.m == mask.m,
+              "visibility pass changed coverage or applied a display transfer");
+      if (mask.m == 0) continue;
+      const float expected = otglb::linearToSrgbExtended(mask.r / mask.m);
+      require(std::abs(white.r - expected * mask.m) < 1e-5f,
+              "Classic White transfer must preserve premultiplication");
+      contact |= mask.m == 1 && mask.r < .999f;
+      partial |= mask.m < 1;
+      lit |= clay.r > 0 && std::abs(clay.r - white.r) > 1e-4f;
+    }
+  require(contact && partial && lit,
+          "missing contact, coverage or studio light");
+  const auto originalAlias = fx.getAlias(0, info);
+  set(fx, "radius", 8.0001);
+  require(fx.getAlias(0, info) != originalAlias, "radius alias lost precision");
+
+  // Presets can set just the mode, leaving all user controls editable.
+  const auto path = temp.filePath("classic-white.fx");
+  {
+    TOStream out{TFilePath(path)};
+    out.openChild("dvpreset", {{"fxId", "STD_renderPass3DFx"}, {"ver", "1.0"}});
+    out.openChild("params");
+    out.child("pass") << 3;
+    out.closeChild();
+    out.closeChild();
+  }
+  TIStream in{TFilePath(path)};
+  fx.loadPreset(in);
+  require(mode->getValue() == 3,
+          "Classic White preset did not select its pass");
+  TRaster32P bytes(1, 1);
+  TRaster64P shorts(1, 1);
+  const std::vector<otglb::ColorPixel> sample{{.125f, .125f, .125f, .5f}};
+  copyPassPixels<TPixel32>(bytes, sample, 0, Pass3D::AmbientVisibility);
+  copyPassPixels<TPixel64>(shorts, sample, 0, Pass3D::AmbientVisibility);
+  require(bytes->pixels(0)[0].r == 32 && bytes->pixels(0)[0].m == 128 &&
+              shorts->pixels(0)[0].r == 8192 && shorts->pixels(0)[0].m == 32768,
+          "integer visibility changed numeric values or coverage");
+
+  // A proxy has no model data. Building the tree must skip the typed input.
+  ToonzScene scene;
+  auto *sheet = scene.getXsheet();
+  require(sheet->setCell(0, 0, source.getXsheet()->getCell(0, 0)),
+          "Render Pass model exposure");
+  auto *column = sheet->getColumn(0)->getFx();
+  TFxP node    = new RenderPass3DFx;
+  node->getInputPort(0)->setFx(column);
+  auto *dag = sheet->getFxDag();
+  dag->getInternalFxs()->addFx(node.getPointer());
+  dag->getTerminalFxs()->removeFx(column);
+  dag->getTerminalFxs()->addFx(node.getPointer());
+  TRenderSettings proxy;
+  proxy.m_useModelProxies = true;
+  const TFxP tree = buildSceneFx(&scene, sheet, 0, TOutputProperties::AllLevels,
+                                 1, false, proxy);
+  auto *root      = dynamic_cast<TRasterFx *>(tree.getPointer());
+  require(root && root->getAlias(0, proxy).find("STD_renderPass3DFx") ==
+                      std::string::npos,
+          "Render Pass received a flat model proxy");
+}
+
 void testSceneGroup(const QString &path, const QTemporaryDir &temp) {
   ToonzScene scene;
   auto *level     = scene.loadLevel(TFilePath(path));
@@ -2248,6 +2358,7 @@ int main(int argc, char **argv) {
                   target->getAlias(0, info) != alias,
               "Point Light target filter leaked into its source");
     }
+    testRenderPassLooks(scene, temp);
     testRenderModes(scene, level, temp.filePath("render-settings.xml"));
     std::cout << "A:M native FX connections, transforms, lighting, filters and "
                  "render tree passed\n";

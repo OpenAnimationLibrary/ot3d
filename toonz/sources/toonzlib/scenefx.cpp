@@ -820,7 +820,11 @@ bool FxBuilder::usesProxy(TFx *fx) {
     const auto &cell = column->getColumn()->getCell(tfloor(m_frame));
     return !cell.isEmpty() && isNativeModelLevel(cell.m_level->getType());
   }
-  if (!dynamic_cast<T3DRenderSource *>(fx)) return false;
+  // Render Pass consumes a typed 3D source but returns an ordinary raster.
+  // Bypass it too, before a flat proxy reaches its geometry-only input.
+  if (!dynamic_cast<T3DRenderSource *>(fx) &&
+      fx->getFxType() != "STD_renderPass3DFx")
+    return false;
   const auto cached = m_proxyBranches.constFind(fx);
   if (cached != m_proxyBranches.constEnd()) return cached.value();
   m_proxyBranches.insert(fx, false);
