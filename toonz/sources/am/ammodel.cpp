@@ -536,9 +536,11 @@ void readBoneSegment(Document &d, const SourceNode &node, Model &model,
           if (++records > limits.records) fail("too many bone assignments");
           const auto cp = ids.find(number<Id>(word));
           if (cp == ids.end()) fail("bone references a missing CP");
-          auto &owner = model.boneByHead[model.points[cp->second].head];
+          // Record each occurrence until all direct owners are known.
+          auto &owner = model.boneByHead[cp->second];
           if (owner >= 0 && owner != current)
-            fail("conflicting bone assignments for a welded position");
+            fail("conflicting bone assignments for CP " +
+                 std::to_string(cp->first));
           owner = current;
         }
     } else if (child.name == "HasFalloff") {
@@ -562,6 +564,41 @@ void readBoneSegment(Document &d, const SourceNode &node, Model &model,
       }
     }
   }
+}
+
+// A:M 19.5 can assign a hook and a CP attached to it to different bones.
+// The evaluated position is determined by the posed host curve. Keep the
+// explicit hook owner for the rig, independent of bone and spline order.
+void resolveBoneOwners(Model &model, std::vector<std::string> &warnings) {
+  auto &owners = model.boneByHead;
+  if (owners.empty()) return;
+  std::size_t ignored = 0;
+  for (std::size_t i = 0; i < owners.size(); ++i) {
+    if (owners[i] < 0) continue;
+    const auto head = model.points[i].head;
+    if (model.points[head].isSplineHook && owners[head] >= 0 &&
+        owners[head] != owners[i]) {
+      owners[i] = -1;
+      ++ignored;
+    }
+  }
+
+  // Only now promote remaining attachments. Without an explicit hook
+  // owner, competing assignments are just as ambiguous as ordinary welds.
+  for (std::size_t i = 0; i < owners.size(); ++i) {
+    const auto head = model.points[i].head;
+    if (i == head || owners[i] < 0) continue;
+    if (owners[head] >= 0 && owners[head] != owners[i])
+      fail("conflicting bone assignments at welded CP " +
+           std::to_string(model.points[head].id));
+    owners[head] = owners[i];
+    owners[i]    = -1;
+  }
+  if (ignored)
+    warn(warnings,
+         "Used explicit spline hook owners. Ignored conflicting "
+         "attachment assignments (" +
+             std::to_string(ignored) + ").");
 }
 
 // A primary NONSKINNEDCPS assignment can follow its WEIGHTEDCPS entries.
@@ -884,6 +921,7 @@ Document parse(std::string source, const Limits &limits) {
           readBoneSegment(d, segment, m, ids, paths, -1, records, limits);
         }
       }
+      resolveBoneOwners(m, d.warnings);
       resolveBoneWeights(m);
     } catch (const std::runtime_error &e) {
       m.boneWeights.clear();

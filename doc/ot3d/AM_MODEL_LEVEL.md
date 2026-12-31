@@ -248,6 +248,13 @@ Control Point Action. OT3D blends these positions once per welded point before
 Plastic deformation. The Control Point Editor displays the pre-rig geometry.
 Preview and final rendering evaluate the animated pose.
 
+A spline hook and a CP attached to it can name different primary bones.
+When the hook itself has an explicit assignment, OT3D keeps that assignment
+and reports the number of conflicting attachments. Both points still follow
+the same position on the posed host spline. Multiple owners for the same CP,
+conflicting assignments on an ordinary weld, or conflicting attachments
+without a direct hook assignment still cause OT3D to skip the rig.
+
 See the A:M Technical Reference, pp. 193–197 for assigning weights and p. 207
 for linear blending. The saved fractions and primary shares follow the rig
 records in [HairlessWookie and Wookie](https://github.com/OpenAnimationLibrary/extrastuff/tree/cf1bf2b6e1dac250c6cd4f6f9392d34aaafb7b8b/Data/Models/Actors/Wookie)
