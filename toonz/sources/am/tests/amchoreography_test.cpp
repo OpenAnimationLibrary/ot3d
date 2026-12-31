@@ -42,6 +42,31 @@ std::string instance(const std::string &name, const std::string &reference,
          "</EMPTYDRIVER></MODELBONEFOLDER></CHORACTION></ACTIONCONTAINER>"
          "</MODELSHORTCUT>";
 }
+void expectPlacement(const std::string &driver, const otam::Matrix &expected) {
+  const auto layout = otam::parseChoreography(
+      source(instance("Rotated", "\"cube.mdl\"", driver)));
+  const auto [x, y, z] = layout.instances.at(0).rotation;
+  // TStageObject::getAMPlacement applies the column angles in X, Y, Z order.
+  const auto actual = otam::rotation(x, y, z);
+  for (std::size_t i = 0; i < expected.size(); ++i)
+    expect(std::abs(expected[i] - actual[i]) < 1e-10,
+           "imported column must reproduce the A:M orientation");
+}
+
+otam::Matrix checkEuler(double x, double y, double z) {
+  const auto driver = "<EULERROTATEDRIVER>\nMatchName=Rotate\n" +
+                      channel("X", "1 0 " + std::to_string(x)) +
+                      channel("Y", "1 0 " + std::to_string(y)) +
+                      channel("Z", "1 0 " + std::to_string(z)) +
+                      "</EULERROTATEDRIVER>";
+  // A:M Technical Reference pp. 139, 171, 242: first Z, then X, then Y.
+  const auto expected = otam::multiply(
+      otam::rotation(0, y, 0),
+      otam::multiply(otam::rotation(x, 0, 0), otam::rotation(0, 0, z)));
+  expectPlacement(driver, expected);
+  return expected;
+}
+
 std::string read(const std::filesystem::path &path) {
   std::ifstream in(path, std::ios::binary);
   if (!in) throw std::runtime_error("cannot read " + path.string());
@@ -109,6 +134,20 @@ int main(int argc, char **argv) {
         source(instance("Quaternion", "\"cube.mdl\"", quat)));
     expect(std::abs(c.instances[0].rotation[2] - 90) < 1e-8,
            "quaternion rotation");
+    const auto threeAxes = checkEuler(30, 40, 50);
+    // The same pose as a percent-scaled quaternion (Qy * Qx * Qz).
+    expectPlacement("<QUATERNIONROTATEDRIVER>\nMatchName=Rotate\n" +
+                        channel("X", "1 0 36.004217369767886") +
+                        channel("Y", "1 0 19.662822552874047") +
+                        channel("Z", "1 0 30.337177447125956") +
+                        channel("W", "1 0 86.0042173697679") +
+                        "</QUATERNIONROTATEDRIVER>",
+                    threeAxes);
+    checkEuler(90, 120, 30);         // Column Y = +90 degrees.
+    checkEuler(90, -60, 30);         // Column Y = -90 degrees.
+    checkEuler(89.999999, 120, 30);  // Close to the pole but still distinct.
+    checkEuler(-25, 0, -135);
+    checkEuler(0, -40, 120);
     const auto model = amtest::source.substr(
         amtest::source.find("<MODEL>"),
         amtest::source.find("</MODEL>") + 8 - amtest::source.find("<MODEL>"));

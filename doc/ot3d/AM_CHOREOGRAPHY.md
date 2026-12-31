@@ -13,6 +13,12 @@ Repeated references share one native A:M level and preview mesh. One Undo
 removes the imported columns; Redo restores their names and transforms.
 The command deliberately creates columns regardless of Auto Expose.
 
+For new imports, OT3D applies A:M Euler rotations in Z, X, Y order
+(*Technical Reference*, pp. 139, 171, 242) and converts the resulting
+orientation to the column's X, Y, Z order. The displayed angles can therefore
+differ from the source. Existing scene columns retain their stored values.
+Reimport a choreography to apply the correction to a previously imported layout.
+
 External `.mdl` references resolve relative to the choreography, or at their
 original absolute location. A model beside the choreography is also tried
 when an old absolute path no longer exists. Missing files open a Locate Model

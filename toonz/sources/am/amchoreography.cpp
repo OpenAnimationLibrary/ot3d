@@ -105,6 +105,21 @@ void channels(const Document &d, const SourceNode &n,
   }
 }
 
+// TStageObject::getAMPlacement uses Rz * Ry * Rx. Recover its column angles
+// only at import so that saved scenes keep their existing transforms.
+Vec3 columnAngles(const Matrix &m) {
+  const double cosY = std::hypot(m[0], m[4]);
+  const double y    = std::atan2(-m[8], cosY);
+  // At either Y pole only the combined X/Z rotation is defined. Choose Z = 0.
+  const double z = cosY > 1e-12 ? std::atan2(m[4], m[0]) : 0;
+  // Undo Z and read X from row 1 of Ry * Rx. Unlike m[9] and m[10],
+  // these sine and cosine terms don't both collapse close to a Y pole.
+  const double sz = std::sin(z), cz = std::cos(z);
+  const double x = std::atan2(sz * m[2] - cz * m[6], cz * m[5] - sz * m[1]);
+  const double degrees = 180.0 / std::acos(-1.0);
+  return {{x * degrees, y * degrees, z * degrees}};
+}
+
 void transform(const Document &d, const SourceNode &n,
                ChoreographyInstance &instance, Choreography &c) {
   bool translate = false, rotate = false, scale = false;
@@ -126,18 +141,16 @@ void transform(const Document &d, const SourceNode &n,
         fail("nonidentity ParentToBone rotation is not supported");
       if (driver.name == "EULERROTATEDRIVER") {
         channels(d, driver, instance.rotation, c);
+        // A:M Technical Reference pp. 139, 171, 242: apply Z, then X, then Y.
+        // Keep the original angles when the orders already coincide.
+        const auto [x, y, z] = instance.rotation;
+        if (z != 0 && (x != 0 || y != 0))
+          instance.rotation =
+              columnAngles(multiply(rotation(x, y, 0), rotation(0, 0, z)));
       } else {
         Quaternion q{{0, 0, 0, 1}};
         channels(d, driver, q, c);
-        const auto matrix = rotation(q);
-        const double y    = std::asin(std::clamp(-matrix[8], -1.0, 1.0));
-        const double x    = std::abs(std::cos(y)) > 1e-8
-                                ? std::atan2(matrix[9], matrix[10])
-                                : std::atan2(-matrix[6], matrix[5]);
-        const double z =
-            std::abs(std::cos(y)) > 1e-8 ? std::atan2(matrix[4], matrix[0]) : 0;
-        const double degrees = 180.0 / std::acos(-1.0);
-        instance.rotation    = {{x * degrees, y * degrees, z * degrees}};
+        instance.rotation = columnAngles(rotation(q));
       }
       rotate = true;
     } else {
