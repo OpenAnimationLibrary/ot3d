@@ -323,14 +323,23 @@ bool PrimitiveLibrary::loadModel(const QString &path, int row) {
   auto *sheet = app->getCurrentXsheet()->getXsheet();
   IoCmd::LoadResourceArguments args;
   args.resourceDatas.emplace_back(TFilePath(path.toStdWString()));
-  args.importPolicy  = IoCmd::LoadResourceArguments::LOAD;
-  args.renamePolicy  = IoCmd::LoadResourceArguments::RenamePolicy::NEVER;
-  args.convertPolicy = IoCmd::LoadResourceArguments::ConvertPolicy::NEVER;
-  args.expose        = true;
-  args.row0          = std::max(0, row);
-  args.col0          = sheet->getColumnCount();
-  if (!IoCmd::loadResources(args, false)) return false;
-  app->getCurrentColumn()->setColumnIndex(args.col0);
+  args.importPolicy   = IoCmd::LoadResourceArguments::LOAD;
+  args.renamePolicy   = IoCmd::LoadResourceArguments::RenamePolicy::NEVER;
+  args.convertPolicy  = IoCmd::LoadResourceArguments::ConvertPolicy::NEVER;
+  args.expose         = true;
+  args.row0           = std::max(0, row);
+  args.col0           = sheet->getColumnCount();
+  const int targetRow = args.row0, targetColumn = args.col0;
+  if (!IoCmd::loadResources(args, false) || args.loadedLevels.size() != 1 ||
+      app->getCurrentXsheet()->getXsheet() != sheet)
+    return false;
+  // A cast entry alone does not prove that an exposure was created.
+  const auto cell = sheet->getCell(targetRow, targetColumn);
+  if (cell.isEmpty() ||
+      cell.m_level.getPointer() != args.loadedLevels.front() ||
+      !cell.m_level->getAMLevel())
+    return false;
+  app->getCurrentColumn()->setColumnIndex(targetColumn);
   return true;
 }
 

@@ -109,7 +109,8 @@ class ChatGPTModelPanel final : public QWidget {
   QSpinBox *m_patchLimit;
   QCheckBox *m_load;
   QPushButton *m_capture, *m_generate, *m_cancel, *m_export, *m_import,
-      *m_loadSaved;
+      *m_loadSaved, *m_test, *m_saveRejected;
+  QByteArray m_rejected;
   QLabel *m_status;
   QNetworkAccessManager *m_network;
   QNetworkReply *m_reply = nullptr;
@@ -124,6 +125,9 @@ class ChatGPTModelPanel final : public QWidget {
   void status(const QString &message) { m_status->setText(message); }
 
   void setBusy(bool busy) {
+    m_test->setEnabled(!busy);
+    m_saveRejected->setVisible(!m_rejected.isEmpty());
+    m_saveRejected->setEnabled(!busy);
     m_capture->setEnabled(!busy);
     m_scope->setEnabled(!busy);
     m_generate->setEnabled(!busy && !m_references.empty());
@@ -343,8 +347,11 @@ class ChatGPTModelPanel final : public QWidget {
         }
         if (text.isEmpty())
           throw std::runtime_error("The response contained no model text.");
+        // Retain only the model text, never HTTP headers or error bodies.
+        m_rejected = text;
         acceptModel(text, m_outputName, m_requestLimit, m_autoLoad,
                     m_sourceRow);
+        m_rejected.clear();
       }
     } catch (const std::exception &e) {
       status(tr("Model rejected: %1").arg(QString::fromUtf8(e.what())));
@@ -449,11 +456,32 @@ class ChatGPTModelPanel final : public QWidget {
     QDesktopServices::openUrl(QUrl("https://chatgpt.com/"));
   }
 
-  void importModel() {
-    const auto path = QFileDialog::getOpenFileName(
-        this, tr("Import Generated Model"), QString(),
-        tr("Animation:Master model (*.mdl);;Text file (*.txt)"));
+  void saveRejected() {
+    auto path =
+        QFileDialog::getSaveFileName(this, tr("Save Rejected API Text"),
+                                     "Rejected-Model.txt", tr("Text (*.txt)"));
     if (path.isEmpty()) return;
+    if (!path.endsWith(".txt", Qt::CaseInsensitive)) path += ".txt";
+    if (QFileInfo::exists(path)) {
+      status(tr("Choose an unused filename for the rejected text."));
+      return;
+    }
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly) ||
+        file.write(m_rejected) != m_rejected.size() || !file.flush())
+      status(tr("Could not export the rejected text."));
+    else
+      status(tr("Saved as text for inspection. No model was loaded."));
+  }
+
+  void importModel(bool test = false) {
+    const auto path =
+        test ? QString(":/3dlibrary/OT3D-Test-Pipe.mdl")
+             : QFileDialog::getOpenFileName(
+                   this, tr("Import Generated Model"), QString(),
+                   tr("Animation:Master model (*.mdl);;Text file (*.txt)"));
+    if (path.isEmpty()) return;
+    const bool previousContext = m_contextChanged;
     try {
       QFile file(path);
       if (!file.open(QIODevice::ReadOnly) ||
@@ -473,8 +501,7 @@ class ChatGPTModelPanel final : public QWidget {
     } catch (...) {
       status(tr("Model could not be saved."));
     }
-    // A later API request must capture again to restore automatic placement.
-    m_contextChanged = true;
+    m_contextChanged = previousContext || m_contextChanged;
     setBusy(false);
   }
 
@@ -492,6 +519,7 @@ public:
     scopeRow->addWidget(m_capture);
     form->addRow(tr("Source:"), scopeRow);
     m_source = new QLabel(tr("No source captured."), this);
+    m_source->setTextFormat(Qt::PlainText);
     m_source->setWordWrap(true);
     form->addRow(m_source);
     layout->addLayout(form);
@@ -541,12 +569,23 @@ public:
     manual->addWidget(m_export);
     manual->addWidget(m_import);
     layout->addLayout(manual);
+    m_test = new QPushButton(tr("Test with 4-Patch Pipe (Offline)"), this);
+    m_test->setToolTip(
+        tr("Save a purple test pipe using the current patch limit and Xsheet "
+           "option. No API request."));
+    layout->addWidget(m_test);
+    m_saveRejected = new QPushButton(tr("Save Rejected API Text…"), this);
+    layout->addWidget(m_saveRejected);
+    connect(m_test, &QPushButton::clicked, this, [this] { importModel(true); });
+    connect(m_saveRejected, &QPushButton::clicked, this,
+            [this] { saveRejected(); });
     m_loadSaved = new QPushButton(tr("Load Saved Model into Xsheet"), this);
     layout->addWidget(m_loadSaved);
     m_status =
         new QLabel(tr("API billing is separate from ChatGPT. Export/import "
                       "uses your browser account manually."),
                    this);
+    m_status->setTextFormat(Qt::PlainText);
     m_status->setWordWrap(true);
     m_status->setTextInteractionFlags(Qt::TextSelectableByMouse);
     layout->addWidget(m_status);

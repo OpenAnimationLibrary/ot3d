@@ -63,7 +63,7 @@ DiffuseColor=120 150 200
 </MODEL>
 </OBJECTS>
 </MODELFILE>
-Every CP occurrence has a unique positive integer ID. A kind-0 record specifies XYZ; a kind-1 record attaches to an existing kind-0 CP ID (not a duplicate position). Use 262144 for peaked corners, 262145 for smooth CPs; add 4 only to the final CP of a closed spline. Use ". ." for both default biases. For every patch list 3 or 4 distinct CP head IDs in consistent boundary order with actual adjacent spline segments forming every edge. Prefer quads and continuous shared splines; no fake patch edges, duplicate faces, coincident unwelded CPs, or degenerate patches. Include an explicit PATCHES table. Use fewer patches wherever possible; do not meet the limit by subdividing. Names should contain letters, digits, spaces, underscores or hyphens. RGB values are 0-255. Build the requested 3D form, not just a flat silhouette.)PROMPT";
+Every CP occurrence has a unique positive integer ID. A kind-0 record specifies XYZ; a kind-1 record attaches to an existing kind-0 CP ID (not a duplicate position). The first field must be exactly 262144 (peaked) or 262145 (smooth), except on the final point of a closed spline where it is 262148 (peaked) or 262149 (smooth). The second field is 0 for XYZ or 1 for attachment. Start IDs at 1. Never add an attachment bit to the first field. Use ". ." for both default biases. For every patch list 3 or 4 distinct CP head IDs in consistent boundary order with actual adjacent spline segments forming every edge. Prefer quads and continuous shared splines; no fake patch edges, duplicate faces, coincident unwelded CPs, or degenerate patches. Include an explicit PATCHES table. Use fewer patches wherever possible; do not meet the limit by subdividing. Names should contain letters, digits, spaces, underscores or hyphens. RGB values are 0-255. Build the requested 3D form, not just a flat silhouette.)PROMPT";
 }
 
 GeneratedModel validateGeneratedModel(std::string source,
@@ -92,7 +92,9 @@ GeneratedModel validateGeneratedModel(std::string source,
   std::map<std::string, int> tagCounts;
   std::istringstream input(source);
   std::string line, normalized;
+  int lineNumber = 0;
   while (std::getline(input, line)) {
+    ++lineNumber;
     line = trim(line);
     if (line.empty()) continue;
     if (line.front() == '<' && line.back() == '>') {
@@ -139,6 +141,26 @@ GeneratedModel validateGeneratedModel(std::string source,
       } else if (tag == "SPLINE" || tag == "PATCHES" || tag == "CPS") {
         if (line.find_first_not_of("0123456789eE+-. \t") != std::string::npos)
           invalid("Expected numeric geometry records.");
+        if (tag == "SPLINE") {
+          // Some responses emit just the smooth and loop bits. Restore the
+          // native base only for those four combinations. Never mask off
+          // unknown bits (hooks and other special records have different
+          // layouts).
+          const auto end  = line.find_first_of(" \t");
+          const auto flag = line.substr(0, end);
+          if (flag == "0" || flag == "1" || flag == "4" || flag == "5")
+            line.replace(0, end, std::to_string(262144 + flag[0] - '0'));
+          else if (flag != "262144" && flag != "262145" && flag != "262148" &&
+                   flag != "262149") {
+            std::istringstream record(line);
+            std::string field, kind, id;
+            record >> field >> kind >> id;
+            throw std::runtime_error(
+                "Line " + std::to_string(lineNumber) + ", CP " +
+                id.substr(0, 20) + ": unsupported flag " + flag.substr(0, 20) +
+                ". Expected 262144, 262145, 262148 or 262149.");
+          }
+        }
       } else
         invalid("Unexpected model property.");
     }
@@ -164,10 +186,9 @@ GeneratedModel validateGeneratedModel(std::string source,
   std::map<Id, std::size_t> ids;
   std::set<std::pair<std::size_t, std::size_t>> edges;
   for (const auto &p : model.points) {
-    if (!ids.emplace(p.id, p.head).second || p.id <= 0 ||
-        (p.flags != 262144 && p.flags != 262145 && p.flags != 262148 &&
-         p.flags != 262149))
-      invalid("Invalid generated control point ID or flags.");
+    // parse() already checks uniqueness, nonnegative IDs, attachment
+    // chains and patch references. Zero is a valid ID, including as a target.
+    ids.emplace(p.id, p.head);
     for (const auto x : p.position)
       if (!std::isfinite(x) || std::abs(x) > 100000.)
         invalid("Control point coordinate exceeds the generation limit.");

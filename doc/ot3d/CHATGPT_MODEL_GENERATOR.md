@@ -118,3 +118,26 @@ front/side/three-quarter drawings or a model sheet.
 
 The live paid API, full application runtime, and Animation:Master host
 round trip require a Windows/credentialed test environment.
+
+## Isolate a generation or Xsheet failure
+
+With a patch budget of at least 4, use **Test with 4-Patch Pipe (Offline)**.
+This writes a unique library copy of [the test pipe](samples/OT3D-Test-Pipe.mdl)
+and respects the Xsheet checkbox. No input drawing, key or network is needed.
+Expect 4 patches and 16 CP occurrences in two closed rings and four connecting
+splines. Rotate the purple pipe to see both open ends.
+
+1. With automatic insertion off, run the test and check the saved path.
+2. Click **Load Saved Model into Xsheet** to load those same bytes.
+3. Enable automatic insertion and run the test again. A second copy should
+   appear in its own column. Success requires the expected A:M level in the
+   target cell. Undo the exposures if desired. Library copies remain on disk.
+4. Set the patch budget to 3 and run the test. Expect rejection before saving
+   or exposure. Restore your normal budget afterward.
+
+The generator accepts zero-based CP numbering supported by the native reader.
+It expands short flags 0/1/4/5 to 262144/262145/262148/262149 and rejects
+other unsupported flag values with a line and CP identifier. For a rejected
+API model use **Save Rejected API Text** before the next completed generation
+or closing the panel. This saves the returned text to a new TXT file for
+inspection. Correct it and use **Import Model** to retry locally.

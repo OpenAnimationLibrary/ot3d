@@ -42,6 +42,31 @@ int main() {
     check(
         otam::validateGeneratedModel("```mdl\n" + sample + "\n```", 1).source ==
         model.source);
+    auto zero = replace(sample, "262144 0 1 -5", "262144 0 0 -5");
+    zero      = replace(zero, "262144 1 5 1", "262144 1 5 0");
+    zero      = replace(zero, "24 1 2 4 3", "24 0 2 4 3");
+    zero      = replace(zero, "1 2 3 4\n</CPS>", "0 2 3 4\n</CPS>");
+    check(otam::validateGeneratedModel(zero, 1).patches == 1);
+    auto compact = replace(sample, "262144 0 1", "0 0 1");
+    compact      = replace(compact, "262144 1 5", "1 1 5");
+    check(otam::validateGeneratedModel(compact, 1).source ==
+          replace(model.source, "262144 1 5", "262145 1 5"));
+    rejected([&] {
+      otam::validateGeneratedModel(replace(zero, "262144 0 2", "262144 0 0"),
+                                   1);
+    });
+    rejected([&] {
+      otam::validateGeneratedModel(replace(sample, "262144 0 1", "5 0 1"), 1);
+    });
+    try {
+      otam::validateGeneratedModel(replace(sample, "262144 1 5", "262161 1 5"),
+                                   1);
+      check(false);
+    } catch (const std::runtime_error &error) {
+      const std::string message = error.what();
+      check(message.find("Line ") != std::string::npos &&
+            message.find("CP 5: unsupported flag 262161") != std::string::npos);
+    }
     rejected([&] { otam::validateGeneratedModel(sample, 0); });
     rejected([&] { otam::validateGeneratedModel(sample + "\nextra", 1); });
     rejected([&] {
@@ -69,6 +94,16 @@ int main() {
       otam::validateGeneratedModel(
           replace(sample, "1 2 3 4\n</CPS>", "1 2 3 999\n</CPS>"), 1);
     });
+    std::ifstream pipeFile(PIPE_PATH);
+    check(bool(pipeFile));
+    const std::string pipe((std::istreambuf_iterator<char>(pipeFile)), {});
+    const auto tube = otam::validateGeneratedModel(pipe, 4);
+    check(tube.patches == 4 && tube.controlPoints == 16);
+    auto abbreviated = replace(pipe, "262149 0 4", "5 0 4");
+    abbreviated      = replace(abbreviated, "262149 0 8", "4 0 8");
+    check(otam::validateGeneratedModel(abbreviated, 4).source ==
+          replace(tube.source, "262149 0 8", "262148 0 8"));
+    rejected([&] { otam::validateGeneratedModel(pipe, 3); });
     std::ifstream input(SCULPT_PAD_PATH);
     check(bool(input));
     std::string curved((std::istreambuf_iterator<char>(input)), {});
