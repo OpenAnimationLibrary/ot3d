@@ -369,6 +369,8 @@ Take from \b curves the control points used to create the stroke
   // Optional drawing-local identity for Vector Actions, independent of getId().
   QUuid actionId() const;
   void setActionId(const QUuid &id);
+  const std::vector<QUuid> &actionPointIds() const;
+  void setActionPointIds(const std::vector<QUuid> &ids);
   int getId() const;
   void setId(int id);
 

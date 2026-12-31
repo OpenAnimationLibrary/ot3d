@@ -514,6 +514,7 @@
 
 #define MI_OpenPrimitiveLibrary "MI_OpenPrimitiveLibrary"
 #define MI_OpenDecalManager "MI_OpenDecalManager"
+#define MI_OpenVectorActions "MI_OpenVectorActions"
 #define MI_OpenCustomPanels "MI_OpenCustomPanels"
 #define MI_CustomPanelEditor "MI_CustomPanelEditor"
 

@@ -2818,6 +2818,8 @@ void MainWindow::defineActions() {
   createMenuWindowsAction(MI_OpenPrimitiveLibrary, QT_TR_NOOP("3D Library"), "",
                           "library");
   createMenuWindowsAction(MI_OpenDecalManager, QT_TR_NOOP("Decal Manager"), "");
+  createMenuWindowsAction(MI_OpenVectorActions, QT_TR_NOOP("Vector Actions"),
+                          "");
   createMenuWindowsAction(MI_OpenLevelView, QT_TR_NOOP("&Viewer"), "",
                           "viewer");
   createMenuWindowsAction(MI_OpenXshView, QT_TR_NOOP("&Xsheet"), "", "xsheet");

@@ -25,6 +25,7 @@
 
 // Qt includes
 #include <QString>
+#include <QUuid>
 #include <QMenu>
 
 #undef DVAPI
@@ -242,6 +243,7 @@ private:
 
 class UndoModifyStroke : public TToolUndo {
   std::vector<TThickPoint> m_before, m_after;
+  std::vector<QUuid> m_idsBefore, m_idsAfter;
   bool m_selfLoopBefore, m_selfLoopAfter;
 
   int m_row;

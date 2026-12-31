@@ -10,6 +10,7 @@
 #include "toonz/vectoractionplayback.h"
 #include "timage.h"
 
+#include <QUuid>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -62,12 +63,24 @@ struct AMSculptBinding {
   std::shared_ptr<const otam::SculptAction> action;
 };
 
+// Scene-local visibility for one companion drawing. Timing is measured in
+// inclusive zero-based frames of the owning Action instance.
+struct VectorActionArtwork {
+  DecalSource owner;
+  QUuid instanceId;
+  TXshLevelP level;
+  TFrameId fid;
+  int first = 0;
+  int last  = 0;
+};
+
 // All layers share the level and drawing of their column binding.
 struct VectorActionLayer {
   TFilePath path;
   int startRow = 0;
   std::shared_ptr<const VectorAction> action;
   VectorActionPlayback playback;
+  QUuid instanceId;
 };
 
 struct VectorActionBinding {
@@ -82,6 +95,7 @@ struct VectorActionBinding {
   VectorActionPlayback playback;
   // Legacy columns evaluated the active layer last (-1).
   int position = -1;
+  QUuid instanceId;
 
   int activeIndex() const {
     return position < 0 ? int(others.size()) : position;
@@ -132,6 +146,7 @@ class DVAPI TXshLevelColumn final : public TXshCellColumn {
   std::map<TFilePath, std::function<bool(const VectorAction &)>>
       m_actionWriters;
   std::shared_ptr<const VectorActionBinding> m_vectorAction;
+  std::shared_ptr<const VectorActionArtwork> m_actionArtwork;
   std::shared_ptr<const VectorActionPreview> m_vectorActionPreview;
   std::shared_ptr<const DecalLayers> m_decalLayers;
 
@@ -182,6 +197,9 @@ public:
     else
       m_actionWriters.erase(binding.path);
   }
+  VectorActionArtwork getActionArtwork() const;
+  void setActionArtwork(const VectorActionArtwork &link);
+  bool actionArtworkVisible(const TXshCell &cell, double frame) const;
   void applyVectorActionEdit(const VectorActionBinding &binding);
   VectorActionBinding getVectorAction() const;
   void setVectorAction(const VectorActionBinding &binding);

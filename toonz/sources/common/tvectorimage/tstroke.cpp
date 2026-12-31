@@ -12,6 +12,7 @@
 #include <limits>
 
 #include "tstroke.h"
+#include "actionpointids.h"
 
 //=============================================================================
 
@@ -587,6 +588,7 @@ struct TStroke::Imp {
 
   int m_id;
   QUuid m_actionId;
+  action_points::Ids m_actionPointIds;
 
   int m_styleId;
   TStrokeProp *m_prop;
@@ -795,6 +797,7 @@ void TStroke::Imp::swapGeometry(Imp &other) throw() {
   std::swap(m_parameterValueAtControlPoint,
             other.m_parameterValueAtControlPoint);
   std::swap(m_centerLineArray, other.m_centerLineArray);
+  m_actionPointIds.swap(other.m_actionPointIds);
   std::swap(m_selfLoop, other.m_selfLoop);
   std::swap(m_negativeThicknessPoints, other.m_negativeThicknessPoints);
   std::swap(m_averageThickness, other.m_averageThickness);
@@ -1222,6 +1225,7 @@ TStroke::~TStroke() {}
 TStroke::TStroke(const TStroke &other)
     : TSmartObject(m_classCode), m_imp(new TStroke::Imp()) {
   m_imp->m_actionId       = other.m_imp->m_actionId;
+  m_imp->m_actionPointIds = other.m_imp->m_actionPointIds;
   m_imp->m_bBox           = other.getBBox();
   m_imp->m_isValidLength  = other.m_imp->m_isValidLength;
   m_imp->m_isOutlineValid = other.m_imp->m_isOutlineValid;
@@ -1485,6 +1489,9 @@ void TStroke::reshape(const TThickPoint pos[], int count) {
   // count deve essere dispari e maggiore o uguale a tre
   assert(count >= 3);
   assert(count & 1);
+  // A wholesale rebuild (e.g. simplification) supplies no correspondence,
+  // even if the number of points happens to stay the same.
+  m_imp->m_actionPointIds.clear();
   QuadStrokeChunkArray &chunkArray = m_imp->m_centerLineArray;
   clearPointerContainer(chunkArray);
 
@@ -1643,6 +1650,7 @@ void TStroke::insertControlPointsAtLength(double s) {
           t * m_imp->getW((chunk + 1) * 2) + (1 - t) * m_imp->getW(chunk * 2);
 
     m_imp->updateParameterValue(parameterInStroke, chunk, tqfirst, tqsecond);
+    action_points::subdivide(m_imp->m_actionPointIds, chunk);
 
     // recupero la posizione nella lista delle curve
     QuadStrokeChunkArray::iterator it = m_imp->m_centerLineArray.begin();
@@ -1698,6 +1706,7 @@ void TStroke::insertControlPoints(double w) {
   getChunk(chunk)->split(tOfDivision, *tqfirst, *tqsecond);
 
   m_imp->updateParameterValue(w, chunk, tqfirst, tqsecond);
+  action_points::subdivide(m_imp->m_actionPointIds, chunk);
 
   // recupero la posizione nella lista delle curve
   QuadStrokeChunkArray::iterator it = m_imp->m_centerLineArray.begin();
@@ -2385,6 +2394,7 @@ m_imp->m_prop = 0;
 //-----------------------------------------------------------------------------
 
 TStroke &TStroke::changeDirection() {
+  action_points::reverse(m_imp->m_actionPointIds, isSelfLoop());
   UINT chunkCount = getChunkCount();
   UINT to         = tfloor(chunkCount * 0.5);
   UINT i;
@@ -2445,6 +2455,18 @@ QUuid TStroke::actionId() const { return m_imp->m_actionId; }
 
 void TStroke::setActionId(const QUuid &id) { m_imp->m_actionId = id; }
 
+const std::vector<QUuid> &TStroke::actionPointIds() const {
+  return m_imp->m_actionPointIds;
+}
+
+void TStroke::setActionPointIds(const std::vector<QUuid> &ids) {
+  if (ids.empty() ||
+      int(ids.size()) == getControlPointCount() - int(isSelfLoop()))
+    m_imp->m_actionPointIds = ids;
+  else
+    m_imp->m_actionPointIds.clear();
+}
+
 int TStroke::getId() const { return m_imp->m_id; }
 
 //-----------------------------------------------------------------------------
@@ -2487,6 +2509,7 @@ void TStroke::setSelfLoop(bool loop) {
     this->setControlPoint(0, p);
     this->setControlPoint(cpCount - 1, p);
   }
+  if (loop != isSelfLoop()) m_imp->m_actionPointIds.clear();
   m_imp->m_selfLoop = loop;
 }
 
