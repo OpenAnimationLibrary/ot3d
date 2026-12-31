@@ -5,6 +5,40 @@ All options default to off, preserving existing scenes. Output and preview
 choices are independent, including when their color settings are synchronized.
 The options are saved in scenes and output presets.
 
+## Render from 3D View
+
+To check a shot from the side or above, turn off Preview and switch the
+active Viewer to **3D View** in the main scene. Orbit, roll, pan and zoom
+until the shot is framed as you want it.
+
+1. In **Render → Output Settings**, choose the frame range, step, format
+   and destination. For a still, use the same start and end frame.
+2. Turn off **Use Model Proxies**. Leave **Flat Render** off to include
+   lights, materials and the rest of the FX schematic.
+3. Choose **Render → Render from 3D View…**. Check the range and output
+   path, then click **Render**. A shot named `Landing` writes to
+   `Landing-3DView` in the same folder. Repeating the command can replace
+   those files.
+
+The view stays fixed while the scene animates. The output uses the scene
+camera's resolution and the usual Shrink setting. The whole viewport fits
+in the frame. A different aspect ratio reveals extra space on the sides
+or above and below. The scene camera and its keys stay unchanged. Regular
+Render and Preview still follow their respective cameras.
+
+This command renders the output schematic. Render visibility, column
+order, model animation, patch paint and connected FX apply. Editing aids,
+Viewer wireframes and temporary bounding boxes stay out of the output.
+A:M and GLB **levels** use one orthographic projection. For intersecting
+models use Merge 3D with Shared Depth. A flat drawing disappears when
+viewed exactly edge-on. Sub-Xsheets render internally with their own
+cameras and enter the main scene as flat columns.
+
+This command runs in the application. Multiple Rendering, stereoscopic
+output and separate EXR passes use other render paths. Turn them off for
+this command. GLB Model FX and Image Plane FX have independent cameras.
+Use a native GLB level and a drawing column for those inputs.
+
 ## Use Model Proxies
 
 Turn this on in **Preview Settings → Render Mode** for faster checks while

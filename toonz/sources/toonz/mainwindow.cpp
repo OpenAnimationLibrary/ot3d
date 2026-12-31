@@ -2653,6 +2653,8 @@ void MainWindow::defineActions() {
                          "", "preview_settings");
   createMenuRenderAction(MI_Render, QT_TR_NOOP("&Render"), "Ctrl+Shift+R",
                          "render");
+  createMenuRenderAction(MI_RenderFrom3DView,
+                         QT_TR_NOOP("Render from 3D View..."), "");
   createMenuRenderAction(MI_FastRender, QT_TR_NOOP("&Fast Render to MP4"),
                          "Alt+R", "fast_render_mp4");
   QAction *liveRender = createToggle(MI_LiveRender, QT_TR_NOOP("Live Render"),

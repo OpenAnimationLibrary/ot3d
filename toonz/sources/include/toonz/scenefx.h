@@ -18,6 +18,7 @@
 class TXsheet;
 class ToonzScene;
 class TRenderSettings;
+struct AMModelCamera;
 
 /*
   NOTE:  The following functions are DEPRECATED, but still in use throughout
@@ -78,6 +79,12 @@ DVAPI TFxP buildSceneFx(ToonzScene *scene, double frame, TXsheet *xsh = 0,
                         BSFX_Transforms_Enum transforms = BSFX_DEFAULT_TR,
                         bool isPreview = false, int whichLevels = -1,
                         int shrink = 1);
+
+// Render the output schematic from a frozen orthographic Viewer pose.
+// The resulting tree owns its state and never refers to the Viewer.
+DVAPI TFxP buildSceneFxFrom3DView(ToonzScene *scene, double frame,
+                                  const AMModelCamera &view,
+                                  const TRenderSettings &settings);
 
 // For live geometry inspection and editing, independent of output proxies.
 DVAPI TFxP buildSceneGeometryFx(ToonzScene *scene, double frame, TXsheet *xsh,
