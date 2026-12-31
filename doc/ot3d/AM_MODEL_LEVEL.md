@@ -239,12 +239,25 @@ comparison in A:M remains part of interchange validation.
    for an independent pose. The native model remains the source of the
    rest rig and assignments.
 
-This pass supports rigid control-point ownership from `NONSKINNEDCPS`.
-Weighted rigs display their base geometry with an unsupported-rig diagnostic.
-Import of A:M relationships, constraints, IK, and bone `.act` files remains
-outside this scope. Control-point Action offsets feed the bone pose before Plastic
-deformation. The Control Point Editor displays the pre-rig geometry while
-editing, and Preview and final rendering evaluate the animated pose.
+OT3D reads a primary bone from `NONSKINNEDCPS` and saved fractions from
+`WEIGHTEDCPS` (one CP ID and fraction per line). The primary bone gets the
+remaining share unless it has its own explicit weight. For example, a point
+assigned to the jaw with a 0.2 head weight follows 80% of the jaw motion and
+20% of the head motion. Each bone transforms the same position after the
+Control Point Action. OT3D blends these positions once per welded point before
+Plastic deformation. The Control Point Editor displays the pre-rig geometry.
+Preview and final rendering evaluate the animated pose.
+
+See the A:M Technical Reference, pp. 193–197 for assigning weights and p. 207
+for linear blending. The saved fractions and primary shares follow the rig
+records in [HairlessWookie and Wookie](https://github.com/OpenAnimationLibrary/extrastuff/tree/cf1bf2b6e1dac250c6cd4f6f9392d34aaafb7b8b/Data/Models/Actors/Wookie)
+from A:M 17. Visual comparison with an A:M 19.5 bend remains open.
+
+An invalid weight or an incomplete blend without a remaining owner leaves the
+base geometry available and reports a skipped rig. Null parents supply bone
+frames. Weight editing, falloff calculation, A:M relationships, constraints,
+IK and standalone bone `.act` files remain outside this scope. Bone-specific
+cages still use primary assignment.
 
 ## Bone Flocking Constraint
 
