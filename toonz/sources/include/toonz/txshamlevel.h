@@ -2,6 +2,7 @@
 
 #include "toonz/txshlevel.h"
 #include "ammodel.h"
+#include "amvisibility.h"
 #include "ampaintsurface.h"
 #include "texception.h"
 #include "tpalette.h"
@@ -53,6 +54,7 @@ struct AMLevelCagePose {
   std::vector<otam::PlasticBone> plasticBones;
   std::map<int, TPixel32> paletteColors;  // Straight RGBA by group, or -1.
   double boneFrame = 0;
+  std::shared_ptr<const otam::VisibilityMask> visibility;
 };
 
 // Native A:M source with scene-local edits. Column/stage objects
@@ -85,6 +87,9 @@ private:
   std::string m_editRevision;
   PointGroups m_pointGroups;
   std::string m_pointGroupRevision;
+  otam::PointVisibility m_visibility;
+  std::string m_visibilityRevision;
+  std::shared_ptr<const otam::VisibilityMask> m_visibilityMask;
   std::string m_paintRevision;
   int m_paintResolution = 0;
   // Until save, the immutable surface is the only copy of new paint.
@@ -167,6 +172,10 @@ public:
   PointGroups pointGroups() const;
   bool setPointGroups(const PointGroups &groups,
                       const std::string &sourceRevision);
+  otam::PointVisibility pointVisibility() const;
+  std::shared_ptr<const otam::VisibilityMask> visibilityMask() const;
+  bool setPointVisibility(const otam::PointVisibility &visibility,
+                          const std::string &sourceRevision);
   // A stale binding remains in the scene but cannot be edited or replaced.
   bool hasPaintSurface() const;
   std::shared_ptr<const AMPaintSurface> paintSurface() const;

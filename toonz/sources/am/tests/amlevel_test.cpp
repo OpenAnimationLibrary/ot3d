@@ -494,6 +494,86 @@ void checkPaletteOpacity(const QTemporaryDir &temp) {
   check(std::abs(tween->triangles.front().opacity - 155.5 / 255) < 1.0 / 255,
         "interpolated alpha lost on a held model");
 }
+void checkPointVisibility(const QTemporaryDir &temp) {
+  const auto path  = temp.filePath("visibility.mdl");
+  const auto write = [&](const std::string &data) {
+    QFile file(path);
+    check(
+        file.open(QIODevice::WriteOnly) &&
+            file.write(data.data(), qint64(data.size())) == qint64(data.size()),
+        "write visibility fixture");
+  };
+  write(amtest::source);
+  ToonzScene scene;
+  scene.setScenePath(TFilePath(temp.filePath("visibility.tnz")));
+  auto *loaded = scene.loadLevel(TFilePath(path));
+  auto *level  = loaded ? loaded->getAMLevel() : nullptr;
+  auto *sheet  = scene.getTopXsheet();
+  check(level && sheet->setCell(0, 0, TXshCell(level, TFrameId(1))) &&
+            sheet->setCell(0, 1, TXshCell(level, TFrameId(1))),
+        "expose visibility model");
+  const auto revision = level->revision();
+  const auto rest     = level->renderMesh();
+  const auto key      = nativeModelProxyKey(sheet, 0, 0);
+  const TRasterFxP original(makeNativeModelRenderFx(sheet, 0, 0, false));
+  const auto alias = original->getAlias(0, TRenderSettings());
+  const otam::PointVisibility hide{{1, 2, 4, 6}, {}, {}};
+  const otam::PointVisibility isolate{{}, {1, 2}, {}};
+  const otam::PointVisibility invisible{{}, {}, {1, 2, 4, 6}};
+  check(!level->setPointVisibility(hide, "wrong source") &&
+            !level->setPointVisibility({{3}, {}, {}}, revision) &&
+            !level->visibilityMask(),
+        "invalid visibility mutated the level");
+  check(level->setPointVisibility(hide, revision) &&
+            prepareNativeModelGeometry(sheet, 1, 0, false)->triangles.empty() &&
+            prepareNativeModelGeometry(sheet, 0, 0, true)->triangles.empty() &&
+            !prepareAMLevelGeometry(sheet, 1, 0, false)->triangles.empty() &&
+            level->renderMesh() == rest &&
+            key == nativeModelProxyKey(sheet, 0, 0),
+        "hide changed output or failed to hide the shared model");
+  check(level->setPointVisibility(isolate, revision) &&
+            !level->visibilityMask()->hidden[1] &&
+            level->visibilityMask()->hidden[3] &&
+            level->setPointVisibility(hide, revision) &&
+            level->setPointVisibility({}, revision) &&
+            !level->visibilityMask() &&
+            !prepareNativeModelGeometry(sheet, 0, 0, false)->triangles.empty(),
+        "undo isolate or show all failed");
+  check(level->setPointVisibility(invisible, revision) &&
+            prepareAMLevelGeometry(sheet, 0, 0, false)->triangles.empty() &&
+            level->renderMesh()->triangles.empty() &&
+            !rest->triangles.empty() &&
+            !(key == nativeModelProxyKey(sheet, 0, 0)),
+        "invisible geometry remained in output or changed a prior snapshot");
+  const TRasterFxP masked(makeNativeModelRenderFx(sheet, 0, 0, false));
+  check(masked->getAlias(0, TRenderSettings()) != alias &&
+            original->getAlias(0, TRenderSettings()) == alias,
+        "visibility render cache identity");
+  const auto saved = scene.getScenePath();
+  scene.save(saved, nullptr, false);
+  ToonzScene restored;
+  restored.loadTnzFile(saved);
+  auto *reopened = restored.getTopXsheet()->getCell(0, 0).m_level->getAMLevel();
+  check(reopened, "visibility level did not reopen");
+  reopened->load();
+  check(reopened->pointVisibility() == invisible &&
+            reopened->renderMesh()->triangles.empty() &&
+            reopened->document()->source == amtest::source,
+        "reopen lost visibility or changed source");
+  write(amtest::source + "\n");
+  reopened->load();
+  check(!reopened->visibilityMask() &&
+            !reopened->renderMesh()->triangles.empty() &&
+            !reopened->setPointVisibility(hide, reopened->revision()),
+        "a replacement source inherited or overwrote visibility");
+  write(amtest::source);
+  reopened->load();
+  check(reopened->pointVisibility() == invisible &&
+            reopened->setPointVisibility({}, revision) &&
+            !reopened->renderMesh()->triangles.empty(),
+        "source restoration or show all failed");
+}
+
 void checkNativeBones(const QTemporaryDir &temp) {
   const QString path = temp.filePath("bone-model.mdl");
   {
@@ -902,6 +982,7 @@ int main(int argc, char **argv) {
     checkBakeModelProxy(temp);
     checkBatchModelProxies();
     checkPaletteOpacity(temp);
+    checkPointVisibility(temp);
     checkNativeBones(temp);
     const QString source =
         temp.path() + QString::fromUtf8("/model-\xc3\xa9.001.MDL");

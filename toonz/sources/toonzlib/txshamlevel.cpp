@@ -22,6 +22,14 @@ DEFINE_CLASS_CODE(TXshAMLevel, 55)
 PERSIST_IDENTIFIER(TXshAMLevel, "amModelLevel")
 
 namespace {
+std::shared_ptr<const otam::Mesh> buildMesh(
+    const otam::Model &model, const std::vector<std::string> &warnings,
+    const std::shared_ptr<const otam::VisibilityMask> &mask) {
+  auto mesh = std::make_shared<otam::Mesh>(otam::previewMesh(model, warnings));
+  if (mask) mask->applyOutput(model, *mesh);
+  return mesh;
+}
+
 const int DefaultStyle = 1;
 const otam::Color DefaultSurface{{0.65f, 0.65f, 0.65f}};
 
@@ -169,6 +177,7 @@ void TXshAMLevel::setPath(const TFilePath &path, bool keepCached) {
   discardPaintCacheLocked();
   m_document.reset();
   m_editableModel.reset();
+  m_visibilityMask.reset();
   m_mesh.reset();
   m_renderMesh.reset();
   m_renderPalette.reset();
@@ -285,6 +294,36 @@ void TXshAMLevel::loadData(TIStream &is) {
           throw TException("A:M level: duplicate control point ID");
         is.closeChild();
       }
+    } else if (tag == "pointVisibility") {
+      if (!m_visibilityRevision.empty())
+        throw TException("A:M level: duplicate visibility block");
+      int version = 0;
+      is >> version >> m_visibilityRevision;
+      if (version != 1 || m_visibilityRevision.size() != 64 ||
+          m_visibilityRevision.find_first_not_of("0123456789abcdef") !=
+              std::string::npos)
+        throw TException("A:M level: invalid visibility block");
+      std::string child;
+      while (is.matchTag(child)) {
+        auto *ids = child == "hidden"      ? &m_visibility.hidden
+                    : child == "isolated"  ? &m_visibility.isolated
+                    : child == "invisible" ? &m_visibility.invisible
+                                           : nullptr;
+        if (!ids || !ids->empty())
+          throw TException("A:M level: invalid visibility set");
+        while (!is.eos()) {
+          std::string token;
+          is >> token;
+          otam::Id id       = 0;
+          const auto end    = token.data() + token.size();
+          const auto parsed = std::from_chars(token.data(), end, id);
+          if (parsed.ec != std::errc() || parsed.ptr != end ||
+              ids->size() >= otam::Limits().records || !ids->insert(id).second)
+            throw TException("A:M level: invalid visibility point");
+        }
+        if (ids->empty()) throw TException("A:M level: empty visibility set");
+        is.closeChild();
+      }
     } else if (tag == "pointSelectionGroups") {
       if (!m_pointGroupRevision.empty())
         throw TException("A:M level: duplicate selection group block");
@@ -361,6 +400,20 @@ void TXshAMLevel::saveData(TOStream &os) {
          << int(source.b);
       os.closeChild();
     }
+    os.closeChild();
+  }
+  if (!m_visibility.empty()) {
+    os.openChild("pointVisibility");
+    os << 1 << m_visibilityRevision;
+    const auto writeSet = [&](const char *tag, const std::set<otam::Id> &ids) {
+      if (ids.empty()) return;
+      os.openChild(tag);
+      for (auto id : ids) os << std::to_string(id);
+      os.closeChild();
+    };
+    writeSet("hidden", m_visibility.hidden);
+    writeSet("isolated", m_visibility.isolated);
+    writeSet("invisible", m_visibility.invisible);
     os.closeChild();
   }
   if (!m_pointGroups.empty()) {
@@ -446,13 +499,21 @@ void TXshAMLevel::load() {
       otam::updateSplineHooks(*edited);
       model = std::move(edited);
     }
-    auto mesh =
-        std::make_shared<otam::Mesh>(otam::previewMesh(*model, warnings));
+    std::shared_ptr<const otam::VisibilityMask> mask;
+    if (!m_visibility.empty()) {
+      if (m_visibilityRevision == revision)
+        mask = std::make_shared<otam::VisibilityMask>(*model, m_visibility);
+      else
+        warnings.push_back(
+            "A:M source changed. Visibility edits are suspended.");
+    }
+    auto mesh = buildMesh(*model, warnings, mask);
     if (mesh->triangles.empty() && mesh->splines.empty())
       throw std::runtime_error("no renderable patches or splines");
     for (const auto &warning : mesh->warnings)
       qWarning().noquote() << "A:M model:" << QString::fromStdString(warning);
     refreshPalette(source, revision);
+    m_visibilityMask = std::move(mask);
     m_editableModel = staleEdits ? nullptr : std::move(model);
     m_document = std::move(doc);
     m_mesh     = std::move(mesh);
@@ -469,6 +530,7 @@ void TXshAMLevel::load() {
     discardPaintCacheLocked();
     m_document.reset();
     m_editableModel.reset();
+    m_visibilityMask.reset();
     m_mesh.reset();
     m_renderMesh.reset();
     m_renderPalette.reset();
@@ -610,6 +672,50 @@ bool TXshAMLevel::setPointGroups(const PointGroups &groups,
   return true;
 }
 
+otam::PointVisibility TXshAMLevel::pointVisibility() const {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  return m_visibilityMask ? m_visibility : otam::PointVisibility{};
+}
+
+std::shared_ptr<const otam::VisibilityMask> TXshAMLevel::visibilityMask()
+    const {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  return m_visibilityMask;
+}
+
+bool TXshAMLevel::setPointVisibility(const otam::PointVisibility &visibility,
+                                     const std::string &sourceRevision) {
+  std::lock_guard<std::mutex> lock(m_mutex);
+  if (!m_editableModel || m_revision.empty() || m_revision != sourceRevision ||
+      (!m_visibility.empty() && m_visibilityRevision != m_revision) ||
+      m_visibility == visibility)
+    return false;
+
+  auto updated  = visibility;
+  auto revision = visibility.empty() ? std::string{} : sourceRevision;
+  std::shared_ptr<const otam::VisibilityMask> mask;
+  try {
+    if (!visibility.empty())
+      mask =
+          std::make_shared<otam::VisibilityMask>(*m_editableModel, visibility);
+    // Editor-only changes keep the immutable output geometry and pose cache.
+    if (visibility.invisible != m_visibility.invisible) {
+      auto mesh       = buildMesh(*m_editableModel, m_document->warnings, mask);
+      auto renderMesh = meshWithColorsLocked(mesh, m_colorOverrides);
+      m_mesh          = std::move(mesh);
+      m_renderMesh    = std::move(renderMesh);
+      m_actionSample  = {};
+      m_deformationSample = {};
+    }
+  } catch (const std::runtime_error &) {
+    return false;
+  }
+  m_visibilityMask     = std::move(mask);
+  m_visibility         = std::move(updated);
+  m_visibilityRevision = std::move(revision);
+  return true;
+}
+
 bool TXshAMLevel::setControlPoints(const PointValues &values,
                                    const std::string &sourceRevision) {
   std::lock_guard<std::mutex> lock(m_mutex);
@@ -659,8 +765,7 @@ bool TXshAMLevel::setControlPoints(const PointValues &values,
   std::shared_ptr<const otam::Mesh> mesh, renderMesh;
   try {
     otam::updateSplineHooks(*model);
-    mesh = std::make_shared<otam::Mesh>(
-        otam::previewMesh(*model, m_document->warnings));
+    mesh       = buildMesh(*model, m_document->warnings, m_visibilityMask);
     renderMesh = meshWithColorsLocked(mesh, overrides);
   } catch (const std::runtime_error &e) {
     qWarning().noquote() << "A:M control point edits:" << e.what();
@@ -861,8 +966,7 @@ void TXshAMLevel::sampleActionLocked(
     auto model = std::make_shared<otam::Model>(*m_editableModel);
     otam::applyAction(*action, *model, seconds);
     otam::updateSplineHooks(*model);
-    sample.mesh = std::make_shared<otam::Mesh>(
-        otam::previewMesh(*model, m_document->warnings));
+    sample.mesh  = buildMesh(*model, m_document->warnings, m_visibilityMask);
     sample.model = std::move(model);
   } catch (const std::runtime_error &e) {
     sample.warning = std::string("A:M action skipped: ") + e.what();
@@ -916,6 +1020,7 @@ std::shared_ptr<const otam::Mesh> TXshAMLevel::renderMesh(
                           ? binding->action
                           : nullptr;
   if (cagePose) {
+    cagePose->visibility   = m_visibilityMask;
     cagePose->rest         = m_editableModel;
     cagePose->actionPose   = pose;
     cagePose->animation    = animation;
@@ -967,8 +1072,7 @@ std::shared_ptr<const otam::Mesh> TXshAMLevel::renderMesh(
       }
       if (moved) {
         if (!sample.sculpt) otam::updateSplineHooks(*posed);
-        sample.mesh =
-            std::make_shared<otam::Mesh>(otam::previewMesh(*posed, warnings));
+        sample.mesh  = buildMesh(*posed, warnings, m_visibilityMask);
         sample.model = std::move(posed);
       }
       m_deformationSample = std::move(sample);

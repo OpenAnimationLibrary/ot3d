@@ -230,6 +230,7 @@ struct NativeModelSample {
   std::optional<otam::Matrix> placement;
   std::shared_ptr<const otam::PaintTexture> paint;
   AMLevelCagePose cage;
+  std::shared_ptr<const otam::VisibilityMask> viewerMask;
 
   explicit operator bool() const { return mesh || glb; }
 };
@@ -252,6 +253,7 @@ static NativeModelSample sampleNativeModel(TXsheet *xsheet, int column,
           am->error().empty() ? "A:M model source is not loaded" : am->error());
     sample.placement = amModelPlacement(xsheet, column, frame);
     sample.paint     = am->paintedSurface();
+    if (!queued) sample.viewerMask = am->visibilityMask();
   } else if (auto *glb = allowGlb ? cell.m_level->getGlbLevel() : nullptr) {
     sample.glb = glb->geometry();
     if (!sample.glb)
@@ -282,14 +284,18 @@ static otam::Mesh placedGlb(const otglb::ViewerGeometry &geometry,
 
 static std::shared_ptr<const otam::Mesh> prepareModelGeometryImpl(
     TXsheet *xsheet, int column, double frame, bool projectToCamera,
-    bool previewCamera, bool allowGlb, bool applyPlastic = true,
+    bool previewCamera, bool viewer, bool applyPlastic = true,
     bool applyNativeBones = true) {
-  auto sample = sampleNativeModel(xsheet, column, frame, allowGlb, false,
+  // The Hybrid Viewer accepts both model types. The A:M output path
+  // is native-only and ignores editing-only visibility.
+  auto sample = sampleNativeModel(xsheet, column, frame, viewer, false,
                                   applyPlastic, applyNativeBones);
   if (!sample) return {};
   auto result = std::make_shared<otam::Mesh>(
       sample.glb ? placedGlb(*sample.glb, *sample.placement)
                  : otam::transformed(*sample.mesh, *sample.placement));
+  if (viewer && sample.viewerMask && sample.viewerMask->hasEditMask)
+    sample.viewerMask->filterPatches(*result, true);
   result->paint = std::move(sample.paint);
   if (projectToCamera) {
     const auto camera = amModelCamera(xsheet, frame, previewCamera);
@@ -795,6 +801,7 @@ class NativeModelRenderFx final : public TRasterFx, public T3DRenderSource {
       otam::applyPlasticBones(*input.rest, posed, input.plasticBones);
       if (input.sculpt) otam::applySculpt(posed, *input.sculpt);
       auto mesh     = otam::previewMesh(posed, {});
+      if (input.visibility) input.visibility->applyOutput(posed, mesh);
       mesh.warnings = m_geometry->warnings;
       result = std::make_shared<otam::Mesh>(std::move(mesh));
     }
@@ -865,6 +872,7 @@ class NativeModelRenderFx final : public TRasterFx, public T3DRenderSource {
       for (const auto &spline : m_geometry->splines) {
         hash.addData(spline.closed ? "closed" : "open");
         for (const auto &curve : spline.curves) {
+          if (curve.invisible) hash.addData("invisible");
           hash.addData(curve.patchEdge ? "patchEdge" : "freeEdge");
           for (const auto &point : curve.points)
             hash.addData(reinterpret_cast<const char *>(point.data()),
@@ -1086,7 +1094,14 @@ public:
             matched     = true;
           }
         }
-        if (!matched && !geometry->triangles.empty())
+        // An entire material group can be intentionally invisible. Keep
+        // validating unknown group names against the retained patch metadata.
+        if (!matched && !geometry->triangles.empty() &&
+            std::none_of(geometry->patchGroups.begin(),
+                         geometry->patchGroups.end(), [&](const auto &names) {
+                           return std::find(names.begin(), names.end(),
+                                            binding.group) != names.end();
+                         }))
           throw std::runtime_error(
               "A:M Material group has no renderable patches: " + binding.group);
       }

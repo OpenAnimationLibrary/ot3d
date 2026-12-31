@@ -186,11 +186,13 @@ class AMSculptTool final : public TTool {
   }
 
   static Heads heads(const otam::Model &model,
-                     const AMToolProjection &projection) {
+                     const AMToolProjection &projection,
+                     const otam::VisibilityMask *mask) {
     Heads result;
     for (std::size_t i = 0; i < model.points.size(); ++i) {
       const auto &cp = model.points[i];
-      if (cp.head != i || cp.isSplineHook) continue;
+      if (cp.head != i || cp.isSplineHook || (mask && mask->hidden[i]))
+        continue;
       if (auto screen = projection.project(cp.position))
         result.emplace_back(cp.id, *screen);
     }
@@ -365,7 +367,8 @@ public:
     }
     m_drawTarget      = active;
     m_drawViewer      = viewer;
-    const auto points = heads(*model, *m_projection);
+    const auto mask   = active.level->visibilityMask();
+    const auto points = heads(*model, *m_projection, mask.get());
     const double dpi  = viewer->getDevPixRatio();
     const double radius =
         m_stroke ? m_stroke->radius : dpi * m_radius.getValue();
@@ -394,6 +397,10 @@ public:
             return weights.count(model->points[cp.head].id);
           };
           if (!hit(i) && !hit((i + 1) % n)) continue;
+          if (mask &&
+              (mask->hidden[model->points[spline.points[i]].head] ||
+               mask->hidden[model->points[spline.points[(i + 1) % n]].head]))
+            continue;
           const auto bezier = otam::splineSegment(*model, spline, i).bezier();
           auto prev         = m_projection->project(bezier[0]);
           for (int j = 1; j <= 12; ++j) {
@@ -457,7 +464,9 @@ public:
     if (!posed) return;
     m_cursor            = event.m_pos;
     const double radius = m_radius.getValue() * getViewer()->getDevPixRatio();
-    auto footprint = pick(heads(*posed, *m_projection), event.m_pos, radius);
+    const auto mask     = active.level->visibilityMask();
+    auto footprint =
+        pick(heads(*posed, *m_projection, mask.get()), event.m_pos, radius);
     if (footprint.weights.empty()) return;
     const auto before  = active.column->getAMSculpt();
     const auto initial = sample(before, active.row);
