@@ -555,7 +555,9 @@ Document parse(std::string source, const Limits &limits) {
             readTransparency(trim(line.substr(13)));
           if (line.compare(0, 5, "Name=") == 0) g.name = line.substr(5);
           if (line.compare(0, 13, "DiffuseColor=") == 0) {
-            const auto rgb = words(line.substr(13));
+            const auto value = trim(line.substr(13));
+            if (value == "Not Set") continue;
+            const auto rgb = words(value);
             if (rgb.size() != 3) fail("invalid group diffuse color");
             for (int k = 0; k < 3; ++k)
               g.color[k] =

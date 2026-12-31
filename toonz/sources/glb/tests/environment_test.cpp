@@ -159,6 +159,7 @@ int main() {
     near(uniform->irradiance({{0, 1, 0}})[0], 4);
     near(uniform->irradiance(n, .5)[0], 6);
     near(uniform->irradiance(n, 0)[0], 8);
+    near(uniform->irradiance(n, 2)[0], 2);
     EnvironmentLayer ibl;
     ibl.map             = uniform;
     ibl.diffuseLighting = true;
@@ -182,6 +183,7 @@ int main() {
     near(sky.irradiance({{0, 1, 0}})[0], 1 + 2.f / 3, .001f);
     near(sky.irradiance({{0, -1, 0}})[0], 1 - 2.f / 3, .001f);
     near(sky.irradiance({{1, 0, 0}})[0], 1, .001f);
+    near(sky.irradiance({{0, 1, 0}}, 4)[0], (1 + 2.f / 3) / 4, .001f);
     // Rotation changes incoming light, not normals or projection geometry.
     EnvironmentLayer rotatedIbl;
     rotatedIbl.diffuseLighting = true;

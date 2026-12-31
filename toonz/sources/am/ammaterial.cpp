@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <locale>
 #include <map>
 #include <sstream>
@@ -51,8 +52,7 @@ double scalar(const std::string &text, double minimum, double maximum) {
     fail("invalid or out-of-range value: " + text.substr(0, 80));
   return value;
 }
-std::optional<Color> color(const std::string &text) {
-  if (text == "Not Set") return {};
+Color color(const std::string &text) {
   std::istringstream in(text);
   in.imbue(std::locale::classic());
   Color result;
@@ -119,6 +119,9 @@ Material parseMaterial(std::string source, const Limits &limits) {
     if (i == values.end()) return std::optional<std::string>();
     auto value = i->second;
     values.erase(i);
+    // Technical Reference pp. 14–15. Treat a known, explicitly unset
+    // property exactly like an omitted one, after checking for duplicates.
+    if (value == "Not Set") return std::optional<std::string>();
     return std::optional<std::string>(std::move(value));
   };
   for (auto entry : {std::make_pair("DiffuseColor", &s.diffuse),
@@ -130,7 +133,9 @@ Material parseMaterial(std::string source, const Limits &limits) {
     if (auto value = take(key))
       target = scalar(*value, minimum, maximum) / divisor;
   };
-  read("DiffuseFalloff", s.diffuseFalloff, 100);
+  // Technical Reference p. 16. Accept any finite, nonnegative percentage.
+  read("DiffuseFalloff", s.diffuseFalloff,
+       std::numeric_limits<double>::infinity());
   read("Ambiance", s.ambiance, 100);
   read("AmbianceBlend", s.ambianceBlend, 100);
   read("SpecularSize", s.specularSize, 10000);

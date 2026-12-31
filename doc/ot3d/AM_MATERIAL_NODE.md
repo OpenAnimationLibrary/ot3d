@@ -108,7 +108,7 @@ values do not block material rendering.
 | A:M attribute | Current behavior |
 | --- | --- |
 | Diffuse Color | File RGB or evaluated Level Palette color; converted to linear light for shading |
-| Diffuse Falloff | SDK Lambert sample rule: clamped `N.L / falloff`; zero removes front-side falloff |
+| Diffuse Falloff | Any finite, nonnegative percentage (Technical Reference p. 16). Direct and image-based lighting use `min(1, N.L / falloff)` on the front side. Zero removes falloff. At 200% the diffuse response is half that at 100%. |
 | Ambiance Color / Intensity / Blend | Unset color follows diffuse; self illumination and diffuse blending; independent of light-rig master |
 | Specular Color / Size / Intensity | Per-sample view-dependent Blinn preview with direct-light incidence; keyable node overrides; zero size/intensity disables highlights |
 | Transparency | Constant surface alpha; depth-ordered, premultiplied compositing in linear light within one native source |
@@ -129,7 +129,10 @@ highlight-width parameter.
 
 The reader accepts modern tagged `MATERIALFILE` documents containing one
 constant `ATTRIBUTE`, including scalar child blocks such as
-`<Reflectivity>Value=…</Reflectivity>`. It retains source bytes. Procedural,
+`<Reflectivity>Value=…</Reflectivity>`. The reader treats `Not Set` on a known
+color, number or Glow switch like an omitted property (Technical Reference
+pp. 14–15). Model groups also accept `DiffuseColor=Not Set` without losing
+their membership (p. 71). The reader retains source bytes. Procedural,
 layered, animated-property and plugin trees are rejected, rather than flattened
 to the first attribute. Legacy bracketed 8.x files are not supported. No plugin,
 MFC code or SDK runtime is loaded.

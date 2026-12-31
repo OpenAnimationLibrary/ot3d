@@ -25,9 +25,47 @@ void reject(const std::string &source) {
   }
   throw std::runtime_error("invalid material accepted");
 }
+void testDiffuseFalloff() {
+  // Technical Reference p. 16. 300% is a typical value, not an upper limit.
+  const otam::Vec3 n{{0, 0, 1}};
+  const otam::Color white{{1, 1, 1}};
+  const auto light = otam::SurfaceLight{};
+  for (double percent : {0., 100., 200., 300., 450.}) {
+    const auto source = material("DiffuseFalloff=" + std::to_string(percent));
+    const auto s      = otam::parseMaterial(source).surface;
+    near(s.diffuseFalloff, percent / 100);
+    near(otam::shadeSurface(s, white, n, n, {light}, 0, 1)[0],
+         percent > 100 ? 100 / percent : 1);
+  }
+  reject(material("DiffuseFalloff=-1"));
+  reject(material("DiffuseFalloff=inf"));
+  reject(material("DiffuseFalloff=1e500"));
+}
+void testUnsetAttributes() {
+  // Technical Reference pp. 14–15. Both record forms leave the property unset.
+  const auto source = material(
+      "DiffuseFalloff= Not Set \nAmbiance=25\nRefraction=Not Set\n"
+      "Glow=Not Set\nRoughness=Not Set\nRadiance=Not Set\n"
+      "<SpecularIntensity>Value=Not Set</SpecularIntensity>\n"
+      "<Transparency>Value=Not Set</Transparency>");
+  const auto m = otam::parseMaterial(source);
+  check(m.source == source && m.unsupported.empty() && !m.surface.glow,
+        "unset attributes changed the source or activated an effect");
+  near(m.surface.diffuseFalloff, 1);
+  near(m.surface.specularIntensity, 1);
+  near(m.surface.refraction, 1);
+  near(m.surface.radiance, 1);
+  near(m.surface.transparency, 0);
+  near(m.surface.ambiance, .25);
+  reject(material("Transparency=Not Set!"));
+  reject(material("Glow=Unknown"));
+  reject(material("Ambiance=Not Set\n<Ambiance>Value=25</Ambiance>"));
+}
 }  // namespace
 int main() {
   try {
+    testDiffuseFalloff();
+    testUnsetAttributes();
     auto m = otam::parseMaterial(material(
         "DiffuseColor=64 32 255\nAmbianceColor=0 255 0\nAmbiance=25\n"
         "AmbianceBlend=50\nDiffuseFalloff=75\nSpecularColor=255 255 255\n"
