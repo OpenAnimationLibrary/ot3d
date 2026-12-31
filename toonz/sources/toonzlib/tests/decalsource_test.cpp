@@ -3,6 +3,7 @@
 #include "toonz/decalsource.h"
 #include "toonz/imagemanager.h"
 #include "toonz/sceneproperties.h"
+#include "toonz/stageplayer.h"
 #include "toonz/svglevelloader.h"
 #include "toonz/toonzscene.h"
 #include "toonz/tstageobject.h"
@@ -17,6 +18,7 @@
 #include "tlevel_io.h"
 #include "tnzimage.h"
 #include "toutputproperties.h"
+#include "trasterfx.h"
 #include "trasterimage.h"
 #include "trenderer.h"
 #include "tstream.h"
@@ -512,6 +514,124 @@ void checkLayerPlayback(const QTemporaryDir &temp) {
         "scene lost layer settings or active position");
 }
 
+void checkTimedArtwork(const QTemporaryDir &temp) {
+  using State = DecalExposure::State;
+  ToonzScene scene;
+  auto &sheet        = *scene.getTopXsheet();
+  const auto drawing = [&](const wchar_t *name, const char *file) {
+    TXshSimpleLevelP level = new TXshSimpleLevel(name);
+    level->setScene(&scene);
+    level->setType(PLI_XSHLEVEL);
+    level->setPath(TFilePath(temp.filePath(file)));
+    level->setPalette(new TPalette);
+    TVectorImageP image(new TVectorImage);
+    image->setPalette(level->getPalette());
+    image->addStroke(new TStroke({{0, 0, 1}, {5, 0, 1}, {10, 0, 1}}), false);
+    image->getStroke(0)->setStyle(1);
+    level->setFrame(1, image);
+    return TXshCell(level.getPointer(), 1);
+  };
+  const auto face  = drawing(L"Face", "face.pli");
+  const auto teeth = drawing(L"Teeth", "teeth.pli");
+  face.getSimpleLevel()->setFrame(2, TVectorImageP(new TVectorImage));
+  for (int row = 0; row < 30; ++row) {
+    if (row != 9)
+      check(sheet.setCell(row, 0, row == 10 ? TXshCell(face.m_level, 2) : face),
+            "expose face with a gap and a different drawing");
+    check(sheet.setCell(row, 1, teeth), "hold companion artwork");
+  }
+  auto *owner = sheet.getColumn(0)->getLevelColumn();
+  auto *art   = sheet.getColumn(1)->getLevelColumn();
+  auto smile  = VectorAction::forDrawing(TVectorImageP(face.getImage(false)));
+  smile.setKeys(0, {{{0, 0}, {0, 1}}});
+  VectorActionBinding binding{face.m_level, face.m_frameId,
+                              TFilePath("smile.vact"), 4,
+                              std::make_shared<VectorAction>(smile)};
+  binding.position            = 0;
+  binding.playback.loopFrames = 12;
+  binding.others.push_back(
+      {TFilePath("blink.vact"), 0, std::make_shared<VectorAction>(smile)});
+  owner->setVectorAction(binding);
+  binding       = owner->getVectorAction();
+  const auto id = binding.instanceId;
+  check(!id.isNull() && id != binding.others.front().instanceId,
+        "Action instances need distinct identities");
+  art->setActionArtwork(
+      {DecalSource::bind(sheet, 0), id, teeth.m_level, teeth.m_frameId, 3, 6});
+  const auto decal = DecalSource::bind(sheet, 1);
+  const TRenderSettings settings;
+  Stage::Player player;
+  player.m_xsh       = &sheet;
+  player.m_sl        = teeth.getSimpleLevel();
+  player.m_fid       = teeth.m_frameId;
+  const auto visible = [&](double row, bool expected) {
+    player.m_column = decal.columnIndex(sheet);
+    player.m_frame  = int(row);
+    check(bool(player.image()) == expected &&
+              !art->getFx()->getAlias(row, settings).empty() == expected,
+          "Viewer and render cache disagree with artwork timing");
+    check(art->actionArtworkVisible(teeth, row) == expected &&
+              decal.resolve(sheet, row).state ==
+                  (expected ? State::Ready : State::Blank),
+          "companion and decal missed the owning Action's timing");
+  };
+  // The UI counts from one. Smile starts on frame 5, with 10 and 11 excluded.
+  for (int frame = 1; frame <= 30; ++frame)
+    visible(frame - 1,
+            frame == 8 || frame == 9 || (frame >= 20 && frame <= 23));
+  visible(22.75, true);
+  visible(23, false);
+  player.m_isEditingLevel = true;
+  check(bool(player.image()), "hidden artwork cannot be edited in Level mode");
+  player.m_isEditingLevel = false;
+
+  binding.setLayers(binding.layers(), 1);
+  owner->setVectorAction(binding);
+  visible(7, true);
+  binding.playback.solo = true;
+  owner->setVectorAction(binding);
+  visible(7, false);
+  binding.playback.solo = false;
+  auto &layer           = binding.others.front();
+  layer.playback.mute   = true;
+  owner->setVectorAction(binding);
+  visible(7, false);
+  layer.playback.mute      = false;
+  layer.playback.influence = 0;
+  owner->setVectorAction(binding);
+  visible(7, false);
+  layer.playback.influence = 0.5;
+  layer.startRow           = 6;
+  binding.position = 0;  // Move Blink ahead of Smile without changing targets.
+  owner->setVectorAction(binding);
+  for (int frame = 1; frame <= 30; ++frame)
+    visible(frame - 1,
+            frame == 12 || frame == 13 || (frame >= 22 && frame <= 25));
+
+  sheet.moveColumn(0, 1);
+  visible(11, true);
+  const auto restored =
+      reopenSheet(&sheet, TFilePath(temp.filePath("teeth.xml")));
+  auto *saved     = restored->getColumn(0)->getLevelColumn();
+  const auto link = saved->getActionArtwork();
+  check(link.instanceId == id && link.owner.columnIndex(*restored) == 1 &&
+            link.first == 3 && link.last == 6 &&
+            saved->actionArtworkVisible(restored->getCell(11, 0), 11) &&
+            !saved->actionArtworkVisible(restored->getCell(13, 0), 13),
+        "reopening lost a link to an inactive layer after moving its column");
+  owner->setVectorAction({});
+  visible(11, false);
+  owner->setVectorAction(binding);
+  visible(11, true);
+  sheet.removeColumn(1);
+  check(sheet.setCell(11, 1, face), "replace the owner column");
+  sheet.getColumn(1)->getLevelColumn()->setVectorAction(binding);
+  visible(11, false);
+  art->setActionArtwork({});
+  visible(11, true);
+  check(sheet.getCell(11, 0) == teeth, "visibility edits replaced the artwork");
+}
+
 void checkVectorAction(const QTemporaryDir &temp) {
   ToonzScene scene;
   auto *sheet = scene.getTopXsheet();
@@ -573,6 +693,7 @@ int main(int argc, char **argv) {
     checkManager(temp);
     checkPointIdentities(temp);
     checkLayerPlayback(temp);
+    checkTimedArtwork(temp);
     checkVectorAction(temp);
     checkDecalManager();
     checkVectorActions(temp);

@@ -40,6 +40,7 @@
 #include <algorithm>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 
 namespace {
@@ -78,6 +79,48 @@ double estimateBytes(const TVectorImageP &drawing,
 
 enum class Output { Bake, Artwork, ParentedArtwork };
 
+struct ArtworkRange {
+  int first, last;
+};
+
+// Timing belongs to the companion. Detaching it must still work if the
+// original layer or column has disappeared, and must leave parenting intact.
+class DetachTimingUndo final : public TUndo {
+  VectorActionsHandles m_handles;
+  ToonzScene *m_scene;
+  TXsheetP m_sheet;
+  TXshLevelColumnP m_column;
+  VectorActionArtwork m_link;
+
+  void apply(const VectorActionArtwork &link) const {
+    const int index = m_column->getIndex();
+    if (m_handles.scene->getScene() != m_scene || index < 0 ||
+        m_sheet->getColumn(index) != m_column.getPointer())
+      return;
+    m_column->setActionArtwork(link);
+    m_handles.scene->notifySceneChanged();
+    if (m_sheet.getPointer() == m_handles.sheet->getXsheet())
+      m_handles.sheet->notifyXsheetChanged();
+  }
+
+public:
+  DetachTimingUndo(const VectorActionsHandles &handles, TXshLevelColumn *column)
+      : m_handles(handles)
+      , m_scene(handles.scene->getScene())
+      , m_sheet(column->getXsheet())
+      , m_column(column)
+      , m_link(column->getActionArtwork()) {}
+  void undo() const override { apply(m_link); }
+  void redo() const override { apply({}); }
+  QString getHistoryString() override {
+    return QObject::tr("Detach Artwork Timing");
+  }
+  int getHistoryType() override { return HistoryType::Xsheet; }
+  int getSize() const override {
+    return int(sizeof(*this) + m_link.owner.identity.size());
+  }
+};
+
 // Append a separate column. Only baked poses are hidden, so the composite
 // stays unchanged until the animator draws on the new artwork level.
 class NewLevelUndo final : public TUndo {
@@ -101,7 +144,8 @@ class NewLevelUndo final : public TUndo {
 public:
   NewLevelUndo(const VectorActionsHandles &handles, TXshLevelColumn *column,
                const TXshCell &cell, const std::vector<int> &rows,
-               const TImageP &source, int size, Output kind)
+               const TImageP &source, int size, Output kind,
+               const std::optional<ArtworkRange> &timing)
       : m_handles(handles)
       , m_scene(handles.scene->getScene())
       , m_sheet(column->getXsheet())
@@ -129,6 +173,18 @@ public:
       for (int row : rows)
         if (!m_output->setCell(row, TXshCell(m_level.getPointer(), 1)))
           throw TException("Could not expose the companion drawing.");
+      if (timing) {
+        const auto action = column->getVectorAction();
+        if (!action.matches(cell) || action.instanceId.isNull() ||
+            column->getActionArtwork().level)
+          throw TException("The source Action is unavailable for timing.");
+        auto owner = DecalSource::bind(*m_sheet, column->getIndex());
+        if (owner.identity.empty())
+          throw TException("Could not link the source column.");
+        m_output->setActionArtwork({owner, action.instanceId,
+                                    m_level.getPointer(), TFrameId(1),
+                                    timing->first, timing->last});
+      }
       return;
     }
     for (int row : rows) {
@@ -219,6 +275,9 @@ class VectorActions final : public QWidget {
   QPushButton *m_create   = new QPushButton(tr("New Action…"), this);
   QPushButton *m_artwork  = new QPushButton(tr("Companion Artwork…"), this);
   QLabel *m_status        = new QLabel(this);
+  QLabel *m_timing        = new QLabel(this);
+  QPushButton *m_detach   = new QPushButton(tr("Detach Timing"), this);
+  TXshLevelColumnP m_timedColumn;
   TXshLevelColumnP m_column;
   TXshCell m_cell;
   int m_row                = -1;
@@ -243,11 +302,51 @@ class VectorActions final : public QWidget {
            m_column->getVectorAction().revision == m_revision;
   }
 
+  bool canDetach() const {
+    return m_timedColumn && currentColumn() == m_timedColumn.getPointer() &&
+           !m_timedColumn->isLocked() && !m_handles.frame->isPlaying() &&
+           !m_handles.frame->isEditingLevel() &&
+           m_timedColumn->getActionArtwork().level;
+  }
+
+  void refreshTiming() {
+    const auto link =
+        m_column ? m_column->getActionArtwork() : VectorActionArtwork{};
+    m_timedColumn = link.level ? m_column.getPointer() : nullptr;
+    m_detach->setVisible(bool(m_timedColumn));
+    m_timing->setVisible(bool(m_timedColumn));
+    m_detach->setEnabled(canDetach());
+    if (!m_timedColumn) return;
+    auto *sheet     = m_column->getXsheet();
+    const int index = link.owner.columnIndex(*sheet);
+    if (index >= 0) {
+      auto *source = sheet->getColumn(index)->getLevelColumn();
+      for (const auto &layer : source->getVectorAction().layers()) {
+        if (layer.instanceId != link.instanceId) continue;
+        const auto name = QFileInfo(layer.path.getQString()).fileName();
+        auto message    = tr("Col %1 / %2 / Action frames %3–%4")
+                           .arg(index + 1)
+                           .arg(name.isEmpty() ? tr("Embedded") : name)
+                           .arg(link.first + 1)
+                           .arg(link.last + 1);
+        if (!m_column->actionArtworkVisible(m_cell, m_row))
+          message += tr(" (hidden on this frame)");
+        m_timing->setText(message);
+        return;
+      }
+    }
+    m_timing->setText(
+        tr("Source Action missing. Detach timing to show the artwork on every "
+           "exposure."));
+  }
+
   void refresh() {
     if (!isVisible()) return;
     m_row    = m_handles.frame->getFrame();
     m_column = currentColumn();
     m_cell   = m_column ? m_column->getCell(m_row) : TXshCell();
+    // Even a gap in the companion column should allow timing recovery.
+    refreshTiming();
     if (!m_cell.m_level || m_cell.m_level->getType() != PLI_XSHLEVEL) {
       m_column = nullptr;
       m_cell   = TXshCell();
@@ -320,7 +419,7 @@ class VectorActions final : public QWidget {
       note = tr("Return to the Xsheet to edit Actions.");
     else if (m_column && m_column->isLocked())
       note = tr("This column is locked.");
-    else if (m_column && !bound)
+    else if (m_column && !bound && !m_timedColumn)
       note =
           binding.action
               ? tr("The Actions in this column belong to a different drawing.")
@@ -381,20 +480,26 @@ class VectorActions final : public QWidget {
     m_handles.editPoints();
   }
 
-  std::vector<int> exposures() const {
+  std::vector<int> exposures(bool visibleOnly = false) const {
     std::vector<int> rows;
     int first, last;
     if (m_column->getRange(first, last))
       for (int row = first; row <= last; ++row)
-        if (m_column->getCell(row) == m_cell) rows.push_back(row);
+        if (m_column->getCell(row) == m_cell &&
+            (!visibleOnly || m_column->actionArtworkVisible(m_cell, row)))
+          rows.push_back(row);
     return rows;
   }
 
   void newLevel(Output kind) {
     if (!editable() || !m_column->getVectorAction().matches(m_cell)) return;
-    auto rows = exposures();
-    if (rows.empty()) return;
     const bool bake = kind == Output::Bake;
+    auto rows       = exposures(bake);
+    if (rows.empty()) {
+      m_status->setText(tr("There are no visible exposures to bake."));
+      return;
+    }
+    std::optional<ArtworkRange> timing;
     if (!bake) {
       const auto column   = m_column;
       const auto revision = m_revision;
@@ -403,22 +508,47 @@ class VectorActions final : public QWidget {
       dialog.setObjectName("companionDialog");
       dialog.setWindowTitle(tr("Companion Artwork"));
       QFormLayout form(&dialog);
-      QLabel note(
-          tr("Create one blank vector drawing on the matching exposures in "
-             "this range. The exposure timing is copied once. Later changes to "
-             "the Action will not retime the artwork."));
+      const auto action = column->getVectorAction();
+      const bool canLink =
+          !column->getActionArtwork().level && !action.instanceId.isNull();
+      QCheckBox linked(tr("Follow Action timing"));
+      linked.setObjectName("artworkTiming");
+      linked.setEnabled(canLink);
+      if (canLink) form.addRow(&linked);
+      QLabel note, firstLabel, lastLabel;
       note.setWordWrap(true);
       form.addRow(&note);
       QSpinBox start, end;
       start.setObjectName("artworkStart");
       end.setObjectName("artworkEnd");
-      start.setRange(rows.front() + 1, rows.back() + 1);
-      end.setRange(start.minimum(), start.maximum());
-      end.setValue(end.maximum());
+      const auto setRange = [&](bool active) {
+        note.setText(
+            active
+                ? tr("Hold one drawing on all matching exposures and show it "
+                     "during these frames of the active Action. Visibility "
+                     "follows its start, loop, mute and solo settings.")
+                : tr("Create one blank vector drawing on the matching "
+                     "exposures in this scene range. Later changes to the "
+                     "Action will not retime it."));
+        firstLabel.setText(active ? tr("First Action Frame")
+                                  : tr("First Frame"));
+        lastLabel.setText(active ? tr("Last Action Frame") : tr("Last Frame"));
+        const int first    = active ? 1 : rows.front() + 1;
+        const int last     = active ? DecalLayer::MaxRow + 1 : rows.back() + 1;
+        const int duration = action.playback.loopFrames
+                                 ? action.playback.loopFrames
+                                 : rows.back() + 1 - action.startRow;
+        start.setRange(first, last);
+        start.setValue(first);
+        end.setRange(first, last);
+        end.setValue(active ? std::clamp(duration, 1, last) : last);
+      };
+      setRange(false);
+      connect(&linked, &QCheckBox::toggled, &dialog, setRange);
       connect(&start, qOverload<int>(&QSpinBox::valueChanged), &end,
               &QSpinBox::setMinimum);
-      form.addRow(tr("First Frame"), &start);
-      form.addRow(tr("Last Frame"), &end);
+      form.addRow(&firstLabel, &start);
+      form.addRow(&lastLabel, &end);
       QCheckBox follow(tr("Follow source column transforms"));
       follow.setObjectName("artworkFollow");
       follow.setChecked(true);
@@ -435,14 +565,19 @@ class VectorActions final : public QWidget {
           rows != exposures())
         return;
       kind = follow.isChecked() ? Output::ParentedArtwork : Output::Artwork;
-      const auto first =
-          std::lower_bound(rows.begin(), rows.end(), start.value() - 1);
-      const auto last = std::upper_bound(first, rows.end(), end.value() - 1);
-      rows            = std::vector<int>(first, last);
-      if (rows.empty()) {
-        m_status->setText(
-            tr("This range contains no exposures of the drawing."));
-        return;
+      if (linked.isChecked()) {
+        if (!canLink || column->getActionArtwork().level) return;
+        timing = ArtworkRange{start.value() - 1, end.value() - 1};
+      } else {
+        const auto first =
+            std::lower_bound(rows.begin(), rows.end(), start.value() - 1);
+        const auto last = std::upper_bound(first, rows.end(), end.value() - 1);
+        rows            = std::vector<int>(first, last);
+        if (rows.empty()) {
+          m_status->setText(
+              tr("This range contains no exposures of the drawing."));
+          return;
+        }
       }
     }
     try {
@@ -470,12 +605,12 @@ class VectorActions final : public QWidget {
             !editable() || m_column != column || m_row != row ||
             m_revision != revision || m_cell.getImage(false) != source)
           return;
-        if (rows != exposures()) return;
+        if (rows != exposures(true)) return;
       }
       constexpr int limit = (std::numeric_limits<int>::max)();
       auto undo           = std::make_unique<NewLevelUndo>(
           m_handles, m_column.getPointer(), m_cell, rows, source,
-          int(std::min<double>(bytes, limit)), kind);
+          int(std::min<double>(bytes, limit)), kind, timing);
       if (!undo->insert())
         throw TException("Could not add the new vector column to this scene.");
       TUndoManager::manager()->add(undo.release());
@@ -486,7 +621,24 @@ class VectorActions final : public QWidget {
                               .arg(count));
       } else {
         m_handles.column->setColumnIndex(count - 1);
-        m_handles.frame->setFrame(rows.front());
+        int first = rows.front();
+        if (timing) {
+          auto *output = currentColumn();
+          if (!output) return;
+          const auto exposed =
+              std::find_if(rows.begin(), rows.end(), [output](int row) {
+                return output->actionArtworkVisible(output->getCell(row), row);
+              });
+          if (exposed == rows.end()) {
+            m_handles.frame->setFrame(first);
+            m_status->setText(
+                tr("No exposure is currently visible. Edit the drawing in "
+                   "Level mode or change the source Action timing."));
+            return;
+          }
+          first = *exposed;
+        }
+        m_handles.frame->setFrame(first);
         m_status->setText(
             tr("Draw on the new companion level in column %1.").arg(count));
       }
@@ -503,6 +655,7 @@ class VectorActions final : public QWidget {
   }
   void hideEvent(QHideEvent *event) override {
     m_column = nullptr;
+    m_timedColumn = nullptr;
     m_cell   = TXshCell();
     QWidget::hideEvent(event);
   }
@@ -519,6 +672,24 @@ public:
     top->addWidget(m_target, 1);
     top->addWidget(m_menu);
     layout->addLayout(top);
+    auto *timing = new QHBoxLayout;
+    m_timing->setObjectName("actionTimingStatus");
+    m_timing->setTextFormat(Qt::PlainText);
+    m_timing->setWordWrap(true);
+    m_detach->setObjectName("actionDetachTiming");
+    m_detach->setToolTip(
+        tr("Show this drawing on all its exposures. Keep the artwork and "
+           "column parenting."));
+    timing->addWidget(m_timing, 1);
+    timing->addWidget(m_detach);
+    layout->addLayout(timing);
+    connect(m_detach, &QPushButton::clicked, this, [this] {
+      if (!canDetach()) return;
+      auto undo = std::make_unique<DetachTimingUndo>(
+          m_handles, m_timedColumn.getPointer());
+      undo->redo();
+      TUndoManager::manager()->add(undo.release());
+    });
     auto *modes = new QHBoxLayout;
     m_base->setObjectName("actionBase");
     m_base->setToolTip(

@@ -585,6 +585,7 @@ void addVectorActionMenu(QMenu &menu, TXsheet *xsheet, int row, int index) {
           // The immutable snapshot is shared until edited. Give the copy its
           // own file so automatic saves never overwrite the source layer.
           binding.others   = binding.layers();
+          binding.instanceId = QUuid::createUuid();
           binding.position = -1;
           binding.path     = TFilePath(path);
           binding.startRow = target.row;

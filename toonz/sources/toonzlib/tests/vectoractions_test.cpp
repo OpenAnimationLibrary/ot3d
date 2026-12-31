@@ -20,6 +20,7 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QDialog>
+#include <QLabel>
 #include <QSpinBox>
 #include <QTimer>
 #include <QPushButton>
@@ -176,7 +177,7 @@ void checkVectorActions(const QTemporaryDir &temp) {
               cast->getLevel(start.m_level->getName()) ==
                   start.m_level.getPointer(),
           "undo/redo did not restore the same baked level");
-  auto companion = [&](int first, int last, bool parent) {
+  auto companion = [&](int first, int last, bool parent, int localLength = 0) {
     auto *create = button("actionArtwork");
     require(create->isEnabled(), "artwork button unavailable");
     QTimer::singleShot(0, panel.get(), [=, owner = panel.get()] {
@@ -185,7 +186,14 @@ void checkVectorActions(const QTemporaryDir &temp) {
       auto *start  = dialog->findChild<QSpinBox *>("artworkStart");
       auto *end    = dialog->findChild<QSpinBox *>("artworkEnd");
       auto *follow = dialog->findChild<QCheckBox *>("artworkFollow");
-      if (!start || !end || !follow) return dialog->reject();
+      auto *timing = dialog->findChild<QCheckBox *>("artworkTiming");
+      if (!start || !end || !follow || !timing || timing->isChecked())
+        return dialog->reject();
+      if (localLength) {
+        timing->setChecked(true);
+        if (start->value() != 1 || end->value() != localLength)
+          return dialog->reject();
+      }
       start->setValue(first);
       end->setValue(last);
       follow->setChecked(parent);
@@ -222,5 +230,91 @@ void checkVectorActions(const QTemporaryDir &temp) {
               frames.getFrame() == 2 &&
               sheet->getStageObject(id)->getParent() == TStageObjectId::TableId,
           "single-frame or unparented companion ignored its settings");
+  require(!sheet->getColumn(3)->getLevelColumn()->getActionArtwork().level &&
+              undo->undo(),
+          "ordinary companion unexpectedly followed Action timing");
+  companion(2, 2, false, 2);
+  require(sheet->getColumnCount() == 4 &&
+              sheet->getCell(0, 3) == sheet->getCell(2, 3) && undo->undo(),
+          "non-looping Action duration or exposure coverage incorrect");
+
+  auto owner                = column->getVectorAction();
+  owner.startRow            = 2;
+  owner.playback.loopFrames = 4;
+  column->setVectorAction(owner);
+  sheets.notifyXsheetChanged();
+  companion(1, 1, true, 4);
+  const auto linked = sheet->getCell(2, 3);
+  require(!linked.isEmpty() && frames.getFrame() == 2 &&
+              sheet->getCell(0, 3) == linked &&
+              sheet->getCell(1, 3).isEmpty() && sheet->getCell(3, 3).isEmpty(),
+          "timed artwork did not retain matching exposures or select a visible "
+          "frame");
+  auto *timed     = sheet->getColumn(3)->getLevelColumn();
+  auto *detach    = button("actionDetachTiming");
+  const auto link = timed->getActionArtwork();
+  require(link.instanceId == owner.instanceId && link.first == 0 &&
+              link.last == 0 && link.owner.columnIndex(*sheet) == 0 &&
+              link.level == linked.m_level && link.fid == linked.m_frameId &&
+              !timed->actionArtworkVisible(linked, 0) &&
+              timed->actionArtworkVisible(linked, 2) && detach->isVisible() &&
+              undo->undo() && undo->redo() &&
+              timed->getActionArtwork().instanceId == link.instanceId,
+          "timing, visibility or companion undo/redo lost the active instance");
+  columns.setColumnIndex(3);
+  owner.startRow = 0;
+  column->setVectorAction(owner);
+  require(timed->actionArtworkVisible(linked, 0) &&
+              !timed->actionArtworkVisible(linked, 2),
+          "retiming the owner did not move the artwork");
+  TVectorImageP artworkImage(linked.getImage(true));
+  artworkImage->addStroke(new TStroke({{0, 0, 1}, {5, 0, 1}, {10, 0, 1}}),
+                          false);
+  artworkImage->getStroke(0)->setStyle(1);
+  auto local = VectorAction::forDrawing(artworkImage);
+  local.setKeys(0, {{{0, 0}, TPointD(3, 0)}});
+  timed->setVectorAction({linked.m_level, linked.m_frameId,
+                          TFilePath("local.vact"), 0,
+                          std::make_shared<VectorAction>(local)});
+  sheets.notifyXsheetChanged();
+  bool chainBlocked = false;
+  QTimer::singleShot(0, panel.get(), [&chainBlocked, widget = panel.get()] {
+    auto *dialog = widget->findChild<QDialog *>("companionDialog");
+    if (!dialog) return;
+    chainBlocked = !dialog->findChild<QCheckBox *>("artworkTiming");
+    dialog->reject();
+  });
+  button("actionArtwork")->click();
+  require(chainBlocked, "a linked drawing could create a timing chain");
+  button("actionBake")->click();
+  require(sheet->getColumnCount() == 5 && !sheet->getCell(0, 4).isEmpty() &&
+              sheet->getCell(2, 4).isEmpty() && undo->undo(),
+          "baking a timed drawing exposed hidden frames");
+
+  timed->lock(true);
+  sheets.notifyXsheetChanged();
+  require(!detach->isEnabled(), "locked artwork allowed timing edits");
+  timed->lock(false);
+  frames.setPlaying(true);
+  require(!detach->isEnabled(), "playback allowed timing edits");
+  frames.setPlaying(false);
+  sheet->removeColumn(0);
+  columns.setColumnIndex(2);
+  frames.setFrame(1);  // a gap in this companion
+  sheets.notifyXsheetChanged();
+  auto *status = panel->findChild<QLabel *>("actionTimingStatus");
+  require(status && status->isVisible() && !status->text().isEmpty() &&
+              detach->isVisible() && detach->isEnabled() &&
+              !timed->actionArtworkVisible(linked, 0),
+          "lost source left no recovery control");
+  detach->click();
+  require(!timed->getActionArtwork().level &&
+              timed->actionArtworkVisible(linked, 0) && !detach->isVisible() &&
+              undo->undo() &&
+              timed->getActionArtwork().instanceId == link.instanceId &&
+              !timed->actionArtworkVisible(linked, 0) && undo->redo() &&
+              !timed->getActionArtwork().level &&
+              timed->getVectorAction().action && sheet->getCell(0, 2) == linked,
+          "detach or undo changed the artwork or local Action");
   undo->reset();
 }
