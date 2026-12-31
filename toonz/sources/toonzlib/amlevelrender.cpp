@@ -1270,7 +1270,11 @@ public:
     // Near-plane clipping can drop a face or emit two from the same source.
     std::vector<otam::Color> unlitColors;
     std::vector<std::size_t> sourceFaces;
-    if (sampleLights) {
+    const bool retainFill =
+        lighting && !lighting->preserveDefaultLighting && !smoothLighting &&
+        !hasEnvironment &&
+        (lighting->ambient > 0 || lighting->includeDefaultLighting);
+    if (sampleLights || retainFill) {
       unlitColors.reserve(mesh.triangles.size());
       for (const auto &t : mesh.triangles) unlitColors.push_back(t.color);
     }
@@ -1327,8 +1331,9 @@ public:
         orbit ? otam::multiply(m_camera.imageToStage, otam::inverse(cameraPose))
               : otam::identity();
     if (perspective)
-      mesh = otam::projected(mesh, cameraPose, m_camera.imageToStage, 1000, 1,
-                             sampleLights ? &sourceFaces : nullptr);
+      mesh = otam::projected(
+          mesh, cameraPose, m_camera.imageToStage, 1000, 1,
+          (sampleLights || retainFill) ? &sourceFaces : nullptr);
     auto scene        = std::make_shared<otglb::RenderScene>();
     scene->paint      = mesh.paint;
     scene->warnings   = mesh.warnings;
@@ -1440,6 +1445,20 @@ public:
         scene->triangles.back().uv = otam::atlasUV(mesh.paint->layout, t);
       scene->triangles.back().toonSurface  = true;
       scene->triangles.back().illumination = t.illumination;
+      if (lighting && !lighting->preserveDefaultLighting) {
+        auto &ambient = scene->triangles.back().ambient;
+        ambient       = {};
+        if (retainFill) {
+          const auto i = scene->triangles.size() - 1;
+          const auto &color =
+              unlitColors.at(perspective ? sourceFaces.at(i) : i);
+          const double fill =
+              lighting->ambient + (lighting->includeDefaultLighting ? 1. : 0.);
+          for (int k = 0; k < 3; ++k)
+            ambient[k] =
+                float(otglb::srgbToLinear(color[k]) * fill * lighting->master);
+        }
+      }
     }
     if (mesh.paint || translucent || !assigned.empty() || smoothLighting ||
         hasEnvironment || sampleLights) {
@@ -1619,6 +1638,14 @@ public:
           result.local        = {{otglb::srgbToLinear(color[0]),
                                   otglb::srgbToLinear(color[1]),
                                   otglb::srgbToLinear(color[2])}};
+          const double fill =
+              useRig ? (rig.ambient + (rig.includeDefaultLighting
+                                           ? (smoothLighting ? .2 : 1.)
+                                           : 0.)) *
+                           rig.master
+                     : .2;
+          for (int k = 0; k < 3; ++k)
+            result.ambient[k] = float(otglb::srgbToLinear(diffuse[k]) * fill);
           result.illumination = illumination;
           result.alpha        = sample.opacity;
           return result;
@@ -1657,6 +1684,17 @@ public:
         otglb::SurfaceSample result;
         result.local   = color;
         result.diffuse = albedo;
+        // Ambiance is self illumination. Only the scene fill and diffuse IBL
+        // respond to ambient visibility, independent of the specular lobe.
+        const double fill =
+            sample.binding < 0 && !useRig
+                ? (smoothLighting ? .2 : 1.)
+                : (rig.ambient +
+                   (sample.binding < 0 && rig.includeDefaultLighting
+                        ? (smoothLighting ? .2 : 1.)
+                        : 0.)) *
+                      rig.master;
+        for (int k = 0; k < 3; ++k) result.ambient[k] = float(albedo[k] * fill);
         result.normal  = normal;
         result.view    = view;
         for (auto &component : result.view) component *= vl;

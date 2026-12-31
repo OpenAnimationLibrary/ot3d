@@ -626,6 +626,23 @@ RenderScene prepareRender(const Asset &asset, const RenderOptions &o,
             out.bounds[2] = std::max(out.bounds[2], v.x);
             out.bounds[3] = std::max(out.bounds[3], v.y);
           }
+          // Retain only the diffuse fill for contact shading. The rest of a
+          // headlight follows the normal and is direct illumination.
+          if (o.useLightingRig && !o.lighting.preserveDefaultLighting) {
+            const double fill =
+                o.lighting.ambient + (o.lighting.includeDefaultLighting
+                                          ? (o.headlight ? .2 : 1.)
+                                          : 0.);
+            for (int k = 0; k < 3; ++k)
+              triangle.ambient[k] =
+                  float(srgbToLinear(o.materialColors ? base[k] : .75f) * fill *
+                        o.lighting.master);
+          } else if (o.headlight) {
+            for (int k = 0; k < 3; ++k)
+              triangle.ambient[k] = o.materialColors
+                                        ? .2f * srgbToLinear(base[k])
+                                        : srgbToLinear(.2f);
+          }
           triangle.toonSurface  = true;
           triangle.illumination = lineIllumination;
           out.triangles.push_back(triangle);
@@ -731,6 +748,7 @@ RenderScene prepareRender(const Asset &asset, const RenderOptions &o,
           SurfaceSample result;
           result.local  = color;
           result.illumination = lineIllumination;
+          result.ambient      = triangles[index].ambient;
           result.normal = n;
           result.view   = v;
           for (auto &component : result.view) component *= l;
