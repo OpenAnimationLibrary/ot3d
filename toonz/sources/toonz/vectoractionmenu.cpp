@@ -62,6 +62,16 @@ struct Target {
                               app->getCurrentScene(), app->getCurrentXsheet(),
                               label);
   }
+
+  void attach(const QString &path, std::shared_ptr<const VectorAction> action,
+              const QString &label) const {
+    auto previous = column->getVectorAction();
+    VectorActionBinding next{cell.m_level, cell.m_frameId, TFilePath(path), row,
+                             std::move(action)};
+    if (previous.matches(cell)) next.others = previous.layers();
+    change(next, label);
+    TApp::instance()->getCurrentFrame()->setFrame(row);
+  }
 };
 
 bool isActionPath(const QString &path) {
@@ -329,6 +339,33 @@ void editVectorActionLayer(TXshLevelColumn *column, QWidget *parent) {
                             app->getCurrentXsheet(), dialog.windowTitle());
 }
 
+void createVectorAction(TXshLevelColumn *column, int row, QWidget *parent) {
+  if (!column || !column->getXsheet() || row < 0) return;
+  const auto cell = column->getCell(row);
+  if (!cell.m_level || cell.m_level->getType() != PLI_XSHLEVEL) return;
+  const Target target{column->getXsheet(), TXshLevelColumnP(column), cell, row};
+  runCommand(target, [&] {
+    const auto title = QObject::tr("Create Vector Action");
+    const auto suggested =
+        target.path(target.cell.m_level->getPath().withType("vact"));
+    if (!confirmReplace(target, parent, title) || !target.isCurrent()) return;
+    const auto path = chooseSavePath(parent, title, suggested);
+    if (path.isEmpty() || !target.isCurrent()) return;
+    checkActionPath(target, path);
+    const TVectorImageP image(target.cell.getImage(true));
+    if (!image || !image->getStrokeCount())
+      throw TException(
+          QObject::tr("Choose a vector drawing with strokes.").toStdWString());
+    auto action =
+        std::make_shared<const VectorAction>(VectorAction::forDrawing(image));
+    target.cell.getSimpleLevel()->touchFrame(target.cell.m_frameId);
+    const auto bytes = action->write();
+    writeFile(path, bytes);
+    target.attach(path, action, title);
+    enableAutoSave(target.column.getPointer(), path, bytes);
+  });
+}
+
 void addVectorActionMenu(QMenu &menu, TXsheet *xsheet, int row, int index) {
   auto *app = TApp::instance();
   if (!xsheet || !xsheet->getScene() || row < 0 || index < 0 ||
@@ -346,47 +383,13 @@ void addVectorActionMenu(QMenu &menu, TXsheet *xsheet, int row, int index) {
   actions->setEnabled(!column->isLocked());
   auto *parent = menu.parentWidget();
 
-  const auto attach = [target](const QString &path,
-                               std::shared_ptr<const VectorAction> action,
-                               const QString &label) {
-    auto previous = target.column->getVectorAction();
-    VectorActionBinding next{target.cell.m_level, target.cell.m_frameId,
-                             TFilePath(path), target.row, std::move(action)};
-    if (previous.matches(target.cell)) {
-      next.others = previous.layers();
-    }
-    target.change(next, label);
-    TApp::instance()->getCurrentFrame()->setFrame(target.row);
-  };
+  actions->addAction(QObject::tr("Create Action…"), actions, [target, parent] {
+    if (target.isCurrent())
+      createVectorAction(target.column.getPointer(), target.row, parent);
+  });
 
   actions->addAction(
-      QObject::tr("Create Action…"), actions, [target, parent, attach] {
-        runCommand(target, [&] {
-          const auto title = QObject::tr("Create Vector Action");
-          const auto suggested =
-              target.path(target.cell.m_level->getPath().withType("vact"));
-          if (!confirmReplace(target, parent, title) || !target.isCurrent())
-            return;
-          const auto path = chooseSavePath(parent, title, suggested);
-          if (path.isEmpty() || !target.isCurrent()) return;
-          checkActionPath(target, path);
-          const TVectorImageP image(target.cell.getImage(true));
-          if (!image || !image->getStrokeCount())
-            throw TException(
-                QObject::tr("Choose a vector drawing with strokes.")
-                    .toStdWString());
-          auto action = std::make_shared<const VectorAction>(
-              VectorAction::forDrawing(image));
-          target.cell.getSimpleLevel()->touchFrame(target.cell.m_frameId);
-          const auto bytes = action->write();
-          writeFile(path, bytes);
-          attach(path, action, title);
-          enableAutoSave(target.column.getPointer(), path, bytes);
-        });
-      });
-
-  actions->addAction(
-      QObject::tr("Load Action…"), actions, [target, parent, attach] {
+      QObject::tr("Load Action…"), actions, [target, parent] {
         runCommand(target, [&] {
           const auto title = QObject::tr("Load Vector Action");
           if (!confirmReplace(target, parent, title) || !target.isCurrent())
@@ -400,7 +403,7 @@ void addVectorActionMenu(QMenu &menu, TXsheet *xsheet, int row, int index) {
           checkActionPath(target, path);
           auto action =
               readFile(path, TVectorImageP(target.cell.getImage(false)));
-          attach(path, std::move(action), title);
+          target.attach(path, std::move(action), title);
         });
       });
 
