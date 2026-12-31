@@ -41,6 +41,9 @@ DVAPI otam::Matrix amPlasticPlacement(TXsheet *xsheet, int column,
 // Convert a zero-based scene frame to signed seconds relative to the action's
 // start. A negative sample uses the unanimated model.
 DVAPI double amActionTime(TXsheet *xsheet, int startRow, double frame);
+struct AMActionBinding;
+DVAPI double amPlaybackTime(TXsheet *xsheet, const AMActionBinding &binding,
+                            double frame, bool editing = false);
 DVAPI std::shared_ptr<const otam::Model> amModelAt(TXsheet *xsheet, int column,
                                                    double frame);
 // The Sculpt Tool works on the same post-rig CPs as the native Viewer mesh.

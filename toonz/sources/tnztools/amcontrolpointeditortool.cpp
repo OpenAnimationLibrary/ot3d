@@ -170,7 +170,7 @@ public:
 
 bool sameBinding(const AMActionBinding &a, const AMActionBinding &b) {
   return a.level == b.level && a.path == b.path && a.startRow == b.startRow &&
-         a.action == b.action;
+         a.action == b.action && a.playback == b.playback;
 }
 
 class UndoAMPositionKey final : public TUndo {
@@ -387,8 +387,9 @@ class AMControlPointEditor final : public TTool {
   static double keyTime(const Target &target, const AMActionBinding &binding) {
     if (!binding.action || target.row < binding.startRow) return -1;
     try {
-      return otam::canonicalActionTime(
-          amActionTime(target.xsheet, binding.startRow, target.row));
+      const auto seconds =
+          amPlaybackTime(target.xsheet, binding, target.row, true);
+      return seconds < 0 ? -1 : otam::canonicalActionTime(seconds);
     } catch (const std::exception &) {
       return -1;
     }

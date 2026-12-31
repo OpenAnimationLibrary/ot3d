@@ -23,6 +23,17 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QSaveFile>
+#include <QCheckBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QDoubleSpinBox>
+#include <QFormLayout>
+#include <QLabel>
+#include <QPushButton>
+#include <QSpinBox>
+#include "toonz/amlevelrender.h"
+#include <cmath>
+#include <limits>
 
 #include <exception>
 #include <stdexcept>
@@ -224,6 +235,115 @@ void loadAction(const ActionTarget &target, QWidget *parent) {
                name);
 }
 
+void playbackSettings(const ActionTarget &target, QWidget *parent) {
+  const auto original = target.binding();
+  if (!original.action) return;
+  const auto duration     = original.action->duration;
+  const auto frameSeconds = amActionTime(target.xsheet, 0, 1);
+  const auto start        = qlonglong(original.startRow) + 1;
+
+  QDialog dialog(parent);
+  dialog.setWindowTitle(QObject::tr("A:M Action Playback"));
+  auto *form = new QFormLayout(&dialog);
+  QDoubleSpinBox first, last;
+  for (auto *field : {&first, &last}) {
+    field->setDecimals(6);
+    field->setRange(0, duration);
+    field->setSingleStep(frameSeconds);
+    field->setSuffix(QObject::tr(" s"));
+  }
+  QCheckBox follow(QObject::tr("Follow Action end"));
+  QSpinBox span, repeat;
+  span.setRange(0, (std::numeric_limits<int>::max)());
+  span.setSpecialValueText(QObject::tr("Cropped duration"));
+  repeat.setRange(1, (std::numeric_limits<int>::max)());
+  QCheckBox hold(QObject::tr("Hold last frame"));
+  QLabel range;
+  form->addRow(QObject::tr("Crop in"), &first);
+  form->addRow(QObject::tr("Crop out"), &last);
+  form->addRow(&follow);
+  form->addRow(QObject::tr("Scene span (frames)"), &span);
+  form->addRow(QObject::tr("Repeat"), &repeat);
+  form->addRow(&hold);
+  form->addRow(&range);
+  auto *note = new QLabel(QObject::tr(
+      "Each cycle shares the source keys shown in the Function Editor. "
+      "Extend the model exposure through the requested range. "
+      "These settings are saved in the scene."));
+  note->setWordWrap(true);
+  form->addRow(note);
+
+  QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel |
+                           QDialogButtonBox::RestoreDefaults);
+  form->addRow(&buttons);
+  const auto settings = [&] {
+    return otam::ActionPlayback{
+        std::llround(first.value() * otam::ActionTicksPerSecond),
+        follow.isChecked()
+            ? -1
+            : std::llround(last.value() * otam::ActionTicksPerSecond),
+        span.value(), repeat.value(), hold.isChecked()};
+  };
+  const auto update = [&] {
+    const auto p     = settings();
+    const bool valid = p.valid(duration);
+    buttons.button(QDialogButtonBox::Ok)->setEnabled(valid);
+    last.setEnabled(!follow.isChecked());
+    if (!valid) {
+      range.setText(QObject::tr("Crop out must be at or after Crop in."));
+      return;
+    }
+    const auto end = p.cropOut < 0
+                         ? std::llround(duration * otam::ActionTicksPerSecond)
+                         : p.cropOut;
+    const double frames =
+        p.span ? p.span
+               : (end - p.cropIn) / (frameSeconds * otam::ActionTicksPerSecond);
+    range.setText(QObject::tr("Frames %1 to %2 (%3 frames per cycle)")
+                      .arg(start)
+                      .arg(double(start) + frames, 0, 'f', 3)
+                      .arg(frames / p.repeat, 0, 'f', 3));
+  };
+  const auto populate = [&](const otam::ActionPlayback &p) {
+    first.setValue(double(p.cropIn) / otam::ActionTicksPerSecond);
+    last.setValue(p.cropOut < 0
+                      ? duration
+                      : double(p.cropOut) / otam::ActionTicksPerSecond);
+    follow.setChecked(p.cropOut < 0);
+    span.setValue(p.span);
+    repeat.setValue(p.repeat);
+    hold.setChecked(p.holdLast);
+    update();
+  };
+  for (auto *field : {&first, &last})
+    QObject::connect(field, qOverload<double>(&QDoubleSpinBox::valueChanged),
+                     &dialog, update);
+  for (auto *field : {&span, &repeat})
+    QObject::connect(field, qOverload<int>(&QSpinBox::valueChanged), &dialog,
+                     update);
+  QObject::connect(&follow, &QCheckBox::toggled, &dialog, [&](bool checked) {
+    if (checked) last.setValue(duration);
+    update();
+  });
+  QObject::connect(buttons.button(QDialogButtonBox::RestoreDefaults),
+                   &QPushButton::clicked, &dialog, [&] { populate({}); });
+  QObject::connect(&buttons, &QDialogButtonBox::accepted, &dialog,
+                   &QDialog::accept);
+  QObject::connect(&buttons, &QDialogButtonBox::rejected, &dialog,
+                   &QDialog::reject);
+  populate(original.playback);
+  if (dialog.exec() != QDialog::Accepted || !target.isCurrent()) return;
+  auto binding = target.binding();
+  if (binding.action != original.action ||
+      binding.startRow != original.startRow ||
+      !(binding.playback == original.playback) ||
+      settings() == original.playback)
+    return;
+  binding.playback = settings();
+  changeBinding(target, std::move(binding),
+                QObject::tr("Set A:M Action Playback"));
+}
+
 void saveAction(const ActionTarget &target, QWidget *parent) {
   const auto current = target.binding();
   if (!current.action) return;
@@ -300,6 +420,12 @@ void reloadAMActionFromFile(TXshLevelColumn *column, QWidget *parent) {
     otam::validateAction(*source, *model);
     if (otam::writeAction(*source) == otam::writeAction(*current.action))
       return;
+    if (!current.playback.valid(source->duration)) {
+      DVGui::warning(QObject::tr(
+          "The current crop exceeds the new Action duration. Adjust Playback "
+          "Settings before reloading."));
+      return;
+    }
     if (QMessageBox::question(
             parent, QObject::tr("Reload A:M Action"),
             QObject::tr("Replace the attached Action with the keys from %1?")
@@ -315,6 +441,7 @@ void reloadAMActionFromFile(TXshLevelColumn *column, QWidget *parent) {
     auto binding = owner->getAMAction();
     if (binding.action != current.action || binding.path != current.path ||
         binding.startRow != current.startRow ||
+        !(binding.playback == current.playback) ||
         binding.level != current.level || level->editableModel() != model)
       return;
     binding.action = std::move(source);
@@ -391,6 +518,9 @@ void addAMActionMenu(QMenu &menu, TXsheet *xsheet, int row, int column) {
                         actionMenu, [parent, target] {
                           runActionCommand(saveAction, target, parent);
                         });
+  actionMenu->addAction(
+      QObject::tr("Playback Settings..."), actionMenu,
+      [parent, target] { runActionCommand(playbackSettings, target, parent); });
   actionMenu
       ->addAction(QObject::tr("Set Start to This Frame"), actionMenu,
                   [target] {

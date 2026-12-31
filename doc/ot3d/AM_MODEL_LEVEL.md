@@ -239,7 +239,8 @@ failure with stale geometry. Keep original sources and work on scene copies.
    end. The model retains its base pose before the action starts. The action
    follows scene time, so extend the model's exposure over the frames you
    want to see. In a 24 fps scene, an action starting at frame 1 reaches its
-   one-second key at frame 25.
+   one-second key at frame 25. Use **Action > Playback Settings...** to
+   [crop, repeat or retime a column](AM_ACTION_PLAYBACK.md).
 4. Save the scene to retain the attachment, start frame and working copy of
    the animation. Use **Action > Save Action…** to update the external file
    or save a reusable copy. The scene can reopen its working copy if the

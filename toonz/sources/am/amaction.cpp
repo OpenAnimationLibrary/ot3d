@@ -372,6 +372,39 @@ bool isActionTimeAt(double canonicalSeconds, double seconds) {
          canonicalActionTime(seconds) == canonicalSeconds;
 }
 
+bool ActionPlayback::valid(double duration) const {
+  const double ticks = duration * ActionTicksPerSecond;
+  if (!(ticks >= 0 && ticks <= MaxTicks)) return false;
+  const auto last = std::llround(ticks);
+  return span >= 0 && repeat >= 1 && cropIn >= 0 && cropIn <= last &&
+         (cropOut == -1 || (cropOut >= cropIn && cropOut <= last));
+}
+
+double ActionPlayback::sourceTime(double duration, double relativeFrame,
+                                  double fps, bool editing) const {
+  if (!valid(duration) || relativeFrame < 0 || !std::isfinite(relativeFrame) ||
+      !(fps > 0) || !std::isfinite(fps))
+    return -1;
+  if (*this == ActionPlayback{}) return relativeFrame / fps;
+
+  const auto last   = cropOut < 0 ? actionTicks(duration) : cropOut;
+  const auto length = last - cropIn;
+  // In automatic mode compare ticks, including when an integral scene frame
+  // is only representable to the nearest source tick (e.g. 59 fps).
+  const double elapsed =
+      span ? relativeFrame
+           : std::round(relativeFrame / fps * ActionTicksPerSecond);
+  const double extent = span ? span : length;
+  if (elapsed > extent)
+    return holdLast && !editing ? double(last) / ActionTicksPerSecond : -1;
+  if (elapsed == extent) return double(last) / ActionTicksPerSecond;
+
+  // Technical Reference pp. 125–126. Linear Ease over the whole destination
+  // range. Internal cycle boundaries restart, the final boundary plays out.
+  const double phase = std::fmod(elapsed * repeat, extent) / extent;
+  return (cropIn + std::round(phase * length)) / ActionTicksPerSecond;
+}
+
 void validateAction(const Action &action, const Model &model) {
   checkAction(action);
   actionTargets(action, model);

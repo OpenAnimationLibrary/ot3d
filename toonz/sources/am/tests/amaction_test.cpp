@@ -20,6 +20,54 @@ void rejects(Function operation, const char *message) {
   throw std::runtime_error(message);
 }
 
+void testPlayback() {
+  otam::ActionPlayback clip;
+  expect(clip.valid(0) && clip.sourceTime(1, -1, 24) < 0 &&
+             clip.sourceTime(1, 30, 24, true) == 1.25,
+         "default attachment cannot extend the Action");
+
+  // Crop to the middle half second. Two cycles over one scene second
+  // restart halfway through the exposure and end at the last source tick.
+  clip.cropIn  = 33750;
+  clip.cropOut = 101250;
+  clip.repeat  = 2;
+  for (int fps : {24, 30}) {
+    clip.span       = fps;
+    const auto time = [&](double frame) {
+      return clip.sourceTime(1, frame, fps);
+    };
+    expect(time(0) == .25 && time(fps * .25) == .5 && time(fps * .5) == .25 &&
+               time(fps * .75) == .5 && time(fps) == .75 &&
+               time(fps + 1) == .75,
+           "frame range or repeat timing");
+    expect(clip.sourceTime(1, fps * .75, fps, true) == .5 &&
+               clip.sourceTime(1, fps + 1, fps, true) < 0,
+           "source key edit outside clip or wrong cycle");
+    clip.holdLast = false;
+    expect(time(-1) < 0 && time(fps) == .75 && time(fps + .25) < 0,
+           "inactive interval or end frame omitted");
+    clip.holdLast = true;
+  }
+  clip = {33750, -1, 0, 1, false};
+  expect(clip.sourceTime(1, 18, 24) == 1 && clip.sourceTime(1, 19, 24) < 0 &&
+             clip.sourceTime(2, 19, 24) > 1,
+         "automatic range failed to follow duration");
+  clip = {0, 2288, 0, 1, false};
+  expect(clip.sourceTime(1, 1, 59) == 2288.0 / 135000,
+         "rounded scene frame lost the last source tick");
+  clip = {33750, 33750, 0, 4, true};
+  expect(clip.sourceTime(1, 0, 24) == .25 && clip.sourceTime(1, 1, 24) == .25,
+         "zero-length crop failed");
+  for (const auto &invalid : {otam::ActionPlayback{-1, -1},
+                              {0, -2},
+                              {4, 3},
+                              {1, 135001},
+                              {0, -1, -1},
+                              {0, -1, 1, 0}})
+    expect(!invalid.valid(1) && invalid.sourceTime(1, 1, 24) < 0,
+           "invalid playback accepted");
+}
+
 std::string source(std::string channels) {
   return "<ACTIONFILE>\r\nProductVersion=19.5\r\n<ACTIONS><ACTION>\r\n"
          "DefaultModel=Regression\r\nFrames=1:0\r\nPlayRange=0 1:0\r\n"
@@ -34,6 +82,7 @@ std::string source(std::string channels) {
 
 int main() {
   try {
+    testPlayback();
     const auto document = otam::parse(amtest::source);
     const auto &base    = document.models.front();
     auto action         = otam::parseAction(source("2 1 0 0 0 0 1:0 4 2 -1"));

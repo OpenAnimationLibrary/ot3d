@@ -3,6 +3,7 @@
 #ifndef TXSHLEVELCOLUMN_INCLUDED
 #define TXSHLEVELCOLUMN_INCLUDED
 
+#include "amaction.h"
 #include "toonz/decalsource.h"
 #include "toonz/txshcolumn.h"
 #include "toonz/txshlevel.h"
@@ -36,7 +37,6 @@ struct VectorAction;
 struct VectorActionPreview;
 
 namespace otam {
-struct Action;
 struct BoneAnimation;
 struct SculptAction;
 }
@@ -46,6 +46,7 @@ struct AMActionBinding {
   TFilePath path{};
   int startRow = 0;
   std::shared_ptr<const otam::Action> action;
+  otam::ActionPlayback playback;
 };
 
 struct AMBoneBinding {

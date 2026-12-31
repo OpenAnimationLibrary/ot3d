@@ -105,12 +105,24 @@ otam::Matrix amPlasticPlacement(TXsheet *xsheet, int column, double frame) {
   return modelPlacement(xsheet, column, frame, 1.0);
 }
 
-double amActionTime(TXsheet *xsheet, int startRow, double frame) {
+static double actionFrameRate(TXsheet *xsheet) {
   const auto *scene = xsheet ? xsheet->getScene() : nullptr;
   const double fps =
       scene ? scene->getProperties()->getOutputProperties()->getFrameRate()
             : 24.0;
-  return (frame - startRow) / (std::isfinite(fps) && fps > 0 ? fps : 24.0);
+  return std::isfinite(fps) && fps > 0 ? fps : 24.0;
+}
+
+double amActionTime(TXsheet *xsheet, int startRow, double frame) {
+  return (frame - startRow) / actionFrameRate(xsheet);
+}
+
+double amPlaybackTime(TXsheet *xsheet, const AMActionBinding &binding,
+                      double frame, bool editing) {
+  if (!binding.action) return -1;
+  return binding.playback.sourceTime(binding.action->duration,
+                                     frame - binding.startRow,
+                                     actionFrameRate(xsheet), editing);
 }
 
 namespace {
@@ -219,7 +231,7 @@ std::shared_ptr<const otam::Model> amModelAt(TXsheet *xsheet, int column,
   const auto binding = matchingAction(xsheet, column, cell.m_level);
   if (!binding.action) return level->editableModel();
   return level->actionModel(binding.action,
-                            amActionTime(xsheet, binding.startRow, frame));
+                            amPlaybackTime(xsheet, binding, frame));
 }
 
 // Share one immutable sample between patch drawing and sculpt hit testing.
@@ -239,7 +251,7 @@ static std::shared_ptr<const otam::Mesh> sampleAMColumn(
       levelColumn ? levelColumn->getAMSculpt() : AMSculptBinding{};
   return cell.m_level->getAMLevel()->renderMesh(
       int(std::floor(frame)), binding.action,
-      amActionTime(xsheet, binding.startRow, frame), bones,
+      amPlaybackTime(xsheet, binding, frame), bones,
       rig.level == cell.m_level ? rig.animation : nullptr, frame, cagePose,
       &sculpt, posedModel, cagePose != nullptr);
 }
@@ -386,7 +398,7 @@ NativeModelProxyKey nativeModelProxyKey(TXsheet *sheet, int column,
     const auto binding = matchingAction(sheet, column, cell.m_level);
     if (binding.action) {
       key.action     = binding.action;
-      key.actionTime = amActionTime(sheet, binding.startRow, frame);
+      key.actionTime = amPlaybackTime(sheet, binding, frame);
     }
     if (auto *track = sheet->getColumn(column)->getLevelColumn()) {
       const auto rig = track->getAMBones();
