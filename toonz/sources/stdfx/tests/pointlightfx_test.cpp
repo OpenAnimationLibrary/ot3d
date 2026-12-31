@@ -77,6 +77,17 @@ int main(int argc, char **argv) {
     auto *type = pointParam<TIntEnumParam>(light, "lightType");
     checkPoint(type->getValue() == 1, "Point Light default must be Bulb");
     checkPoint(pointCenter(light).r > .95, "Bulb did not light model");
+    auto *falloff = pointParam<TIntEnumParam>(light, "falloffMode");
+    checkPoint(falloff->getValue() == 0, "Legacy falloff default changed");
+    falloff->setValue(1);
+    setPoint(light, "falloffRadius", 2.5);
+    const auto atCenter = [&]() {
+      return otglb::srgbToLinear(pointCenter(light).r);
+    };
+    checkPoint(std::abs(atCenter() - .25) < 1e-5, "A:M quadratic falloff");
+    setPoint(light, "attenuation", 50);
+    checkPoint(std::abs(atCenter() - .5) < 1e-5, "A:M linear falloff");
+    setPoint(light, "falloffRadius", 5);
     type->setValue(0);
     checkPoint(pointCenter(light).r > .99, "Sun did not light model");
     type->setValue(2);
@@ -203,6 +214,8 @@ int main(int argc, char **argv) {
             fx->getInputPort("Target")->getFx() &&
             pointParam<TBoolParam>(*fx, "visible")->getValue() &&
             pointParam<TIntEnumParam>(*fx, "lightType")->getValue() == 2 &&
+            pointParam<TIntEnumParam>(*fx, "falloffMode")->getValue() == 1 &&
+            pointParam<TDoubleParam>(*fx, "attenuation")->getValue(0) == 50 &&
             pointParam<TDoubleParam>(*fx, "intensity")->getValue(7) == -25 &&
             pointParam<TBoolParam>(*fx, "includeDefaultLighting")->getValue();
     checkPoint(found, "Point Light save/reload lost parameters or ports");

@@ -174,6 +174,11 @@ void DiffuseLight::validate() const {
       require(std::isfinite(v), "3D light position must be finite.");
     require(std::isfinite(point->radius) && point->radius > 0.0,
             "3D light radius must be positive and finite.");
+    if (point->amAttenuation) {
+      const double a = *point->amAttenuation;
+      require(std::isfinite(a) && a >= 0 && a <= 1,
+              "A:M light attenuation must be between 0 and 100%.");
+    }
   } else {
     const auto [x, y, z] = direction;
     const double length  = std::hypot(x, y, z);
@@ -195,8 +200,21 @@ double DiffuseLight::diffuse(const std::array<double, 3> &normal,
   double attenuation = 1.0;
   if (point) {
     const double ratio = distance / point->radius;
-    // Keep the authored intensity at the rig radius and bound the near field.
-    attenuation = 2.0 / (1.0 + ratio * ratio);
+    if (point->amAttenuation) {
+      // A:M Technical Reference pp. 98–99, 219. Keep full strength through
+      // Fall-Off. Interpolate the exponent between the documented anchors.
+      const double a = *point->amAttenuation;
+      if (ratio > 1 && a > 0) {
+        if (a == 1)
+          attenuation = 1.0 / (ratio * ratio);
+        else if (a == .5)
+          attenuation = 1.0 / ratio;
+        else
+          attenuation = std::pow(ratio, -2 * a);
+      }
+    } else {
+      attenuation = 2.0 / (1.0 + ratio * ratio);
+    }
   }
   if (spot) {
     const auto &c       = *spot;

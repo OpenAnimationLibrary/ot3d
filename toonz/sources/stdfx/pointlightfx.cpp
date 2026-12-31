@@ -37,9 +37,10 @@ class PointLightFx final : public TStandardRasterFx,
                            public T3DRenderGroup {
   FX_PLUGIN_DECLARATION(PointLightFx)
   T3DSourcePort m_source, m_target;
-  TIntEnumParamP m_type;
+  TIntEnumParamP m_type, m_falloffMode;
   TDoubleParamP m_x, m_y, m_z, m_targetX, m_targetY, m_targetZ;
-  TDoubleParamP m_intensity, m_radius, m_cone, m_softness, m_visibleSize;
+  TDoubleParamP m_intensity, m_radius, m_attenuation, m_cone, m_softness,
+      m_visibleSize;
   TPixelParamP m_color;
   TBoolParamP m_visible, m_includeDefaultLighting;
   TAffine m_affines[2];
@@ -80,8 +81,11 @@ class PointLightFx final : public TStandardRasterFx,
     result.color          = {{float(std::clamp(c.r, 0.0, 1.0)),
                               float(std::clamp(c.g, 0.0, 1.0)),
                               float(std::clamp(c.b, 0.0, 1.0))}};
-    if (m_type->getValue() != 0)
+    if (m_type->getValue() != 0) {
       result.point = otglb::PointPlacement{p, m_radius->getValue(frame)};
+      if (m_falloffMode->getValue() == 1)
+        result.point->amAttenuation = m_attenuation->getValue(frame) / 100;
+    }
     if (m_type->getValue() == 2) {
       otglb::SpotCone cone;
       for (int k = 0; k < 3; ++k) cone.axis[k] = -result.direction[k];
@@ -131,6 +135,7 @@ class PointLightFx final : public TStandardRasterFx,
 public:
   PointLightFx()
       : m_type(new TIntEnumParam(1, "Bulb"))
+      , m_falloffMode(new TIntEnumParam(0, "OT3D (Legacy)"))
       , m_x(0.0)
       , m_y(0.0)
       , m_z(5.0)
@@ -139,6 +144,7 @@ public:
       , m_targetZ(0.0)
       , m_intensity(100.0)
       , m_radius(5.0)
+      , m_attenuation(100.0)
       , m_cone(60.0)
       , m_softness(25.0)
       , m_visibleSize(.1)
@@ -159,13 +165,17 @@ public:
     bindParam(this, "intensity", m_intensity);
     bindParam(this, "includeDefaultLighting", m_includeDefaultLighting);
     bindParam(this, "color", m_color);
+    m_falloffMode->addItem(1, "A:M");
+    bindParam(this, "falloffMode", m_falloffMode);
     bindParam(this, "falloffRadius", m_radius);
+    bindParam(this, "attenuation", m_attenuation);
     bindParam(this, "coneAngle", m_cone);
     bindParam(this, "coneSoftness", m_softness);
     bindParam(this, "visible", m_visible);
     bindParam(this, "visibleSize", m_visibleSize);
     m_intensity->setValueRange(-1000, 1000);
     m_radius->setValueRange(.001, 100000);
+    m_attenuation->setValueRange(0, 100);
     m_cone->setMeasureName("angle");
     m_cone->setValueRange(.01, 179);
     m_softness->setValueRange(0, 100);

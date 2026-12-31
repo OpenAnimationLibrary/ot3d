@@ -11,7 +11,10 @@
     <control>positionY</control>
     <control>positionZ</control>
     <label>"Sun uses parallel rays. Bulb and Klieg use distance falloff, with authored intensity at Falloff Radius."</label>
+    <control>falloffMode</control>
     <control>falloffRadius</control>
+    <control>attenuation</control>
+    <label>"A:M keeps full intensity inside the radius. Outside, use 0% for constant light, 50% for linear falloff or 100% for quadratic falloff."</label>
     <separator label="Aim"/>
     <label>"Sun and Klieg aim at these XYZ coordinates. With Target connected, XYZ offsets its animated 3D center. An empty Target falls back to XYZ."</label>
     <control>targetX</control>
