@@ -180,6 +180,7 @@ set(HEADERS
     ampaintstroke.h
     ampaintview.h
     vectoractionmenu.h
+    vectoractions.h
     functioneditortracks.h
     celldata.h
     cellkeyframedata.h
@@ -246,6 +247,8 @@ set(SOURCES
     ampaintstroke.cpp
     ampainttool.cpp
     vectoractionmenu.cpp
+    vectoractions.cpp
+    vectoractionspanel.cpp
     functioneditortracks.cpp
     floatingpanelcommand.cpp
     canvassizepopup.cpp

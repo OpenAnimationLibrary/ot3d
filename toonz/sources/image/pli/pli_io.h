@@ -162,6 +162,8 @@ the description in the PLI specific document
 
 // Frame-local metadata, never a level content history record.
 constexpr char ActionIdsPrefix[] = "OT3D-stroke-ids-v1:";
+// Share the prefix so earlier readers skip both tags as non-history data.
+constexpr char ActionPointsPrefix[] = "OT3D-stroke-ids-v1:points:";
 
 class TextTag final : public PliObjectTag {
 public:

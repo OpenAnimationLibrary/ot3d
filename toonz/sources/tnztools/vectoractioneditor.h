@@ -18,7 +18,8 @@ class VectorActionEditor {
   TXshLevelColumnP m_column;
   VectorActionBinding m_binding;
   TVectorImageP m_pose, m_dragPose;
-  std::map<int, int> m_actionSlots;  // Drawing index to channel slot.
+  std::set<int> m_strokes;
+  VectorAction::PointMap m_slots;  // Current drawing point to Action slot.
   std::set<Point> m_selected;
   std::optional<ActionPointSelectionRegion> m_selectionRegion;
   std::optional<ActionPointTransform> m_transform;

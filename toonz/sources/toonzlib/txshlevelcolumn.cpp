@@ -24,6 +24,9 @@
 // Qt includes
 #include <QByteArray>
 #include <QRegularExpression>
+#include <QSet>
+#include <cmath>
+#include <limits>
 
 #include <algorithm>
 #include <atomic>
@@ -227,8 +230,9 @@ bool VectorActionBinding::matches(const TXshCell &cell) const {
 std::vector<VectorActionLayer> VectorActionBinding::layers() const {
   if (!action) return {};
   auto ordered = others;
-  ordered.insert(ordered.begin() + activeIndex(),
-                 VectorActionLayer{path, startRow, action, playback});
+  ordered.insert(
+      ordered.begin() + activeIndex(),
+      VectorActionLayer{path, startRow, action, playback, instanceId});
   return ordered;
 }
 
@@ -245,12 +249,28 @@ void VectorActionBinding::setLayers(
   startRow             = selected.startRow;
   action               = selected.action;
   playback             = selected.playback;
+  instanceId           = selected.instanceId;
   position             = active;
   others               = ordered;
   others.erase(others.begin() + active);
 }
 
 namespace {
+// Assign once, before capturing undo state. Changing the edit target, timing,
+// order or file name must never transfer a companion to a different instance.
+void ensureInstances(VectorActionBinding &binding) {
+  if (!binding.action) return;
+  QSet<QUuid> seen;
+  const auto add = [&](QUuid &id) {
+    if (id.isNull()) id = QUuid::createUuid();
+    if (seen.contains(id))
+      throw TException("Duplicate Vector Action instance.");
+    seen.insert(id);
+  };
+  add(binding.instanceId);
+  for (auto &other : binding.others) add(other.instanceId);
+}
+
 bool anySolo(const VectorActionBinding &binding) {
   if (binding.playback.solo && binding.playback.enabled(false)) return true;
   return std::any_of(binding.others.begin(), binding.others.end(),
@@ -303,11 +323,61 @@ void TXshLevelColumn::setVectorAction(const VectorActionBinding &binding) {
       if (!layer.action || layer.startRow < 0 || !layer.playback.valid())
         throw TException("Invalid vector Action layer.");
     auto revised     = binding;
+    ensureInstances(revised);
     revised.revision = nextRevision++;
     replacement =
         std::make_shared<const VectorActionBinding>(std::move(revised));
   }
   std::atomic_store(&m_vectorAction, std::move(replacement));
+}
+
+VectorActionArtwork TXshLevelColumn::getActionArtwork() const {
+  const auto link = std::atomic_load(&m_actionArtwork);
+  return link ? *link : VectorActionArtwork{};
+}
+
+void TXshLevelColumn::setActionArtwork(const VectorActionArtwork &link) {
+  std::shared_ptr<const VectorActionArtwork> replacement;
+  if (link.level) {
+    if (link.level->getType() != PLI_XSHLEVEL || link.instanceId.isNull() ||
+        link.owner.identity.empty() || link.owner.identity.size() > 128 ||
+        link.owner.columnHint < -1 || link.first < 0 ||
+        link.last < link.first || link.last > DecalLayer::MaxRow)
+      throw TException("Invalid Vector Action artwork link.");
+    replacement = std::make_shared<const VectorActionArtwork>(link);
+  }
+  std::atomic_store(&m_actionArtwork, std::move(replacement));
+}
+
+bool TXshLevelColumn::actionArtworkVisible(const TXshCell &cell,
+                                           double frame) const {
+  const auto link = std::atomic_load(&m_actionArtwork);
+  if (!link || link->level != cell.m_level || link->fid != cell.m_frameId)
+    return true;
+  auto *sheet = getXsheet();
+  if (!sheet || !std::isfinite(frame) || frame < 0 ||
+      frame > (std::numeric_limits<int>::max)())
+    return false;
+  const int index = link->owner.columnIndex(*sheet);
+  if (index < 0) return false;
+  const auto *owner = sheet->getColumn(index)->getLevelColumn();
+  // Read timing only. Never recurse into another linked drawing or fetch
+  // the owner's image from the render thread.
+  if (!owner || owner == this || std::atomic_load(&owner->m_actionArtwork))
+    return false;
+  const auto binding = std::atomic_load(&owner->m_vectorAction);
+  if (!binding || !binding->matches(sheet->getCell(int(frame), index)))
+    return false;
+  const auto visible = [&](const auto &layer) {
+    const auto &settings = layer.playback;
+    const double local   = settings.localFrame(frame - layer.startRow);
+    return settings.enabled(anySolo(*binding)) && local >= link->first &&
+           local < link->last + 1;
+  };
+  if (binding->instanceId == link->instanceId) return visible(*binding);
+  for (const auto &layer : binding->others)
+    if (layer.instanceId == link->instanceId) return visible(layer);
+  return false;
 }
 
 // Called once per committed edit, including undo and redo. Preview samples,
@@ -395,7 +465,9 @@ public:
       , m_scene(sceneHandle->getScene())
       , m_before(column->getVectorAction())
       , m_after(binding)
-      , m_label(label) {}
+      , m_label(label) {
+    ensureInstances(m_after);
+  }
 
   void undo() const override { apply(m_before); }
   void redo() const override { apply(m_after); }
@@ -404,6 +476,12 @@ public:
     for (const auto &binding : {m_before, m_after}) {
       if (!binding.action) continue;
       bytes += binding.action->topology.size() * sizeof(int);
+      bytes += binding.action->strokeIds.size() * sizeof(QUuid);
+      for (const auto &ids : binding.action->pointIds)
+        bytes += sizeof(ids) + ids.size() * sizeof(QUuid);
+      bytes += binding.action->remaps.size() *
+               (sizeof(VectorAction::Point) + sizeof(VectorAction::Target) +
+                4 * sizeof(void *));
       for (const auto &track : binding.action->channels)
         bytes += sizeof(track) + 4 * sizeof(void *) +
                  track.second.size() * (sizeof(VectorAction::Keys::value_type) +
@@ -441,6 +519,7 @@ TXshColumn *TXshLevelColumn::clone() const {
   column->setAMBones(getAMBones());
   column->setAMSculpt(getAMSculpt());
   column->setVectorAction(getVectorAction());
+  column->setActionArtwork(getActionArtwork());
   column->setDecalLayers(getDecalLayers());
 
   return column;
@@ -453,6 +532,7 @@ void TXshLevelColumn::loadData(TIStream &is) {
   m_modelProxyId      = 0;
   VectorActionBinding stack;
   std::optional<otam::ActionPlayback> playback;
+  VectorActionArtwork artwork;
   DecalLayers decals;
   std::string tagName;
   while (is.openChild(tagName)) {
@@ -515,11 +595,29 @@ void TXshLevelColumn::loadData(TIStream &is) {
       is >> layer.source.identity;
       layer.enabled = enabled != 0;
       decals.push_back(std::move(layer));
+    } else if (tagName == "vectorActionArtwork") {
+      if (artwork.level)
+        throw TException("Duplicate Vector Action artwork link.");
+      TPersist *persist = nullptr;
+      std::string fid, instance;
+      is >> persist >> fid >> artwork.owner.columnHint >>
+          artwork.owner.identity >> instance >> artwork.first >> artwork.last;
+      artwork.level      = dynamic_cast<TXshLevel *>(persist);
+      artwork.fid        = qstringToFrameId(QString::fromStdString(fid));
+      artwork.instanceId = QUuid(QString::fromStdString(instance));
+      if (!is || !artwork.level)
+        throw TException("Invalid Vector Action artwork.");
     } else if (tagName == "vectorAction" || tagName == "vectorActionLayer") {
       if (tagName == "vectorAction" && stack.action)
         throw TException("Duplicate vector Action attachment.");
       TPersist *persist = nullptr;
       VectorActionBinding binding;
+      const auto id = is.getTagAttribute("instance");
+      if (!id.empty()) {
+        binding.instanceId = QUuid(QString::fromStdString(id));
+        if (binding.instanceId.isNull())
+          throw TException("Invalid Vector Action instance.");
+      }
       std::string fid, encoded;
       is >> persist >> fid >> binding.path >> binding.startRow >> encoded;
       if (encoded.size() > (VectorAction::MaxBytes + 2) / 3 * 4)
@@ -549,8 +647,8 @@ void TXshLevelColumn::loadData(TIStream &is) {
         if (!stack.action || stack.level != binding.level ||
             stack.fid != binding.fid)
           throw TException("Vector Action layer has no matching drawing.");
-        stack.others.push_back(
-            {binding.path, binding.startRow, binding.action, binding.playback});
+        stack.others.push_back({binding.path, binding.startRow, binding.action,
+                                binding.playback, binding.instanceId});
       }
     } else if (tagName == "amBoneAnimation") {
       if (getAMBones().animation)
@@ -658,6 +756,7 @@ void TXshLevelColumn::loadData(TIStream &is) {
     setAMAction(binding);
   }
   setDecalLayers(decals);
+  setActionArtwork(artwork);
   if (stack.action) setVectorAction(stack);
 }
 
@@ -758,10 +857,22 @@ void TXshLevelColumn::saveData(TOStream &os) {
                                << bytes.toBase64().toStdString();
   }
 
+  const auto artwork = getActionArtwork();
+  if (artwork.level) {
+    os.child("vectorActionArtwork")
+        << artwork.level.getPointer() << artwork.fid.expand()
+        << artwork.owner.columnHint << artwork.owner.identity
+        << artwork.instanceId.toString(QUuid::WithoutBraces).toStdString()
+        << artwork.first << artwork.last;
+  }
+
   const auto vectorBinding = getVectorAction();
   if (vectorBinding.action) {
     const auto save = [&](const auto &layer, bool active) {
-      os.openChild(active ? "vectorAction" : "vectorActionLayer");
+      os.openChild(
+          active ? "vectorAction" : "vectorActionLayer",
+          {{"instance",
+            layer.instanceId.toString(QUuid::WithoutBraces).toStdString()}});
       os << vectorBinding.level.getPointer() << vectorBinding.fid.expand()
          << layer.path << layer.startRow
          << layer.action->write().toBase64().toStdString();

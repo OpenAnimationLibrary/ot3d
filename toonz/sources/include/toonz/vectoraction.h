@@ -21,8 +21,7 @@
 class TXsheet;
 
 struct VectorAction {
-  using Point =
-      std::pair<int, int>;  // Action stroke slot, raw control point index.
+  using Point   = std::pair<int, int>;  // Action stroke and point slots.
   using Keys  = std::map<double, TPointD>;
   using Offsets = std::map<Point, TPointD>;
 
@@ -37,6 +36,13 @@ struct VectorAction {
 
   // Version 2 channels use immutable slots. Missing targets retain their keys.
   std::vector<QUuid> strokeIds;
+  // v3 keeps both slot numbers stable. Explicit overrides allow recovery
+  // across split/join without moving the channels in the Function Editor.
+  using Target = std::pair<QUuid, QUuid>;
+  std::vector<std::vector<QUuid>> pointIds;
+  std::map<Point, Target> remaps;
+  DVAPI void remap(Point channel, Point destination,
+                   const TVectorImageP &image);
   DVAPI static VectorAction forDrawing(const TVectorImageP &image,
                                        bool assignIds = true);
   DVAPI std::vector<int> strokeIndices(const TVectorImageP &image) const;

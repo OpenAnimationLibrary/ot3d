@@ -1,6 +1,7 @@
 
 
 #include "controlpointselection.h"
+#include "actionpointids.h"
 #include "tvectorimage.h"
 #include "tmathutil.h"
 #include "controlpointeditortool.h"
@@ -379,7 +380,30 @@ void ControlPointEditorStroke::updatePoints() {
     }
   }
 
+  // The editor still knows the original anchor indices here. Keep the
+  // intervening handles only where the same two anchors remain neighbors.
+  const auto &before = stroke->actionPointIds();
+  action_points::Ids after;
+  const int unique = int(points.size()) - int(selfLoop);
+  if (!before.empty() && unique == int(before.size())) {
+    after = before;  // Segment movement without a topology change.
+  } else if (!before.empty() && int(points.size()) == 4 * (cpCount - 1) + 1) {
+    after = action_points::create(unique);
+    for (int i = 0; i < m_controlPoints.size(); ++i) {
+      const int src = m_controlPoints[i].m_pointIndex;
+      if (src < 0 || src >= int(before.size())) continue;
+      after[4 * i] = before[src];
+      if (i + 1 == cpCount) continue;
+      const int next =
+          m_controlPoints[(i + 1) % m_controlPoints.size()].m_pointIndex;
+      if (src + 3 < int(before.size()) &&
+          (next == src + 4 ||
+           (selfLoop && next == 0 && src + 4 == int(before.size()))))
+        for (int j = 1; j < 4; ++j) after[4 * i + j] = before[src + j];
+    }
+  }
   stroke->reshape(points.data(), points.size());
+  stroke->setActionPointIds(after);
   m_vi->notifyChangedStrokes(m_strokeIndex);
 }
 
@@ -870,7 +894,20 @@ int ControlPointEditorStroke::addControlPoint(const TPointD &pos) {
     }
   }
 
+  // This insertion replaces the three dependent points inside one segment
+  // with seven. Its end anchors and every other segment survive unchanged.
+  auto ids        = stroke->actionPointIds();
+  const int first = precCp.m_pointIndex + 1;
+  if (!ids.empty() && first + 3 <= int(ids.size()) &&
+      int(points.size()) == cpCount + 4) {
+    const auto replacement = action_points::create(7);
+    ids.erase(ids.begin() + first, ids.begin() + first + 3);
+    ids.insert(ids.begin() + first, replacement.begin(), replacement.end());
+  } else {
+    ids.clear();
+  }
   stroke->reshape(points.data(), points.size());
+  stroke->setActionPointIds(ids);
   resetControlPoints();
 
   getPointTypeAt(pos, d, indexAtPos);

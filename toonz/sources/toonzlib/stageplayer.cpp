@@ -63,6 +63,7 @@ TImageP Stage::Player::image() const {
     auto *levelColumn = column ? column->getLevelColumn() : nullptr;
     const TXshCell cell(TXshLevelP(m_sl), m_fid);
     if (levelColumn) {
+      if (!levelColumn->actionArtworkVisible(cell, m_frame)) return TImageP();
       const auto binding = levelColumn->getVectorAction();
       // Earlier layers can already be playing before the edit target starts.
       if (binding.matches(cell) &&
@@ -97,6 +98,14 @@ TImageP Stage::Player::image() const {
 
 DrawableTextureDataP Stage::Player::texture() const {
   if (m_sl) {
+    if (m_sl->getType() == PLI_XSHLEVEL && m_xsh && !m_isEditingLevel &&
+        m_column >= 0) {
+      auto *column = m_xsh->getColumn(m_column);
+      auto *level  = column ? column->getLevelColumn() : nullptr;
+      if (level && !level->actionArtworkVisible(
+                       TXshCell(TXshLevelP(m_sl), m_fid), m_frame))
+        return DrawableTextureDataP();
+    }
     // Ask the sLevel directly
     return texture_utils::getTextureData(
         m_sl, m_fid, -1);  // -1 stands for 'current subsampling'
