@@ -1,5 +1,7 @@
 #pragma once
 
+#include <functional>
+
 class QColor;
 class QImage;
 class QWidget;
@@ -23,5 +25,6 @@ int chooseAMPaintSurface(QWidget *parent, const otam::Document &document,
 bool editAMPaintSurface(QWidget *parent, const otam::Mesh &mesh,
                         const otam::PaintLayout &layout, QImage &pixels,
                         QColor initialColor,
-                        const otam::Document *document = nullptr,
-                        bool *showSolid                = nullptr);
+                        const otam::Document *document              = nullptr,
+                        bool *showSolid                             = nullptr,
+                        const std::function<QImage()> &decalArtwork = {});

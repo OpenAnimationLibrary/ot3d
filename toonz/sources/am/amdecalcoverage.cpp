@@ -53,7 +53,8 @@ Key key(Corners cp, bool five) {
 // In the observed 19.5 dialect each corner has three UVW triples. A
 // collapsed edge still occupies four slots. Bound the stream allocation
 // independently of the length of a malformed source line.
-bool readStamp(std::string_view line, Corners &ids, bool &five) {
+bool readStamp(std::string_view line, Corners &ids, bool &five,
+               StampQuad &quad) {
   if (line.size() > 4096) return false;
   std::istringstream in{std::string(line)};
   in.imbue(std::locale::classic());
@@ -65,19 +66,58 @@ bool readStamp(std::string_view line, Corners &ids, bool &five) {
   for (int i = 0; i < (five ? 45 : 36); ++i) {
     double value;
     if (!(in >> value) || !std::isfinite(value)) return false;
+    if (!five && i % 3 != 2) quad.controls[i / 3][i % 3] = value;
   }
   return (in >> std::ws).eof();
 }
 
+// Align both corners and tangent controls. A reversed row also reverses
+// the two interior controls of every cubic edge.
+bool orient(StampQuad &quad, const Corners &cp, const Patch &patch,
+            const std::map<Id, Id> &heads) {
+  auto distinct = cp;
+  std::sort(distinct.begin(), distinct.end());
+  if (std::adjacent_find(distinct.begin(), distinct.end()) != distinct.end())
+    return false;
+  const int start = int(
+      std::find(cp.begin(), cp.end(), heads.at(patch.points[0])) - cp.begin());
+  const int step    = cp[(start + 1) % 4] == heads.at(patch.points[1]) ? 1 : -1;
+  const auto source = quad.controls;
+  for (int i = 0; i < 12; ++i)
+    quad.controls[i] = source[(3 * start + 12 + step * i) % 12];
+  return true;
+}
 }  // namespace
 
-DecalCoverage inspectDecalCoverage(const Document &d) {
+StampQuad::UV StampQuad::sample(double u, double v) const {
+  // Coons interpolation, matching the preview mesh's local quad axes.
+  const auto &p = controls;
+  UV result;
+  for (int k = 0; k < 2; ++k) {
+    const auto edge = [&](int a, int b, int c, int d, double t) {
+      const double s = 1 - t;
+      return s * s * (s * p[a][k] + 3 * t * p[b][k]) +
+             t * t * (3 * s * p[c][k] + t * p[d][k]);
+    };
+    const auto top    = (1 - u) * p[0][k] + u * p[3][k];
+    const auto bottom = (1 - u) * p[9][k] + u * p[6][k];
+    result[k]         = (1 - v) * (edge(0, 1, 2, 3, u) - top) +
+                v * (edge(9, 8, 7, 6, u) - bottom) +
+                (1 - u) * edge(0, 11, 10, 9, v) + u * edge(3, 4, 5, 6, v);
+  }
+  return result;
+}
+
+DecalCoverage inspectDecalCoverage(const Document &d,
+                                   std::vector<DecalStamp> *stamps) {
+  if (stamps) stamps->clear();
   DecalCoverage result;
   if (d.models.size() != 1) return result;
   const auto &model = d.models.front();
   const auto count  = model.patches.size();
   result.mapped.resize(count);
-  std::vector<std::size_t> data;
+  std::vector<std::pair<std::size_t, std::size_t>> data;
+  std::string decal;
   // Source nodes are in document order. Ignore similarly named records in
   // other sections of the file, e.g. a material outside the selected MODEL.
   std::size_t modelEnd = 0, decalEnd = 0;
@@ -89,13 +129,26 @@ DecalCoverage inspectDecalCoverage(const Document &d) {
     else if (node.name != "STAMP" || node.begin >= decalEnd)
       continue;
     result.hasDecals = true;
+    std::string name;
     directLines(d, node, [&](std::string_view line) {
+      if (stamps && line.substr(0, 5) == "Name=") name = line.substr(5, 256);
       if (line == "Name=BakedSurface" || line == "Name=BakedStamp")
         result.hasBake = true;
     });
-    if (node.name == "STAMP")
-      for (const auto child : node.children)
-        if (d.nodes[child].name == "DATA") data.push_back(child);
+    if (node.name == "DECAL") {
+      decal = std::move(name);
+      continue;
+    }
+    const auto index = stamps ? stamps->size() : 0;
+    for (const auto child : node.children) {
+      if (d.nodes[child].name != "DATA") continue;
+      if (stamps && index == stamps->size()) {
+        if (index >= 4096)
+          throw std::runtime_error("Too many A:M stamps for Patch Painter.");
+        stamps->push_back({decal, name, {}});
+      }
+      data.emplace_back(child, index);
+    }
   }
   if (data.empty()) return result;
 
@@ -114,11 +167,20 @@ DecalCoverage inspectDecalCoverage(const Document &d) {
     if (!entry.second) entry.first->second = count;  // Ambiguous.
   }
 
-  for (const auto index : data) {
+  std::map<std::size_t, std::size_t> seen;
+  std::size_t current = 0;
+  for (const auto &[index, stampIndex] : data) {
+    auto *stamp = stamps ? &(*stamps)[stampIndex] : nullptr;
+    if (current != stampIndex) {
+      seen.clear();
+      current = stampIndex;
+    }
     directLines(d, d.nodes[index], [&](std::string_view line) {
       Corners cp;
       bool five;
-      if (readStamp(line, cp, five)) {
+      StampQuad quad;
+      if (stamp) ++stamp->skipped;
+      if (readStamp(line, cp, five, quad)) {
         for (auto &id : cp) {
           const auto found = heads.find(id);
           if (found == heads.end()) {
@@ -129,13 +191,33 @@ DecalCoverage inspectDecalCoverage(const Document &d) {
         }
         const auto patch = patches.find(key(cp, five));
         if (patch != patches.end() && patch->second < count) {
-          result.mapped[patch->second] = true;
+          const auto p     = patch->second;
+          result.mapped[p] = true;
+          if (!stamp || five || !orient(quad, cp, model.patches[p], heads))
+            return;
+          const auto entry = seen.emplace(p, stamp->quads.size());
+          if (entry.second) {
+            quad.patch = p;
+            stamp->quads.push_back(quad);
+          } else {
+            // Multiple mappings for the same patch in one stamp are ambiguous.
+            stamp->quads[entry.first->second].patch = count;
+          }
           return;
         }
       }
       ++result.unresolved;
     });
   }
+  if (stamps)
+    for (auto &stamp : *stamps) {
+      auto &quads = stamp.quads;
+      quads.erase(
+          std::remove_if(quads.begin(), quads.end(),
+                         [count](const auto &q) { return q.patch == count; }),
+          quads.end());
+      stamp.skipped -= quads.size();
+    }
   return result;
 }
 

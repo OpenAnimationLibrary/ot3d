@@ -71,6 +71,7 @@ void checkDecalSources(const QTemporaryDir &temp) {
   level->setType(OVL_XSHLEVEL);
   level->setPath(TFilePath(temp.filePath("number..png")), true);
   const TFrameId fid(7, 'b');
+  level->initializeResolutionAndDpi(TDimension(2, 1), 72);
   TRaster32P pixels(2, 1);
   pixels->clear();
   pixels->pixels(0)[1] = TPixel32(64, 0, 0, 64);
@@ -90,6 +91,11 @@ void checkDecalSources(const QTemporaryDir &temp) {
   check(first.state == State::Ready && first.cell == number && raster &&
             TRaster32P(raster->getRaster())->pixels(0)[1].m == 64,
         "hidden decal source lost its lettered drawing or transparency");
+  const auto art = DecalPreview::compose(sheet, {DecalLayer{source}}, 0,
+                                         QSize(32, 32), nullptr, true);
+  check(art.size() == QSize(32, 16) && !qAlpha(art.pixel(0, 0)) &&
+            qAlpha(art.pixel(31, 15)) == 64,
+        "stamp artwork cropped transparent pixels or included letterboxing");
   check(source.read(sheet, 1).state == State::Blank &&
             source.read(sheet, -1).state == State::Blank &&
             source.read(sheet, 2).state == State::MissingDrawing,

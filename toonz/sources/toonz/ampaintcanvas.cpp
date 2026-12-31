@@ -1,5 +1,6 @@
 #include "ampaintdialog.h"
 
+#include "amdecalcoverage.h"
 #include "ampaintsurface.h"
 
 #include <QCheckBox>
@@ -9,6 +10,7 @@
 #include <QDialogButtonBox>
 #include <QGridLayout>
 #include <QLabel>
+#include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPushButton>
@@ -383,6 +385,54 @@ public:
     target = m_image;
     return true;
   }
+  // Each v1 quad is an axis-aligned rectangle with its corner UVs on
+  // texel centers. Walk it once, independent of the current projection, so
+  // hidden faces are included and translucent art never doubles on a seam.
+  void stamp(const otam::DecalStamp &stamp, const QImage &art) {
+    if (stamp.quads.empty() || art.isNull() ||
+        art.format() != QImage::Format_ARGB32_Premultiplied)
+      return;
+    finish();
+    m_start = int(stamp.quads.front().patch);
+    std::fill(m_saved.begin(), m_saved.end(), false);
+    for (const auto &quad : stamp.quads) {
+      if (quad.patch >= m_layout.islands.size()) continue;
+      const auto &uv = m_layout.islands[quad.patch].uv;
+      if (uv.size() != 4) continue;
+      const int x0 = int(uv[0][0] * m_size), y0 = int(uv[0][1] * m_size);
+      const int x1 = int(uv[2][0] * m_size), y1 = int(uv[2][1] * m_size);
+      if (x0 < 0 || y0 < 0 || x1 >= m_size || y1 >= m_size || x0 >= x1 ||
+          y0 >= y1)
+        continue;
+      for (int y = y0; y <= y1; ++y) {
+        const auto *row =
+            reinterpret_cast<const QRgb *>(m_image.constScanLine(y));
+        for (int x = x0; x <= x1; ++x) {
+          const auto pos = quad.sample(double(x - x0) / (x1 - x0),
+                                       double(y - y0) / (y1 - y0));
+          // Cubic evaluation can put a boundary a few ulps outside the
+          // image. Keep exact edges filled while clipping off-image art.
+          constexpr double epsilon = 1e-10;
+          if (!(pos[0] >= -epsilon && pos[0] <= 1 + epsilon &&
+                pos[1] >= -epsilon && pos[1] <= 1 + epsilon))
+            continue;
+          const auto src = art.pixel(
+              std::clamp(int(pos[0] * art.width()), 0, art.width() - 1),
+              std::clamp(int(pos[1] * art.height()), 0, art.height() - 1));
+          if (!qAlpha(src)) continue;
+          const auto dst   = row[x];
+          const auto blend = [&](int a, int b) {
+            return a + (b * (255 - qAlpha(src)) + 127) / 255;
+          };
+          write(y * m_size + x, qRgba(blend(qRed(src), qRed(dst)),
+                                      blend(qGreen(src), qGreen(dst)),
+                                      blend(qBlue(src), qBlue(dst)),
+                                      blend(qAlpha(src), qAlpha(dst))));
+        }
+      }
+    }
+    finish();
+  }
   void changeView(int i) {
     finish();
     m_notice.clear();
@@ -407,7 +457,8 @@ public:
 bool editAMPaintSurface(QWidget *parent, const otam::Mesh &mesh,
                         const otam::PaintLayout &layout, QImage &pixels,
                         QColor initialColor, const otam::Document *document,
-                        bool *showSolid) {
+                        bool *showSolid,
+                        const std::function<QImage()> &decalArtwork) {
   if (pixels.size() != QSize(layout.resolution, layout.resolution) ||
       pixels.format() != QImage::Format_ARGB32_Premultiplied ||
       (layout.resolution != 1024 && layout.resolution != 2048 &&
@@ -505,6 +556,54 @@ bool editAMPaintSurface(QWidget *parent, const otam::Mesh &mesh,
   history->addWidget(back);
   history->addWidget(forward);
   grid->addLayout(history, 5, 3);
+  std::vector<otam::DecalStamp> stamps;
+  if (document && decalArtwork) otam::inspectDecalCoverage(*document, &stamps);
+  if (!stamps.empty()) {
+    auto *picker = new QComboBox;
+    picker->setObjectName("AMPaintStamp");
+    picker->setAccessibleName(QObject::tr("A:M decal stamp"));
+    picker->setToolTip(QObject::tr(
+        "Choose a stamp from the model. Only unambiguous four-sided patches "
+        "can receive color."));
+    picker->setSizeAdjustPolicy(
+        QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    for (int i = 0; i < int(stamps.size()); ++i) {
+      const auto &stamp = stamps[i];
+      picker->addItem(QObject::tr("%1. %2 / %3 (%4 quads, %5 skipped)")
+                          .arg(QString::number(i + 1),
+                               QString::fromStdString(stamp.decal),
+                               QString::fromStdString(stamp.name),
+                               QString::number(stamp.quads.size()),
+                               QString::number(stamp.skipped)));
+    }
+    auto *applyStamp = new QPushButton(QObject::tr("Stamp Artwork"));
+    applyStamp->setObjectName("AMPaintStampArtwork");
+    applyStamp->setToolTip(QObject::tr(
+        "Paint the current Decal Manager artwork onto this level, including "
+        "hidden patches. The result is shared by all exposures and does not "
+        "follow changes to the source."));
+    const auto select = [applyStamp, &stamps](int i) {
+      applyStamp->setEnabled(i >= 0 && !stamps[i].quads.empty());
+    };
+    QObject::connect(picker, qOverload<int>(&QComboBox::currentIndexChanged),
+                     &dialog, select);
+    select(0);
+    QObject::connect(applyStamp, &QPushButton::clicked, &dialog, [&, picker] {
+      const auto art = decalArtwork();
+      if (art.isNull()) {
+        QMessageBox::warning(
+            &dialog, QObject::tr("Patch Painter"),
+            QObject::tr("No complete artwork is available. Check the current "
+                        "frame and source layers in Decal Manager."));
+        return;
+      }
+      canvas->stamp(stamps[picker->currentIndex()], art);
+    });
+    auto *controls = new QVBoxLayout;
+    controls->addWidget(picker);
+    controls->addWidget(applyStamp);
+    grid->addLayout(controls, 6, 3, Qt::AlignTop);
+  }
   grid->setRowStretch(6, 1);
   auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel);
   auto *apply   = buttons->addButton(QObject::tr("Apply Paint"),

@@ -31,6 +31,31 @@ Save and reopen the scene to restore the links. Keep the referenced levels
 available. New scene data is written only on columns with layers. Use a build
 with Decal Manager support to reopen scenes containing these layers.
 
+## Stamp artwork onto an A:M model
+
+An A:M 19.5 model with a saved decal stamp can reuse its UV mapping with a
+different drawing. Link the drawing in Decal Manager and check the preview
+at the frame you want to use.
+
+1. Select the model cell in the top Xsheet. Stop playback, turn Preview off
+   and right-click the Viewer to open **Patch Painter...**. Create a paint
+   surface if prompted.
+2. Choose the decal and stamp by name, then click **Stamp Artwork**.
+   The painter applies the current stack as color over existing paint,
+   including mapped areas hidden from this view. The picker shows how many
+   quads are available and how many records were skipped.
+3. Inspect the result from different sides. You can undo a stamp, combine
+   stamps or cancel the session. **Apply Paint** saves the result to the
+   level's scene-local paint surface. Every exposure of that level shares
+   this paint. Later edits to linked drawings require another stamp.
+
+The bake samples the original cubic boundaries of unambiguous four-sided
+patches. Triangles, five-point patches, duplicate mappings within one stamp
+and unmatched records are skipped. Artwork uses the complete source field
+up to 2048 pixels per side. Pixels outside that field leave paint unchanged.
+Set opacity and timing in Decal Manager. OT3D does not open native decal image
+paths or import A:M map types, repeat settings or animated image properties.
+
 ## Preview limits
 
 - All sources are in the same Xsheet as the model. Source placement, column

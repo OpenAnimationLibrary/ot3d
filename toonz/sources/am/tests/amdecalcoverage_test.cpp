@@ -75,6 +75,36 @@ int main() {
     check(c.hasBake && c.unresolved == 0 && c.mapped == Mask(4, true),
           "baked or collapsed patch missed in combined coverage");
 
+    // The first edge of the second patch has an intentionally curved V.
+    // Stamp order starts at corner 4 and runs backwards through alias 8.
+    const std::string curved =
+        "0 4 3 8 5  1 1 0  1 .75 0  1 .25 0 "
+        "1 0 0  .75 .5 0  .25 .5 0 "
+        "0 0 0  0 .25 0  0 .75 0 "
+        "0 1 0  .25 1 0  .75 1 0\n";
+    const auto named = model +
+                       "<DECALS><DECAL>Name=Badge\n"
+                       "<STAMPS><STAMP>Name=Front\n<DATA>" +
+                       curved + record("1 2 3 4", true) + record("1 2 3 1") +
+                       "bad data\n</DATA></STAMP><STAMP>Name=Back\n<DATA>" +
+                       curved + curved + "</DATA></STAMP></STAMPS></DECAL>" +
+                       stamp(curved) + "</DECALS></MODEL></MODELFILE>";
+    std::vector<otam::DecalStamp> stamps;
+    c = otam::inspectDecalCoverage(otam::parse(named), &stamps);
+    check(c.unresolved == 1 && stamps.size() == 3 &&
+              stamps[0].decal == "Badge" && stamps[0].name == "Front" &&
+              stamps[0].skipped == 3 && stamps[0].quads.size() == 1 &&
+              stamps[1].quads.empty() && stamps[1].skipped == 2 &&
+              stamps[2].decal.empty() && stamps[2].quads.size() == 1,
+          "stamp grouping, ambiguous maps or unsupported patches");
+    using UV         = otam::StampQuad::UV;
+    const auto &quad = stamps[0].quads.front();
+    check(quad.patch == 1 && quad.controls[1] == UV{.25, .5} &&
+              quad.sample(0, 0) == UV{0, 0} && quad.sample(1, 1) == UV{1, 1} &&
+              quad.sample(.5, 0) == UV{.5, .375} &&
+              quad.sample(.5, .5) == UV{.5, .6875},
+          "stamp lost its winding, cubic handles or patch parameterization");
+
     auto duplicate = model;
     duplicate.insert(duplicate.find("</PATCHES>"), "24 1 8 5 6\n");
     c = inspect(
