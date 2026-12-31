@@ -1005,6 +1005,10 @@ void TLevelColumnFx::doCompute(TTile &tile, double frame,
   TXshCell cell = m_levelColumn->getCell(row);
 
   if (cell.isEmpty()) return;
+  if (!m_levelColumn->actionArtworkVisible(cell, frame)) {
+    tile.getRaster()->clear();
+    return;
+  }
 
   TXshSimpleLevel *sl = cell.m_level->getSimpleLevel();
   if (!sl) return;
@@ -1496,7 +1500,8 @@ bool TLevelColumnFx::doGetBBox(double frame, TRectD &bBox,
 
   int row              = (int)frame;
   const TXshCell &cell = m_levelColumn->getCell(row);
-  if (cell.isEmpty()) return false;
+  if (cell.isEmpty() || !m_levelColumn->actionArtworkVisible(cell, frame))
+    return false;
 
   TXshLevelP xshl = cell.m_level;
   if (!xshl) return false;
@@ -1599,6 +1604,9 @@ std::string TLevelColumnFx::getAlias(double frame,
     return std::string();
 
   const TXshCell &cell = m_levelColumn->getCell((int)frame);
+  // The visible state uses the ordinary drawing cache. Treat hidden
+  // artwork exactly like an unexposed cell, including after retiming.
+  if (!m_levelColumn->actionArtworkVisible(cell, frame)) return std::string();
 
   TFilePath fp;
   TXshSimpleLevel *sl = cell.getSimpleLevel();

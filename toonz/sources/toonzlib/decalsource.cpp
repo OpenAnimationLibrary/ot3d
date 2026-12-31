@@ -70,6 +70,10 @@ DecalExposure DecalSource::resolve(const TXsheet &sheet, double frame) const {
   const int row = static_cast<int>(std::floor(frame));
   result.cell   = sheet.getCell(row, result.column);
   if (result.cell.isEmpty()) return result;
+  if (!sheet.getColumn(result.column)
+           ->getLevelColumn()
+           ->actionArtworkVisible(result.cell, frame))
+    return result;
 
   result.state = DecalExposure::State::Unsupported;
   auto *level  = drawingLevel(result.cell);

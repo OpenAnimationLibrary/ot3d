@@ -54,6 +54,11 @@ bool VectorActionEditor::refresh(bool sourceChanged) {
   auto *owner        = column ? column->getLevelColumn() : nullptr;
   const auto binding = owner ? owner->getVectorAction() : VectorActionBinding();
   const auto cell    = xsheet->getCell(row, index);
+  if (owner && !owner->actionArtworkVisible(cell, row)) {
+    reset();
+    return true;  // Block invisible point edits until the user enters Level
+                  // mode.
+  }
   if (!binding.matches(cell)) {
     reset();
     return false;
