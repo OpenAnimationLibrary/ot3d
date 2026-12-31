@@ -31,6 +31,7 @@
 #include <stdexcept>
 
 void checkDecalManager();
+void checkVectorActions(const QTemporaryDir &temp);
 
 namespace {
 void check(bool result, const char *message) {
@@ -459,6 +460,7 @@ int main(int argc, char **argv) {
     checkLayerPlayback(temp);
     checkVectorAction(temp);
     checkDecalManager();
+    checkVectorActions(temp);
   } catch (const TException &e) {
     std::wcerr << e.getMessage() << '\n';
     return 1;

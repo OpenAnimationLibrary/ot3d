@@ -1,6 +1,7 @@
 
 
 #include "tundo.h"
+#include <cstdint>
 #include <deque>
 
 //-----------------------------------------------------------------------------
@@ -203,7 +204,9 @@ void TUndoManager::TUndoManagerImp::discardRedoHistory() {
 void TUndoManager::TUndoManagerImp::doAdd(TUndo *undo) {
   discardRedoHistory();
 
-  int i, memorySize = 0, count = m_undoList.size();
+  // A single operation (e.g. baking a vector level) may already reach INT_MAX.
+  std::int64_t memorySize = 0;
+  int i, count = m_undoList.size();
   for (i = 0; i < count; i++) memorySize += m_undoList[i]->getSize();
 
   while (count > 100 || (count != 0 && memorySize + undo->getSize() >
