@@ -196,6 +196,24 @@ int main() {
     check(otam::parseMaterial(material("Reflectivity=60\nSpecularSize=25"))
               .unsupported.empty(),
           "deferred reflections blocked direct-light shine");
+    // At 60 degrees the reflection/view dot is .5 and the half vector's
+    // normal component is cos(30 degrees). Use a preview exponent of two.
+    otam::Surface gloss;
+    gloss.specularColor = white;
+    gloss.specularSize  = 1;
+    otam::SurfaceLight direct;
+    near(otam::shadeSurface(gloss, black, n, angledView, {direct}, 0, 1)[0],
+         .75);
+    gloss.phong = true;
+    near(otam::shadeSurface(gloss, black, n, angledView, {direct}, 0, 1)[0],
+         .25);
+    direct.direction = angledView;
+    near(otam::shadeSurface(gloss, black, n, angledView, {direct}, 0, 1)[0], 0);
+    direct.direction[0] *= -1;
+    near(otam::shadeSurface(gloss, black, n, angledView, {direct}, 0, 1)[0],
+         .5);
+    gloss.specularSize = 0;
+    near(otam::shadeSurface(gloss, black, n, angledView, {direct}, 0, 1)[0], 0);
     std::cout << "A:M material parser, diagnostics and local shading passed\n";
     return 0;
   } catch (const std::exception &e) {

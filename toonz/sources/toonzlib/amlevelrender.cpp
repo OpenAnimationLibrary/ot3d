@@ -1119,6 +1119,7 @@ public:
                     binding.material.surface.specularColor;
                 const auto index = surfaces.size();
                 surfaces.push_back(combined);
+                surfaces.back().surface.phong = binding.material.surface.phong;
                 merged = combinations.emplace(key, index).first;
               }
               selected = merged->second;
@@ -1606,7 +1607,8 @@ public:
                                     attribute);
       if (!assigned.empty())
         scene->warnings.push_back(
-            "A:M specular highlights use a Blinn preview; Hash renderer parity "
+            "A:M specular width uses a preview approximation. Hash renderer "
+            "parity "
             "is unvalidated.");
     }
     if (!strokes.empty()) {

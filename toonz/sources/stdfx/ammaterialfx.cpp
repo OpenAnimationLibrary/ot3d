@@ -30,6 +30,8 @@ class AMMaterialFx final : public TStandardRasterFx,
   TBoolParamP m_overrideSpecular;
   TDoubleParamP m_specularSize, m_specularIntensity;
   TPixelParamP m_specularColor;
+  enum SpecularShader { Phong, Blinn };
+  TIntEnumParamP m_specularShader{Phong, "Phong"};
   struct Cache {
     QMutex mutex;
     QByteArray digest;
@@ -79,6 +81,7 @@ class AMMaterialFx final : public TStandardRasterFx,
     result.specularOnly       = m_materialFile->getValue().empty();
     result.paletteColor       = m_diffuseSource->getValue() == 1;
     result.previewUnsupported = m_unsupportedMode->getValue() == 1;
+    result.material.surface.phong = m_specularShader->getValue() == Phong;
     return result;
   }
 
@@ -103,10 +106,17 @@ public:
     bindParam(this, "specularSize", m_specularSize);
     bindParam(this, "specularIntensity", m_specularIntensity);
     bindParam(this, "specularColor", m_specularColor);
+    m_specularShader->addItem(Blinn, "Blinn (Legacy)");
+    bindParam(this, "specularShader", m_specularShader);
     m_specularColor->enableMatte(false);
     m_specularSize->setValueRange(0.0, 10000.0);
     m_specularIntensity->setValueRange(0.0, 100000.0);
     enableComputeInFloat(true);
+  }
+  void loadData(TIStream &stream) override {
+    // Only nodes saved before the shader selector lack an explicit value.
+    m_specularShader->setValue(Blinn);
+    TStandardRasterFx::loadData(stream);
   }
   std::vector<std::wstring> getAMGroups(double frame) const override {
     auto *source = m_source.source();
@@ -136,6 +146,7 @@ public:
         << (m_overrideSpecular->getValue()       ? L"OT3D Override"
             : m_materialFile->getValue().empty() ? L"No Override"
                                                  : L"Material File")
+        << L"\nSpecular Shader: " << (s.phong ? L"Phong" : L"Blinn (Legacy)")
         << L"\nSpecular Size: " << s.specularSize * 100 << L"%"
         << L"\nSpecular Intensity: " << s.specularIntensity * 100 << L"%";
     const auto printColor = [&](const wchar_t *name,

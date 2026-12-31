@@ -15,6 +15,7 @@ struct Surface {
   double reflectivity = 0, reflectivityFalloff = 0, reflectiveBlend = 0;
   double radiance = 1;
   bool glow       = false;
+  bool phong = false;  // Chosen by the Material FX, independent of .mat data.
 };
 struct Material {
   std::string source, name, version;

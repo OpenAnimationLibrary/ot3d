@@ -82,6 +82,7 @@
   <item>"STD_amDistortionCageFx.cage" "Cage" </item>
   <item>"STD_amDistortionCageFx.strength" "Strength (%)" </item>
   <item>"STD_amMaterialFx" "A:M Material" </item>
+  <item>"STD_amMaterialFx.specularShader" "Specular Shader" </item>
   <item>"STD_amMaterialFx.overrideSpecular" "Override Specular" </item>
   <item>"STD_amMaterialFx.specularSize" "Specular Size (%)" </item>
   <item>"STD_amMaterialFx.specularIntensity" "Specular Intensity (%)" </item>

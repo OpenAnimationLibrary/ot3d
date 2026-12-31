@@ -1265,6 +1265,33 @@ void testShine(ToonzScene &scene, const QString &path) {
   require(restoredIntensity && restoredIntensity->getValue(1) == 0 &&
               restoredIntensity->getValue(0) == 25,
           "keyed shine did not survive persistence");
+  auto *shader =
+      dynamic_cast<TIntEnumParam *>(fx.getParams()->getParam("specularShader"));
+  auto *restoredShader = dynamic_cast<TIntEnumParam *>(
+      restored->getParams()->getParam("specularShader"));
+  require(shader && restoredShader && shader->getValue() == 0 &&
+              restoredShader->getValue() == 0,
+          "new or reloaded material lost its Phong shader");
+  // Legacy scene records have specular controls but no shader selector.
+  {
+    TOStream os{TFilePath(saved)};
+    os.openChild("material");
+    os.openChild("params");
+    os.child("overrideSpecular") << 0 << 1;
+    os.closeChild();
+    os.closeChild();
+  }
+  {
+    TIStream is{TFilePath(saved)};
+    std::string tag;
+    require(is.openChild(tag), "read legacy material");
+    AMMaterialFx old;
+    old.loadData(is);
+    is.closeChild();
+    require(old.getAMMaterialSummary(0).find(L"Blinn (Legacy)") !=
+                std::wstring::npos,
+            "legacy material changed highlight shader");
+  }
   // Imported reflective materials still provide direct-light highlights.
   {
     QFile f(path);
@@ -1280,6 +1307,29 @@ void testShine(ToonzScene &scene, const QString &path) {
   const auto imported = sample(0, rig);
   require(imported.r > .5 && imported.g > .5 && imported.b > .5,
           "reflectivity blocked imported shine");
+  auto oblique                = rig;
+  oblique.lights[0].direction = {{.6, 0, .8}};
+  const auto phong            = sample(0, oblique);
+  const auto phongAlias       = fx.getAlias(0, settings);
+  shader->setValue(1);
+  require(
+      sample(0, oblique).b > phong.b && fx.getAlias(0, settings) != phongAlias,
+      "Blinn and Phong share a response or cache entry");
+  // A fileless override must also replace the upstream shader selection.
+  TFxP glossOwner = new AMMaterialFx;
+  auto &gloss     = *static_cast<AMMaterialFx *>(glossOwner.getPointer());
+  gloss.getInputPort(0)->setFx(&fx);
+  dynamic_cast<TBoolParam *>(gloss.getParams()->getParam("overrideSpecular"))
+      ->setValue(true);
+  set(gloss, "specularSize", 10);
+  set(gloss, "specularIntensity", 25);
+  const auto overlay = gloss.get3DRenderScene(0, nullptr, &oblique);
+  require(
+      overlay &&
+          std::abs(overlay->sampleShader(0, {{1.0 / 3, 1.0 / 3, 1.0 / 3}}).b -
+                   phong.b) < 1e-6,
+      "fileless override did not propagate the Phong selection");
+  shader->setValue(0);
   const auto noLights = sample(0, otglb::LightingRig{});
   require(noLights.r < .001, "unlit material produced a specular highlight");
   otglb::LightingRig ambient;

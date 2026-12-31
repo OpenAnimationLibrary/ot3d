@@ -183,6 +183,7 @@ Color shadeSurface(const Surface &s, const Color &diffuse, const Vec3 &normal,
                    const Vec3 &view, const std::vector<SurfaceLight> &lights,
                    double ambient, double master) {
   Color energy{}, specular{};
+  const double ndotv = dot(normal, view);
   for (const auto &light : lights) {
     const double ndotl = std::max(0.0, dot(normal, light.direction));
     // HAttrProperty's Lambert SDK example uses min(1, N.L/falloff).
@@ -191,17 +192,27 @@ Color shadeSurface(const Surface &s, const Color &diffuse, const Vec3 &normal,
             ? (s.diffuseFalloff > 0 ? std::min(1.0, ndotl / s.diffuseFalloff)
                                     : 1.0)
             : 0;
-    Vec3 half{};
-    for (int k = 0; k < 3; ++k) half[k] = view[k] + light.direction[k];
-    const double length = std::sqrt(dot(half, half));
-    double highlight    = 0;
+    double highlight = 0;
     if (s.specularSize > 0 && s.specularIntensity > 0 && ndotl > 0 &&
-        dot(normal, view) > 0 && length > 1e-12) {
-      for (double &v : half) v /= length;
-      // Monotonic Blinn preview width. Hash's exact lobe is not published.
+        ndotv > 0) {
+      double alignment = 0;
+      if (s.phong) {
+        // A:M Technical Reference p. 229 and SDK Phong sample. With L and V
+        // pointing away from the surface, the reflected light is 2(N.L)N - L.
+        alignment = std::clamp(2 * ndotl * ndotv - dot(light.direction, view),
+                               0.0, 1.0);
+      } else {
+        Vec3 half{};
+        for (int k = 0; k < 3; ++k) half[k] = view[k] + light.direction[k];
+        const double length = std::sqrt(dot(half, half));
+        if (length > 1e-12) {
+          for (double &v : half) v /= length;
+          alignment = std::max(0.0, dot(normal, half));
+        }
+      }
+      // Both modes use OT3D's preview width until A:M's mapping is verified.
       const double exponent = std::max(0.01, 2.0 / s.specularSize);
-      highlight             = s.specularIntensity * ndotl *
-                  std::pow(std::max(0.0, dot(normal, half)), exponent);
+      highlight = s.specularIntensity * ndotl * std::pow(alignment, exponent);
     }
     for (int k = 0; k < 3; ++k) {
       energy[k] += float(shade * light.color[k] * light.intensity);
