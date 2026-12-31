@@ -37,7 +37,7 @@ std::string replace(std::string s, const std::string &a, const std::string &b) {
 void testVisibility() {
   using namespace otam;
   // A second patch shares an edge with the original via two welded CPs.
-  const auto pair = parse(replace(source, "<PATCHES>\n24 1 2 4 6", R"AM(<SPLINE>
+  const std::string second = R"AM(<SPLINE>
 262145 1 9 2 . .
 262145 0 10 3 -1 0 . .
 262145 0 11 3 1 0 . .
@@ -45,8 +45,9 @@ void testVisibility() {
 </SPLINE>
 <PATCHES>
 24 1 2 4 6
-24 9 10 11 12)AM"))
-                        .models.front();
+24 9 10 11 12)AM";
+  const auto pair =
+      parse(replace(source, "<PATCHES>\n24 1 2 4 6", second)).models.front();
   const auto original = previewMesh(pair, {});
   check(original.adjoiningPatches.size() == 1, "visibility fixture adjacency");
   const auto left = std::set<Id>{1, 2, 4, 6};
