@@ -3,12 +3,14 @@
 #include <string.h>
 #include <stdlib.h>
 #include <math.h>
+#include <memory>
 
 #include <QApplication>
 #include <QDesktopWidget>
+#include <QSaveFile>
 #include <QTextStream>
-#include <QFile>
 
+#include "timage_io.h"
 #include "tiio_svg.h"
 #include "tvectorimage.h"
 #include "tstroke.h"
@@ -1910,7 +1912,9 @@ TLevelWriterSvg::TLevelWriterSvg(const TFilePath &path, TPropertyGroup *winfo)
 static void writeRegion(TRegion *r, TPalette *plt, QTextStream &out,
                         double ly) {
   if (r->getEdgeCount() == 0 || !r->getStyle()) return;
-  std::vector<const TQuadratic *> quadsOutline;
+  // Store the trimmed curves by value so reversed edges and split
+  // segments can be released immediately during long exports.
+  std::vector<TQuadratic> quadsOutline;
 
   for (int i = 0; i < (int)r->getEdgeCount(); i++) {
     TEdge *e   = r->getEdge(i);
@@ -1919,13 +1923,14 @@ static void writeRegion(TRegion *r, TPalette *plt, QTextStream &out,
     double t0, t1;
     double w0 = e->m_w0, w1 = e->m_w1;
 
+    std::unique_ptr<TStroke> reversed;
     if (w0 > w1) {
-      TStroke *s1 = new TStroke(*s);
-      s1->changeDirection();
+      reversed = std::make_unique<TStroke>(*s);
+      reversed->changeDirection();
       double totalLength = s->getLength();
-      w0 = s1->getParameterAtLength(totalLength - s->getLength(w0));
-      w1 = s1->getParameterAtLength(totalLength - s->getLength(w1));
-      s  = s1;
+      w0 = reversed->getParameterAtLength(totalLength - s->getLength(w0));
+      w1 = reversed->getParameterAtLength(totalLength - s->getLength(w1));
+      s  = reversed.get();
 
       assert(w0 <= w1);
     }
@@ -1934,15 +1939,15 @@ static void writeRegion(TRegion *r, TPalette *plt, QTextStream &out,
     s->getChunkAndT(w1, index1, t1);
 
     for (int j = index0; j <= index1; j++) {
-      const TQuadratic *q = s->getChunk(j);
+      TQuadratic q = *s->getChunk(j);
       if (j == index0 && t0 != 0) {
-        TQuadratic q1, *q2 = new TQuadratic();
-        q->split(t0, q1, *q2);
+        TQuadratic q1, q2;
+        q.split(t0, q1, q2);
         q = q2;
       }
       if (j == index1 && t1 != 1) {
-        TQuadratic *q1 = new TQuadratic(), q2;
-        q->split(t1, *q1, q2);
+        TQuadratic q1, q2;
+        q.split(t1, q1, q2);
         q = q1;
       }
       quadsOutline.push_back(q);
@@ -1957,13 +1962,13 @@ static void writeRegion(TRegion *r, TPalette *plt, QTextStream &out,
 
   out << "style=\"fill:rgb(" << col.r << "," << col.g << "," << col.b
       << ");fill-opacity:" << (col.m / 255.0) << "\" \n";
-  out << "d=\"M " << quadsOutline[0]->getP0().x << " "
-      << ly - quadsOutline[0]->getP0().y << "\n";
+  out << "d=\"M " << quadsOutline[0].getP0().x << " "
+      << ly - quadsOutline[0].getP0().y << "\n";
 
   for (int i = 0; i < quadsOutline.size(); i++)
-    out << "Q " << quadsOutline[i]->getP1().x << ","
-        << ly - quadsOutline[i]->getP1().y << "," << quadsOutline[i]->getP2().x
-        << "," << ly - quadsOutline[i]->getP2().y << "\n";
+    out << "Q " << quadsOutline[i].getP1().x << ","
+        << ly - quadsOutline[i].getP1().y << "," << quadsOutline[i].getP2().x
+        << "," << ly - quadsOutline[i].getP2().y << "\n";
   out << "Z \" /> \n";
   for (int i = 0; i < (int)r->getSubregionCount(); i++)
     writeRegion(r->getSubregion(i), plt, out, ly);
@@ -1993,6 +1998,7 @@ static void writeOutlineStroke(TStroke *s, TPalette *plt, QTextStream &out,
         << ly - quadsOutline[i]->getP1().y << "," << quadsOutline[i]->getP2().x
         << "," << ly - quadsOutline[i]->getP2().y << "\n";
   out << "Z \" /> \n";
+  for (auto *curve : quadsOutline) delete curve;
 }
 
 //----------------------------------------------------------
@@ -2105,8 +2111,10 @@ void TImageWriterSvg::save(const TImageP &img) {
   TRectD r  = v->getBBox();
   double ly = r.getP00().y + r.getP11().y;
 
-  QFile file(this->getFilePath().getQString());
-  if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) return;
+  QSaveFile file(getFilePath().getQString());
+  file.setDirectWriteFallback(false);
+  if (!file.open(QIODevice::WriteOnly | QIODevice::Text))
+    throw TImageException(getFilePath(), file.errorString().toStdString());
 
   QTextStream out(&file);
   out.setRealNumberPrecision(1);
@@ -2115,9 +2123,16 @@ void TImageWriterSvg::save(const TImageP &img) {
   out << "<?xml version=\"1.0\"?>\n";
   out << "<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" "
          "\"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\">\n";
-  out << "<svg xmlns=\"http://www.w3.org/2000/svg\" version=\"1.1\">\n";
+  // Keep the viewport and origin independent of the path coordinate rounding.
+  const QString width = QString::number(r.getLx() > 0 ? r.getLx() : 1, 'g', 17);
+  const QString height =
+      QString::number(r.getLy() > 0 ? r.getLy() : 1, 'g', 17);
+  out << "<svg xmlns=\"http://www.w3.org/2000/svg\" version=\"1.1\""
+      << " width=\"" << width << "\" height=\"" << height << "\" viewBox=\"0 0 "
+      << width << " " << height << "\">\n";
 
-  out << "<g transform=\"translate(" << -r.getP00().x << "," << -r.getP00().y
+  out << "<g transform=\"translate(" << QString::number(-r.x0, 'g', 17) << ","
+      << QString::number(-r.y0, 'g', 17)
       << ")\" stroke-width=\"0\" fill=\"none\" >\n";
 
   bool isCenterline =
@@ -2144,6 +2159,9 @@ void TImageWriterSvg::save(const TImageP &img) {
   out << "</g> \n";
 
   out << "</svg> \n";
+  out.flush();
+  if (out.status() != QTextStream::Ok || !file.commit())
+    throw TImageException(getFilePath(), "Cannot finish SVG export");
 }
 
 //-----------------------------------------------------------------------------

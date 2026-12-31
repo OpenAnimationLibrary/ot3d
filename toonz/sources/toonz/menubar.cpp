@@ -108,6 +108,28 @@ void ensureHelpActions(QMenu *helpMenu) {
   enableQuicklinkEditing(helpMenu);
 }
 
+// Older room layouts can place Export Level in File, Level or a submenu.
+// Respect an existing SVG command anywhere in the saved layout.
+void ensureExportToSVG(QMenuBar *menuBar) {
+  auto *commands = CommandManager::instance();
+  auto *svg      = commands->getAction(MI_ExportToSVG);
+  if (!svg || menuBar->actions().contains(svg)) return;
+
+  auto *anchor    = commands->getAction(MI_ExportLevel);
+  QMenu *target   = nullptr;
+  QAction *before = nullptr;
+  for (QMenu *menu : menuBar->findChildren<QMenu *>()) {
+    const auto actions = menu->actions();
+    if (actions.contains(svg)) return;
+    const int index = actions.indexOf(anchor);
+    if (!target && index >= 0) {
+      target = menu;
+      before = actions.value(index + 1);
+    }
+  }
+  if (target) target->insertAction(before, svg);
+}
+
 bool menuContainsAction(QMenu *menu, QAction *target) {
   for (QAction *action : menu->actions()) {
     if (action == target) return true;
@@ -487,6 +509,7 @@ QMenuBar *StackedMenuBar::loadMenuBar(const TFilePath &fp) {
     qDebug() << "XML error:" << reader.errorString();
     return 0;
   }
+  ensureExportToSVG(menuBar);
   return menuBar;
 }
 
@@ -565,6 +588,7 @@ QMenuBar *StackedMenuBar::createCleanupMenuBar() {
   addMenuItem(filesMenu, MI_SaveLevel);
   addMenuItem(filesMenu, MI_SaveLevelAs);
   addMenuItem(filesMenu, MI_ExportLevel);
+  addMenuItem(filesMenu, MI_ExportToSVG);
   addMenuItem(filesMenu, MI_OpenRecentLevel);
   filesMenu->addSeparator();
   addMenuItem(filesMenu, MI_ConvertFileWithInput);
@@ -699,6 +723,7 @@ QMenuBar *StackedMenuBar::createPltEditMenuBar() {
   addMenuItem(filesMenu, MI_SaveLevel);
   addMenuItem(filesMenu, MI_SaveLevelAs);
   addMenuItem(filesMenu, MI_ExportLevel);
+  addMenuItem(filesMenu, MI_ExportToSVG);
   addMenuItem(filesMenu, MI_OpenRecentLevel);
   addMenuItem(filesMenu, MI_LevelSettings);
   filesMenu->addSeparator();
@@ -873,6 +898,7 @@ QMenuBar *StackedMenuBar::createInknPaintMenuBar() {
   addMenuItem(filesMenu, MI_SaveLevelAs);
   addMenuItem(filesMenu, MI_OpenRecentLevel);
   addMenuItem(filesMenu, MI_ExportLevel);
+  addMenuItem(filesMenu, MI_ExportToSVG);
   addMenuItem(filesMenu, MI_LevelSettings);
   addMenuItem(filesMenu, MI_CanvasSize);
   filesMenu->addSeparator();
@@ -1080,6 +1106,7 @@ QMenuBar *StackedMenuBar::createXsheetMenuBar() {
   addMenuItem(levelsMenu, MI_SaveLevel);
   addMenuItem(levelsMenu, MI_SaveLevelAs);
   addMenuItem(levelsMenu, MI_ExportLevel);
+  addMenuItem(levelsMenu, MI_ExportToSVG);
   addMenuItem(levelsMenu, MI_OpenRecentLevel);
   addMenuItem(levelsMenu, MI_LevelSettings);
   addMenuItem(levelsMenu, MI_CanvasSize);
@@ -1451,6 +1478,7 @@ QMenuBar *StackedMenuBar::createFullMenuBar() {
   addMenuItem(levelMenu, MI_SaveAllLevels);
   addMenuItem(levelMenu, MI_OpenRecentLevel);
   addMenuItem(levelMenu, MI_ExportLevel);
+  addMenuItem(levelMenu, MI_ExportToSVG);
   addMenuItem(levelMenu, MI_ExportAllLevels);
   levelMenu->addSeparator();
   addMenuItem(levelMenu, MI_AddFrames);
