@@ -55,6 +55,13 @@ from A:M before importing. A successful parse alone cannot establish parity.
 | D8 | A white surface facing one light at half, one and twice its Fall-Off distance. Disable ambient light and use linear samples. | At twice the distance, expect relative intensity 1, 0.5 and 0.25 at 0%, 50% and 100% attenuation. Measure intermediate settings separately. |
 | D9 | Black diffuse, white highlight, single light, fixed exposure and normal | Sweep the view angle. Compare peak direction and half-maximum width at several Specular Sizes. A Phong lobe alone does not establish the size conversion. |
 
+### Reproducing the A2 checks
+
+Use the [model and surface comparison procedure](AM_A2_COMPARISON.md) to
+check each feature independently and to follow a stamped, weighted arm
+from its rest pose through a 90° bend. Keep numerical regressions separate
+from the visual comparison with A:M 19.5 required for the A2 milestone.
+
 ## Coverage
 
 **Match**: agrees with the reference. **Partial**: a bounded subset works.
@@ -81,8 +88,8 @@ from A:M before importing. A successful parse alone cannot establish parity.
 | Weighted CPs | 193–197, 207 | Gap | Linear blend. Today one weighted CP skips the entire rig | A2 |
 | Groups, pivots, group surface | 68–71 | Partial | Full per-property surface, after D7 | A2 |
 | Render As Lines | 71 | Gap | Map to Ink Lines: color, width, transparency. Randomness later | A2 |
-| Decals: stamps, planar/cylindrical/spherical, repeat, seamless, frame | 59–67 | Partial | Import stamped UVs and images. Link them to Decal Manager layers | A2 |
-| Decal types: color, transparency, bump, specular, diffuse, reflectivity, ambiance, cookie-cut, displacement, fractal, normal | 62–67 | Gap | Color, cookie-cut, transparency and diffuse first; then normal and bump; displacement last | A2, A7 |
+| Decals: stamps, planar/cylindrical/spherical, repeat, seamless, frame | 59–67 | Partial | Compare stamp boundaries and color placement. Check native images and live links separately from static bakes | A2 |
+| Decal types: color, transparency, bump, specular, diffuse, reflectivity, ambiance, cookie-cut, displacement, fractal, normal | 62–67 | Gap | Test color, cookie-cut, transparency and diffuse independently before normal, bump and displacement | A2, A7 |
 | Constant material attributes | 16–20 | Partial | Fix D4–D7. Add Reflection Filter | A1 |
 | Combiners: checker, gradient, spherical, turbulence | 21–24 | Gap | Native evaluation of the tree, never a flattened first attribute | A7 |
 | Texture and shader plug-ins | 16, 42–44, 228–229 | Report | Never load native plug-ins | – |
