@@ -217,4 +217,85 @@ Project parseProject(std::string source, double fps, int first) {
         "translation and spherical quaternion interpolation.");
   return result;
 }
+
+BoneAction readBoneAction(std::string source, const Model &model, double fps,
+                          int firstRow) {
+  if (!std::isfinite(fps) || fps <= 0 || fps > 1000 || firstRow < 0)
+    throw std::runtime_error("Invalid scene timing");
+  const auto d        = parseSource(std::move(source), "ACTIONFILE");
+  const auto sections = children(d, d.nodes.front(), "ACTIONS");
+  if (sections.size() != 1 || sections.front()->children.size() != 1)
+    throw std::runtime_error("Choose a file with exactly one A:M Action.");
+  const auto &action = d.nodes[sections.front()->children.front()];
+  if (action.name != "ACTION") throw std::runtime_error("Missing A:M Action.");
+  Rig rig;
+  for (const auto &bone : model.bones)
+    if (!rig.emplace(bone.name, bone).second) rig[bone.name].path.clear();
+
+  // Require a complete, named skeletal Action. Never silently import only
+  // part of a mixed muscle, model, pose or constraint Action.
+  BoneAction result;
+  result.defaultModel = field(d, action, "DefaultModel");
+  for (const auto i : action.children) {
+    const auto &group = d.nodes[i];
+    if (group.name == "FileInfo") continue;
+    if (group.name == "HasStride" && field(d, group, "Value") == "FALSE" &&
+        group.children.empty())
+      continue;
+    if (group.name != "OBJECTSHORTCUT" ||
+        field(d, group, "MatchName") != "Bones")
+      throw std::runtime_error(
+          "Expected a bone-only Action. Unsupported section: " + group.name);
+    for (const auto j : group.children) {
+      const auto &target = d.nodes[j];
+      const auto name    = field(d, target, "MatchName");
+      const auto found   = rig.find(name);
+      if (target.name != "OBJECTSHORTCUT" || found == rig.end() ||
+          found->second.path.empty())
+        throw std::runtime_error("Missing or ambiguous A:M bone: " + name);
+      if (target.children.size() != 1)
+        throw std::runtime_error("Expected one transform for bone " + name);
+      const auto &transform = d.nodes[target.children.front()];
+      if (transform.name != "EMPTYDRIVER" ||
+          field(d, transform, "MatchName") != "Transform")
+        throw std::runtime_error("Unsupported bone driver for " + name);
+      auto &mask = result.channels[found->second.path];
+      for (const auto k : transform.children) {
+        const auto &driver = d.nodes[k];
+        if (driver.name == "QUATERNIONROTATEDRIVER" ||
+            driver.name == "EULERROTATEDRIVER") {
+          if (mask & 8u) throw std::runtime_error("Duplicate bone rotation.");
+          if (driver.children.empty() ||
+              children(d, driver, "CHANNELDRIVER").size() !=
+                  driver.children.size())
+            throw std::runtime_error(
+                "Missing or unsupported rotation channels.");
+          mask |= 8u;
+        } else if (driver.name == "EMPTYDRIVER" &&
+                   field(d, driver, "MatchName") == "Translate") {
+          if (driver.children.empty())
+            throw std::runtime_error("Empty bone translation.");
+          for (const auto c : driver.children) {
+            const auto &channel = d.nodes[c];
+            const auto axis     = field(d, channel, "MatchName");
+            const auto index    = std::string("XYZ").find(axis);
+            if (channel.name != "TRANSLATECHANNELDRIVER" || axis.size() != 1 ||
+                index == std::string::npos || (mask & (1u << index)))
+              throw std::runtime_error(
+                  "Invalid or duplicate bone translation.");
+            mask |= 1u << index;
+          }
+        } else
+          throw std::runtime_error("Unsupported transform on bone " + name);
+      }
+    }
+  }
+  std::size_t budget = 500000;
+  ProjectModel baked;
+  result.interpolated =
+      bindBoneAction(d, action, rig, baked, fps, firstRow, budget);
+  result.frames    = baked.frames;
+  result.animation = std::move(baked.animation);
+  return result;
+}
 }  // namespace otam

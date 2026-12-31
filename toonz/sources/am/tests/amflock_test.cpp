@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 
 namespace {
@@ -225,6 +226,108 @@ void testPivotMotion() {
         "seeking changed translation or keys");
 }
 
+void testBoneMix() {
+  auto model = rig();
+  // Parent X is negative local Y. The rest offset must not enter the mix.
+  model.bones[1].restLocal = multiply(translation(4, 5, 6), rotation(0, 0, 90));
+  auto base                = separation();
+  base.flock.keys          = {{0, .25}, {10, .9}};
+  base.tracks["Child"][4].translation = {1, 2, 3};
+  auto &left                          = base.tracks["Wing L"];
+  left[0].translation                 = {2, -2, 4};
+  left[10].translation                = {12, -12, 14};
+  rotateBone(left[10], 0, 1);
+  BoneAnimation clip;
+  for (int row = 3; row <= 5; ++row)
+    clip.tracks["Wing L"][row].translation = {99, -20, 100};
+  const auto mix = [&](BoneMix mode, double ratio, unsigned mask = 1) {
+    return mixBoneAction(base, clip, model, {{"Wing L", mask}}, mode, ratio);
+  };
+  const auto replaced = mix(BoneMix::Replace, 0);
+  check(replaced.flock == base.flock &&
+            replaced.tracks.at("Child") == base.tracks.at("Child") &&
+            left.size() == 2 && replaced.tracks.at("Wing L").size() == 7,
+        "mix changed the flock, the source or an unrelated track");
+  for (int row = 0; row <= 10; ++row) {
+    auto expected = sampleBone(base, "Wing L", row);
+    if (row >= 3 && row <= 5) expected.translation[1] = -20;
+    const auto actual = sampleBone(replaced, "Wing L", row);
+    check(
+        distance(actual.translation, expected.translation) < 1e-9 &&
+            distance(transform(rotation(actual.rotation), {0, 1, 0}),
+                     transform(rotation(expected.rotation), {0, 1, 0})) < 1e-9,
+        "partial parent-axis replacement or guard key changed another channel");
+  }
+  check(
+      distance(sampleBone(mix(BoneMix::Add, 2), "Wing L", 4).translation,
+               {6, -46, 8}) < 1e-9 &&
+          distance(sampleBone(mix(BoneMix::Blend, .5), "Wing L", 4).translation,
+                   {6, -13, 8}) < 1e-9,
+      "Add or Blend used a previous mixed key as the input");
+  for (auto mode : {BoneMix::Add, BoneMix::Blend})
+    check(mix(mode, 0).tracks == base.tracks, "zero ratio added keys");
+  check(
+      readBoneAnimation(writeBoneAnimation(replaced)).tracks == replaced.tracks,
+      "mixed animation failed to round trip");
+  const auto fresh =
+      mixBoneAction({}, clip, model, {{"Wing L", 7}}, BoneMix::Replace, 1);
+  check(
+      sampleBone(fresh, "Wing L", 1) == BoneTransform{} &&
+          sampleBone(fresh, "Wing L", 15) == clip.tracks.at("Wing L").at(5),
+      "new track leaked before its first row or failed to hold the last pose");
+
+  const double pi = std::acos(-1.);
+  left.clear();
+  left[0].translation = {5, 4, 3};
+  rotateBone(left[0], 0, pi / 2);
+  auto &turn = clip.tracks["Wing L"];
+  turn.clear();
+  rotateBone(turn[0], 1, pi / 2);
+  auto expected = left[0];
+  rotateBone(expected, 1, pi / 4);
+  const auto added = sampleBone(mix(BoneMix::Add, .5, 8), "Wing L", 0);
+  check(added.translation == left[0].translation &&
+            distance(transform(rotation(added.rotation), {1, 0, 0}),
+                     transform(rotation(expected.rotation), {1, 0, 0})) < 1e-9,
+        "additive rotation was not composed in local axes");
+
+  // Between 170 and -170 degrees the shorter arc passes through 180.
+  left[0] = {};
+  turn[0] = {};
+  rotateBone(left[0], 2, 170 * pi / 180);
+  rotateBone(turn[0], 2, -170 * pi / 180);
+  for (int pass = 0; pass < 2; ++pass) {
+    const auto blended = sampleBone(mix(BoneMix::Blend, .5, 8), "Wing L", 0);
+    check(distance(transform(rotation(blended.rotation), {1, 0, 0}),
+                   {-1, 0, 0}) < 1e-9,
+          "quaternion blend took the long path");
+    for (double &v : turn[0].rotation) v = -v;
+  }
+  left[0] = {};
+  turn[0] = {};
+  rotateBone(turn[0], 2, pi / 180);
+  const auto extra = sampleBone(mix(BoneMix::Blend, 5, 8), "Wing L", 0);
+  check(distance(transform(rotation(extra.rotation), {1, 0, 0}),
+                 transform(rotation(0, 0, 5), {1, 0, 0})) < 1e-9,
+        "500% blend did not extrapolate the rotation");
+  const auto invalid = [&](double ratio, unsigned mask) {
+    try {
+      mix(BoneMix::Add, ratio, mask);
+    } catch (const std::runtime_error &) {
+      return true;
+    }
+    return false;
+  };
+  check(invalid(-.1, 1) && invalid(5.01, 1) &&
+            invalid(std::numeric_limits<double>::quiet_NaN(), 1) &&
+            invalid(1, 0) && invalid(1, 16),
+        "invalid mix settings accepted");
+  turn[0].translation = {1e9, 0, 0};
+  check(invalid(5, 7), "out-of-range blended motion accepted");
+  turn[2] = {};
+  check(invalid(1, 1), "missing baked frame accepted");
+}
+
 void testStorage() {
   const std::string legacy = "1\n\"Root\" 5 1 2 3 0 0 0 1\n";
   const auto keys          = readBoneAnimation(legacy);
@@ -284,6 +387,7 @@ int main() {
     testSampling();
     testTranslation();
     testPivotMotion();
+    testBoneMix();
     testStorage();
     return 0;
   } catch (const std::exception &e) {

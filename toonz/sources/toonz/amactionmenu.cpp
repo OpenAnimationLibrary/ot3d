@@ -1,6 +1,9 @@
 #include "amactionmenu.h"
 
 #include "amaction.h"
+#include "amboneactiondialog.h"
+#include "toonz/sceneproperties.h"
+#include "toutputproperties.h"
 #include "functioneditortracks.h"
 #include "historytypes.h"
 #include "tapp.h"
@@ -158,7 +161,7 @@ void writeActionFile(const QString &path, const otam::Action &action) {
                          .toStdWString());
 }
 
-otam::Action readActionFile(const QString &path) {
+std::string readActionSource(const QString &path) {
   if (!QFileInfo(path).isFile())
     throw TException(
         QObject::tr("Choose an existing .act file.").toStdWString());
@@ -177,7 +180,11 @@ otam::Action readActionFile(const QString &path) {
     throw TException(QObject::tr("Could not read the A:M action.\n%1")
                          .arg(file.errorString())
                          .toStdWString());
-  return otam::parseAction(bytes.toStdString());
+  return bytes.toStdString();
+}
+
+otam::Action readActionFile(const QString &path) {
+  return otam::parseAction(readActionSource(path));
 }
 
 void attachAction(const ActionTarget &target, const QString &path,
@@ -186,6 +193,90 @@ void attachAction(const ActionTarget &target, const QString &path,
   changeBinding(target, {target.level, TFilePath(path), target.row, action},
                 name);
   TApp::instance()->getCurrentFrame()->setFrame(target.row);
+}
+
+class ImportBoneKeys final : public TUndo {
+  TXshLevelColumnP m_column;
+  AMBoneBinding m_before, m_after;
+  void apply(const AMBoneBinding &expected, const AMBoneBinding &next) const {
+    auto *app          = TApp::instance();
+    auto *sheet        = m_column->getXsheet();
+    const auto current = m_column->getAMBones();
+    if (!sheet || app->getCurrentScene()->getScene() != sheet->getScene() ||
+        current.animation != expected.animation ||
+        current.level != expected.level)
+      return;
+    m_column->setAMBones(next);
+    app->getCurrentScene()->notifySceneChanged();
+    app->getCurrentXsheet()->notifyXsheetChanged();
+  }
+
+public:
+  ImportBoneKeys(const ActionTarget &target,
+                 std::shared_ptr<const otam::BoneAnimation> keys)
+      : m_column(target.column)
+      , m_before(m_column->getAMBones())
+      , m_after{target.level, std::move(keys)} {}
+  void undo() const override { apply(m_after, m_before); }
+  void redo() const override { apply(m_before, m_after); }
+  QString getHistoryString() override {
+    return QObject::tr("Import A:M Bone Action");
+  }
+  int getHistoryType() override { return HistoryType::Xsheet; }
+  int getSize() const override {
+    size_t bytes = sizeof(*this);
+    for (const auto *binding : {&m_before, &m_after})
+      if (binding->animation)
+        for (const auto &track : binding->animation->tracks)
+          bytes += track.first.size() +
+                   track.second.size() *
+                       (sizeof(otam::BoneTransform) + 4 * sizeof(void *));
+    return int(bytes);
+  }
+};
+
+void importBoneAction(const ActionTarget &target, QWidget *parent) {
+  const auto path = QFileDialog::getOpenFileName(
+      parent, QObject::tr("Import A:M Bone Action"),
+      QFileInfo(target.modelPath()).absolutePath(),
+      QObject::tr("Animation:Master Actions (*.act)"));
+  if (path.isEmpty() || !target.isCurrent()) return;
+  if (!isActionPath(QFileInfo(path)))
+    throw std::runtime_error("Choose an A:M .act file.");
+  const auto model = target.level->getAMLevel()->editableModel();
+  if (!model || model->bones.empty()) return;
+  const auto before = target.column->getAMBones();
+  if (before.animation && before.level != target.level)
+    throw std::runtime_error(
+        "This column already holds bone keys for a different level. Use a "
+        "separate column.");
+  const auto sceneRate = [&] {
+    return target.xsheet->getScene()
+        ->getProperties()
+        ->getOutputProperties()
+        ->getFrameRate();
+  };
+  const auto fps = sceneRate();
+  const auto clip =
+      otam::readBoneAction(readActionSource(path), *model, fps, target.row);
+  AMBoneActionDialog dialog(parent, QFileInfo(path).fileName(), clip,
+                            model->name, target.row, fps);
+  if (dialog.exec() != QDialog::Accepted || dialog.ratio() == 0 ||
+      !target.isCurrent())
+    return;
+  const auto current = target.column->getAMBones();
+  if (current.animation != before.animation || current.level != before.level ||
+      target.level->getAMLevel()->editableModel() != model ||
+      sceneRate() != fps)
+    throw std::runtime_error(
+        "The target or scene timing changed. Reopen Import Bone Action.");
+  const otam::BoneAnimation rest;
+  auto mixed = std::make_shared<const otam::BoneAnimation>(otam::mixBoneAction(
+      before.animation ? *before.animation : rest, clip.animation, *model,
+      clip.channels, dialog.method(), dialog.ratio()));
+  auto undo  = std::make_unique<ImportBoneKeys>(target, std::move(mixed));
+  undo->redo();
+  TUndoManager::manager()->add(undo.release());
 }
 
 void createAction(const ActionTarget &target, QWidget *parent) {
@@ -354,6 +445,11 @@ void addAMActionMenu(QMenu &menu, TXsheet *xsheet, int row, int column) {
       QObject::tr("Load Action..."), actionMenu,
       [parent, target] { runActionCommand(loadAction, target, parent); });
   load->setEnabled(editable);
+  if (const auto model = level->editableModel(); model && !model->bones.empty())
+    actionMenu->addAction(QObject::tr("Import Bone Action..."), actionMenu,
+                          [parent, target] {
+                            runActionCommand(importBoneAction, target, parent);
+                          });
 
   const auto attached = target.binding();
   if (!attached.action) return;

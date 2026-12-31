@@ -42,6 +42,15 @@ struct BoneAnimation {
   bool empty() const { return tracks.empty() && flock.members.empty(); }
 };
 
+// Bake one skeletal Action over the column's existing keys. The mask for
+// each target uses 1/2/4 for parent-space X/Y/Z translation and 8 for
+// local rotation. Add and Blend accept ratios from 0 through 5 (500%).
+enum class BoneMix { Replace, Add, Blend };
+BoneAnimation mixBoneAction(const BoneAnimation &base,
+                            const BoneAnimation &clip, const Model &model,
+                            const std::map<std::string, unsigned> &channels,
+                            BoneMix mode, double ratio);
+
 struct PosedBone {
   Matrix frame;
   bool animated;

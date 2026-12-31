@@ -211,7 +211,7 @@ attached Action. The Sculpt Tool can key bias with a muscle Action attached. Mov
 existing scene frame. Exported keys carry the motion offsets and use the
 recipient model's base shape on load.
 
-The first interchange scope is one text A:M `.act` with compact muscle
+**Load Action** reads one text A:M `.act` with compact muscle
 position channels. OT3D checks the control-point IDs and their spline
 references against the destination model. Native action time uses 135,000
 ticks per second and retains fractional frame timing across frame rates.
@@ -255,9 +255,44 @@ from A:M 17. Visual comparison with an A:M 19.5 bend remains open.
 
 An invalid weight or an incomplete blend without a remaining owner leaves the
 base geometry available and reports a skipped rig. Null parents supply bone
-frames. Weight editing, falloff calculation, A:M relationships, constraints,
-IK and standalone bone `.act` files remain outside this scope. Bone-specific
-cages still use primary assignment.
+frames. Weight editing, falloff calculation, A:M relationships, constraints
+and IK remain outside this scope. Bone-specific cages still use primary
+assignment.
+
+### Import a bone Action into a column
+
+1. Stop playback. Right-click a rigged model cell in the top Xsheet or
+   Viewer and choose **Action > Import Bone Action...**. The clicked row
+   is the first frame of the imported motion.
+2. Choose a text `.act` with one skeletal Action. Check the matched bone
+   count, frame range, target rig and frame rate. Bone names must be
+   unique and match exactly. Check orientations when reusing an Action
+   on a different rig. Translation distances keep their original scale.
+3. Choose how to combine the imported channels with the column's existing
+   motion and click **Import Keys**. Extend the exposure as needed.
+
+| Method | Result on matched channels |
+| --- | --- |
+| Replace | Use the imported movement. This is the default. |
+| Add | Apply an extra displacement or local rotation to the current pose. Use this to add a wave to a walk. |
+| Cross Blend | Move from the existing pose toward the imported pose. At 50% the result is halfway between them. |
+
+Add and Cross Blend accept ratios from 0% to 500%. Zero leaves the column
+unchanged. Values above 100% exaggerate the displacement or turn. Rotation
+mixing uses the shortest local turn for each sample.
+
+The command bakes one key per scene row through the last source key.
+It preserves other bones, unkeyed translation axes, muscle animation
+and flock settings. Earlier motion stays intact. Later motion resumes
+on the next row if the bone had future keys. Otherwise its final pose
+holds. Undo restores the previous keys. Save the scene to keep the bake.
+The external file stays unchanged. Later edits to it require a new import.
+
+The command uses the same bone channel reader as project import.
+It handles named bone transforms and rejects mixed muscle, constraint
+and pose Actions. Interpolation follows the project preview. Continuous
+Action layers, stride motion and transitions remain future work.
+See the A:M Technical Reference, pp. 123–126 and 138–139.
 
 ## Bone Flocking Constraint
 
