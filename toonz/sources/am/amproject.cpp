@@ -1,4 +1,5 @@
 #include "amproject.h"
+#include "amaction.h"
 #include <algorithm>
 #include <cmath>
 #include <locale>
@@ -39,14 +40,17 @@ std::vector<const Node *> children(const Document &d, const Node &n,
   return v;
 }
 using Rig = std::map<std::string, NativeBone>;
-void bindBoneAction(const Document &d, const Node &action, const Rig &rig,
+// Return whether sampling can be affected by interpolation flags.
+bool bindBoneAction(const Document &d, const Node &action, const Rig &rig,
                     ProjectModel &model, double fps, int first,
                     size_t &budget) {
   if (!model.animation.tracks.empty())
     throw std::runtime_error("additional Action saved separately");
+  // A:M Technical Reference pp. 11, 214. Keep source times in native
+  // ticks until sampling the destination scene. The existing 1000 second
+  // limit keeps every tick index within the integer track key range.
   BoneAnimation keys;
   int last = 0;
-  // A:M timecodes use 30 ticks per second, irrespective of display FPS.
   for (auto group : children(d, action, "OBJECTSHORTCUT")) {
     if (field(d, *group, "MatchName") != "Bones") continue;
     for (auto target : children(d, *group, "OBJECTSHORTCUT")) {
@@ -82,21 +86,17 @@ void bindBoneAction(const Document &d, const Node &action, const Rig &rig,
                 continue;
               std::istringstream in(line);
               in.imbue(std::locale::classic());
-              int flag, t;
+              int flag;
+              std::string time;
               double value;
-              if (!(in >> flag >> t) || t < 0 || t > 30000)
-                throw std::runtime_error("invalid key");
-              if (in.peek() == ':') {
-                in.get();
-                int sub;
-                if (!(in >> sub) || sub < 0 || sub >= 30)
-                  throw std::runtime_error("invalid timecode");
-                t = 30 * t + sub;
-              }
-              if (t > 30000 || (in.peek() != ' ' && in.peek() != '\t') ||
-                  !(in >> value) || !std::isfinite(value) ||
+              if (!(in >> flag >> time >> value) || !std::isfinite(value) ||
                   std::abs(value) > 1e6)
-                throw std::runtime_error("invalid key value");
+                throw std::runtime_error("invalid key");
+              const auto ticks =
+                  readActionTicks(time, ActionTimeFormat::Project);
+              if (ticks > 1000 * ActionTicksPerSecond)
+                throw std::runtime_error("Action exceeds duration limit");
+              const int t  = int(ticks);
               unsigned bit = 1u << (k + (rot ? 0 : 4));
               if (masks[t] & bit) throw std::runtime_error("duplicate key");
               masks[t] |= bit;
@@ -127,18 +127,25 @@ void bindBoneAction(const Document &d, const Node &action, const Rig &rig,
     }
   }
   if (keys.tracks.empty()) throw std::runtime_error("no supported bone tracks");
-  int end = int(std::round(last * fps / 30));
+  // Include the first scene row on or after the end. Snapping an off-grid
+  // endpoint to the preceding row changes that row (possibly even row 0).
+  const int end = int(std::ceil(last * fps / ActionTicksPerSecond));
   if (end > 100000 || keys.tracks.size() > budget / (end + 1) ||
       first > std::numeric_limits<int>::max() - end - 1)
     throw std::runtime_error("Action exceeds key budget");
   budget -= keys.tracks.size() * (end + 1);
   model.frames = end + 1;
-  for (auto &entry : keys.tracks) {
+  bool interpolated = false;
+  for (const auto &entry : keys.tracks) {
+    if (entry.second.size() > 1) interpolated = true;
     auto &dest = model.animation.tracks[entry.first];
-    for (int i = 0; i <= end; ++i)
-      dest.emplace(first + i, sampleBone(keys, entry.first,
-                                         i == end ? last : i * 30 / fps));
+    for (int i = 0; i <= end; ++i) {
+      const double tick =
+          i == end ? last : double(i) * ActionTicksPerSecond / fps;
+      dest.emplace(first + i, sampleBone(keys, entry.first, tick));
+    }
   }
+  return interpolated;
 }
 }  // namespace
 Project parseProject(std::string source, double fps, int first) {
@@ -177,6 +184,7 @@ Project parseProject(std::string source, double fps, int first) {
     }
   if (result.models.empty())
     throw std::runtime_error("No embedded A:M models found");
+  bool interpolated = false;
   size_t budget = 500000;  // Bound expanded keys across the entire project.
   for (auto actions : children(d, root, "ACTIONS"))
     for (auto n : children(d, *actions, "ACTION")) {
@@ -194,11 +202,19 @@ Project parseProject(std::string source, double fps, int first) {
         if (target == index.end())
           throw std::runtime_error("no matching model");
         auto i = target->second;
-        bindBoneAction(d, *n, rigs[i], result.models[i], fps, first, budget);
+        if (bindBoneAction(d, *n, rigs[i], result.models[i], fps, first,
+                           budget))
+          interpolated = true;
       } catch (const std::runtime_error &e) {
         result.warnings.push_back(name + ": " + e.what());
       }
     }
+  // Technical Reference pp. 212–213. The text flag mapping still needs
+  // authored samples for each mode. Keep the flags in the extracted Action.
+  if (interpolated)
+    result.warnings.emplace_back(
+        "Bone Action interpolation modes were not imported. OT3D uses linear "
+        "translation and spherical quaternion interpolation.");
   return result;
 }
 }  // namespace otam

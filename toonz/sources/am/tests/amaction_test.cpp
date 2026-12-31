@@ -137,6 +137,8 @@ int main() {
     expect(otam::writeAction(batch) == beforeIncompatible,
            "incompatible track partially changed the action");
 
+    rejects([] { otam::parseAction(source("2 1 30 0 0 0")); },
+            "project-only frame count accepted in a compact Action");
     rejects([] { otam::parseAction(source("2 1 0.4500 0 0 0")); },
             "out-of-range subframe accepted");
     rejects([] { otam::parseAction(source("2 1 0 0 0 0 0 1 1 1")); },

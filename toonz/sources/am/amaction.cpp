@@ -16,11 +16,8 @@
 namespace otam {
 namespace {
 
-// HashTime.h uses 135,000 ticks per second. A:M's text format divides
-// each second into 30 frame units, with a tick remainder after the dot.
-constexpr std::int64_t TicksPerSecond = 135000;
 constexpr int FramesPerSecond         = 30;
-constexpr std::int64_t TicksPerFrame  = TicksPerSecond / FramesPerSecond;
+constexpr std::int64_t TicksPerFrame  = ActionTicksPerSecond / FramesPerSecond;
 // Keep tick precision when converting between the native clock and double.
 constexpr std::int64_t MaxTicks = std::int64_t{1} << 50;
 constexpr double MaxOffset      = 2e9;
@@ -33,7 +30,7 @@ constexpr std::size_t MaxPositionKeys = 480000;
 }
 
 std::int64_t actionTicks(double seconds) {
-  const double scaled = seconds * TicksPerSecond;
+  const double scaled = seconds * ActionTicksPerSecond;
   if (!std::isfinite(scaled) || scaled < 0 || scaled > MaxTicks)
     fail("time is out of range");
   return std::llround(scaled);
@@ -50,24 +47,12 @@ std::int64_t readUnsigned(std::string_view text) {
 }
 
 double readTime(std::string_view text) {
-  const auto colon = text.find(':');
-  const auto seconds =
-      colon == std::string_view::npos ? 0 : readUnsigned(text.substr(0, colon));
-  if (colon != std::string_view::npos) text.remove_prefix(colon + 1);
-  const auto dot   = text.find('.');
-  const auto frame = readUnsigned(text.substr(0, dot));
-  const auto tick =
-      dot == std::string_view::npos ? 0 : readUnsigned(text.substr(dot + 1));
-  if (seconds > MaxTicks / TicksPerSecond || frame >= FramesPerSecond ||
-      tick >= TicksPerFrame)
-    fail("time is out of range");
-  const auto ticks = seconds * TicksPerSecond + frame * TicksPerFrame + tick;
-  if (ticks > MaxTicks) fail("time is out of range");
-  return double(ticks) / TicksPerSecond;
+  return double(readActionTicks(text, ActionTimeFormat::Compact)) /
+         ActionTicksPerSecond;
 }
 
 void writeTime(std::ostream &out, std::int64_t ticks) {
-  const auto seconds   = ticks / TicksPerSecond;
+  const auto seconds   = ticks / ActionTicksPerSecond;
   const auto frame     = ticks / TicksPerFrame % FramesPerSecond;
   const auto remainder = ticks % TicksPerFrame;
   if (seconds) out << seconds << ':';
@@ -226,6 +211,30 @@ Vec3 sample(const MuscleChannel &channel, double seconds) {
 
 }  // namespace
 
+std::int64_t readActionTicks(std::string_view text, ActionTimeFormat format) {
+  if (format == ActionTimeFormat::Project &&
+      text.find_first_of(":.") == std::string_view::npos) {
+    const auto frames = readUnsigned(text);
+    if (frames > MaxTicks / TicksPerFrame) fail("time is out of range");
+    return frames * TicksPerFrame;
+  }
+  const auto colon = text.find(':');
+  const auto seconds =
+      colon == std::string_view::npos ? 0 : readUnsigned(text.substr(0, colon));
+  if (colon != std::string_view::npos) text.remove_prefix(colon + 1);
+  const auto dot   = text.find('.');
+  const auto frame = readUnsigned(text.substr(0, dot));
+  const auto tick =
+      dot == std::string_view::npos ? 0 : readUnsigned(text.substr(dot + 1));
+  if (seconds > MaxTicks / ActionTicksPerSecond || frame >= FramesPerSecond ||
+      tick >= TicksPerFrame)
+    fail("time is out of range");
+  const auto ticks =
+      seconds * ActionTicksPerSecond + frame * TicksPerFrame + tick;
+  if (ticks > MaxTicks) fail("time is out of range");
+  return ticks;
+}
+
 Action parseAction(std::string source) {
   const auto d     = parseSource(std::move(source), "ACTIONFILE");
   const auto &root = d.nodes.front();
@@ -342,11 +351,11 @@ std::string writeAction(const Action &action) {
 }
 
 double canonicalActionTime(double seconds) {
-  return double(actionTicks(seconds)) / TicksPerSecond;
+  return double(actionTicks(seconds)) / ActionTicksPerSecond;
 }
 
 bool isActionTimeAt(double canonicalSeconds, double seconds) {
-  const double ticks = seconds * TicksPerSecond;
+  const double ticks = seconds * ActionTicksPerSecond;
   return ticks >= 0 && ticks <= MaxTicks &&
          canonicalActionTime(seconds) == canonicalSeconds;
 }

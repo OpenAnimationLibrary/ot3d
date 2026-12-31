@@ -3,8 +3,15 @@
 #include "ammodel.h"
 
 #include <map>
+#include <string_view>
 
 namespace otam {
+
+// HashTime.h. Text times use [seconds:]frame[.ticks] at 30 frame units
+// per second. Project Actions also accept legacy bare frame counts.
+constexpr std::int64_t ActionTicksPerSecond = 135000;
+enum class ActionTimeFormat { Compact, Project };
+std::int64_t readActionTicks(std::string_view text, ActionTimeFormat format);
 
 struct MuscleChannel {
   Id reference = 0;             // First CP occurrence in the target's spline.
