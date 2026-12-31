@@ -2183,6 +2183,11 @@ void listDifferentActionFiles(const ToonzScene &scene, const TXsheet &xsheet,
     if (amActionFileDiffers(scene, am)) describe(am.path);
     const auto vector = levelColumn->getVectorAction();
     if (vectorActionFileDiffers(scene, vector)) describe(vector.path);
+    for (const auto &layer : vector.others) {
+      const VectorActionBinding binding{vector.level, vector.fid, layer.path,
+                                        layer.startRow, layer.action};
+      if (vectorActionFileDiffers(scene, binding)) describe(layer.path);
+    }
   }
 }
 

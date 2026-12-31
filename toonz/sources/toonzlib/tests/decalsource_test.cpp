@@ -3,6 +3,7 @@
 #include "toonz/decalsource.h"
 #include "toonz/imagemanager.h"
 #include "toonz/sceneproperties.h"
+#include "toonz/stageplayer.h"
 #include "toonz/svglevelloader.h"
 #include "toonz/toonzscene.h"
 #include "toonz/tstageobject.h"
@@ -359,6 +360,36 @@ void checkVectorAction(const QTemporaryDir &temp) {
             source->getStroke(0)->getControlPoint(0) == TThickPoint(0, 0, 1) &&
             other->getStroke(0)->getControlPoint(0) == TThickPoint(0, 0, 1),
         "decal missed a held Vector Action or posed another instance");
+
+  // A later edit target must not hide an earlier Action in the Viewer.
+  const auto first = column->getVectorAction();
+  auto later       = VectorAction::forDrawing(source);
+  later.setKeys(0, offsets);
+  VectorActionBinding stack{level.getPointer(), fid,
+                            TFilePath(temp.filePath("later.vact")), 25,
+                            std::make_shared<const VectorAction>(later)};
+  stack.others.push_back({first.path, first.startRow, first.action});
+  column->setVectorAction(stack);
+  Stage::Player player;
+  player.m_sl          = level.getPointer();
+  player.m_fid         = fid;
+  player.m_xsh         = sheet;
+  player.m_column      = 0;
+  const auto checkPose = [&](int row, const TThickPoint &expected) {
+    player.m_frame = row;
+    const TVectorImageP viewer(player.image());
+    const TVectorImageP render(column->vectorActionPose(cell, source, row));
+    const TVectorImageP artwork(decal.read(*sheet, row).image);
+    check(viewer && render && artwork &&
+              viewer->getStroke(0)->getControlPoint(0) == expected &&
+              render->getStroke(0)->getControlPoint(0) == expected &&
+              artwork->getStroke(0)->getControlPoint(0) == expected,
+          "Viewer, renderer and decal must honor each Vector Action start");
+  };
+  checkPose(13, TThickPoint(20, 10, 1));
+  check(sheet->setCell(25, 0, cell), "expose both Vector Actions");
+  checkPose(25, TThickPoint(80, 40, 1));
+  checkPose(13, TThickPoint(20, 10, 1));
 
   const auto pose = [&](int row) {
     return DecalPreview::compose(*sheet, {DecalLayer{decal}}, row,

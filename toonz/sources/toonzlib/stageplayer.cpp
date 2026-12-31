@@ -64,7 +64,9 @@ TImageP Stage::Player::image() const {
     const TXshCell cell(TXshLevelP(m_sl), m_fid);
     if (levelColumn) {
       const auto binding = levelColumn->getVectorAction();
-      if (binding.matches(cell) && m_frame >= binding.startRow) {
+      // Earlier layers can already be playing before the edit target starts.
+      if (binding.matches(cell) &&
+          (!binding.others.empty() || m_frame >= binding.startRow)) {
         if (m_isCurrentColumn && m_onionSkinDistance == c_noOnionSkin) {
           if (auto preview = levelColumn->vectorActionPreview(binding, m_frame))
             return preview;
