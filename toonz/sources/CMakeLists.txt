@@ -762,6 +762,8 @@ if(BUILD_AM_LEVEL_TESTS)
     add_executable(decalsource_test
         toonzlib/tests/decalsource_test.cpp
         toonzlib/tests/decalmanager_test.cpp
+        toonzlib/tests/vectoractions_test.cpp
+        toonz/vectoractions.cpp
         toonz/decalmanager.cpp
         toonz/decalpreview.cpp
     )
