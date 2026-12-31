@@ -117,6 +117,8 @@
   <item>"STD_pointLightFx.targetZ" "Aim Z / Target Offset Z" </item>
   <item>"STD_pointLightFx.intensity" "Intensity (%)" </item>
   <item>"STD_pointLightFx.color" "Color" </item>
+  <item>"STD_pointLightFx.falloffMode" "Falloff Mode" </item>
+  <item>"STD_pointLightFx.attenuation" "A:M Attenuation (%)" </item>
   <item>"STD_pointLightFx.falloffRadius" "Falloff Radius" </item>
   <item>"STD_pointLightFx.coneAngle" "Cone Angle" </item>
   <item>"STD_pointLightFx.coneSoftness" "Cone Softness (%)" </item>

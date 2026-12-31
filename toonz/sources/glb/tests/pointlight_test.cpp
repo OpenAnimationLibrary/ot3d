@@ -22,6 +22,44 @@ otglb::ColorPixel sample(const otglb::RenderScene &scene, double x = 0,
   tile.y                   = y - .5;
   return otglb::renderTile(scene, tile)[0];
 }
+void testAMAttenuation() {
+  otglb::DiffuseLight light;
+  light.point   = otglb::PointPlacement{{{0, 0, 0}}, 5};
+  const auto at = [&](double distance) {
+    return light.diffuse({{0, 0, 1}}, {{0, 0, -distance}});
+  };
+  near(at(2.5), 1.6);
+  near(at(10), .4);
+  const auto original = light;
+  for (bool spot : {false, true}) {
+    if (spot) light.spot = otglb::SpotCone{};
+    for (double a : {0., .5, 1.}) {
+      light.point->amAttenuation = a;
+      light.validate();
+      check(!(light == original), "A:M mode did not invalidate lighting");
+      near(at(.001), 1);
+      near(at(5), 1);
+      near(at(10), a == 0 ? 1 : a == .5 ? .5 : .25);
+      near(at(20), a == 0 ? 1 : a == .5 ? .25 : .0625);
+    }
+    const auto quadratic       = light;
+    light.point->amAttenuation = .75;
+    check(!(light == quadratic), "Attenuation did not invalidate lighting");
+    near(at(20), .125);
+  }
+  light.intensity = -2;
+  near(at(20), -.25);
+  for (double bad : {-0.01, 1.01, std::numeric_limits<double>::quiet_NaN()}) {
+    light.point->amAttenuation = bad;
+    bool rejected              = false;
+    try {
+      light.validate();
+    } catch (const std::exception &) {
+      rejected = true;
+    }
+    check(rejected, "Invalid A:M attenuation accepted");
+  }
+}
 void testSignedLighting(const otglb::Asset &asset) {
   otglb::RenderOptions options;
   options.useLightingRig = true;
@@ -159,6 +197,7 @@ int main() {
     auto loaded = otglb::load(path);
     std::filesystem::remove(path);
     check(bool(loaded), "Point Light fixture load");
+    testAMAttenuation();
     testSignedLighting(*loaded.asset);
     otglb::RenderOptions options;
     options.materialColors = true;

@@ -21,9 +21,12 @@ constexpr double ProjectionHeight = 1000.0;
 struct PointPlacement {
   std::array<double, 3> position{};
   double radius = 1.0;
+  // Unset preserves the original OT3D near field and Three-Point Light.
+  std::optional<double> amAttenuation = std::nullopt;  // Fraction, [0, 1].
 
   bool operator==(const PointPlacement &other) const {
-    return position == other.position && radius == other.radius;
+    return position == other.position && radius == other.radius &&
+           amAttenuation == other.amAttenuation;
   }
 };
 

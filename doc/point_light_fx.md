@@ -19,6 +19,15 @@ for each node. Bulb/Klieg use the existing bounded falloff `2/(1+(distance/radiu
 intensity equals the authored value at Falloff Radius and approaches twice that
 value near the emitter. It is not a hard range limit or inverse-square singularity.
 
+Choose **Falloff Mode → A:M** for Bulb and Klieg to keep the set intensity
+through **Falloff Radius**. At twice the radius, **A:M Attenuation** of
+0%, 50% and 100% gives full, half and quarter intensity respectively
+(*Animation:Master Technical Reference*, pp. 98–99, 219). OT3D interpolates
+the exponent between these points, using `(radius / distance)^(2 × fraction)`.
+Intermediate values still need comparison with A:M renders. The radius stays
+in source units and must be positive. The default **OT3D (Legacy)** mode,
+Sun and Three-Point Light ignore this control.
+
 Cone Angle is the full outer angle. Cone Softness sets the transition band as a
 percentage of the half angle; zero gives a hard edge. Lighting is evaluated at
 surface samples, including within a large triangle. Native A:M material shading
