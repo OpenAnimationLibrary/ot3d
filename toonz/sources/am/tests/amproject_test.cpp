@@ -10,6 +10,10 @@ namespace {
 void check(bool value, const char *reason) {
   if (!value) throw std::runtime_error(reason);
 }
+bool interpolationNotice(const otam::Project &p) {
+  return p.warnings.size() == 1 &&
+         p.warnings.front().find("interpolation") != std::string::npos;
+}
 std::string block(std::string s) {
   const auto start = s.find("<MODEL>");
   return s.substr(start, s.find("</MODEL>") + 8 - start);
@@ -21,7 +25,8 @@ int main(int argc, char **argv) {
       std::ifstream file(argv[1], std::ios::binary);
       auto p = otam::parseProject(
           std::string(std::istreambuf_iterator<char>(file), {}), 24, 5);
-      check(p.models.size() == 3 && p.actions.size() == 1 && p.warnings.empty(),
+      check(p.models.size() == 3 && p.actions.size() == 1 &&
+                interpolationNotice(p),
             "TipWalk assets");
       auto &rig = p.models.at(2);
       check(rig.name == "Tip-Rigged" && rig.frames == 25 &&
@@ -78,13 +83,83 @@ Name=Walk
 ModelName=Rig
 </ACTIONWINDOW></WINDOWPLACEMENTS></PROJECT>)AM";
     auto p = otam::parseProject(source, 24, 7);
-    check(p.models.size() == 2 && p.actions.size() == 1 && p.warnings.empty(),
-          "direct assets");
+    check(
+        p.models.size() == 2 && p.actions.size() == 1 && interpolationNotice(p),
+        "direct assets");
     check(p.models.front().animation.tracks.empty(), "wrong rig");
     auto &tracks = p.models.back().animation.tracks;
     check(
         tracks.size() == 1 && tracks.begin()->second.at(19).translation[0] == 5,
         "sampled translation");
+    // A:M Technical Reference pp. 11, 214. One 24 fps frame is 5625 native
+    // ticks, encoded as one 30th of a second plus a remainder of 1125.
+    auto withKeys = [&](const std::string &keys, double fps = 24) {
+      auto input                 = source;
+      const std::string original = "1 0 0\n1 1:0 10";
+      input.replace(input.find(original), original.size(), keys);
+      return otam::parseProject(input, fps, 7);
+    };
+    auto x = [](const otam::Project &project, int row) {
+      const auto &tracks = project.models.back().animation.tracks;
+      check(tracks.size() == 1, "project Action failed to bind");
+      return tracks.begin()->second.at(row).translation[0];
+    };
+    const std::string keys = "1 0 0\n37 1.1125 8\n1 1:1.1125 20";
+    p                      = withKeys(keys);
+    check(p.models.back().frames == 26 && x(p, 7) == 0 && x(p, 8) == 8 &&
+              x(p, 20) == 14 && x(p, 32) == 20,
+          "24 fps Action with tick remainders");
+    check(interpolationNotice(p) &&
+              p.actions.at(0).find(keys) != std::string::npos,
+          "report interpolation fallback and preserve raw key flags");
+    p = withKeys("1 0 0\n1 1.1125 10", 30);
+    check(p.models.back().frames == 3 && x(p, 8) == 8 && x(p, 9) == 10,
+          "keep time between destination rows and hold the endpoint");
+    p = withKeys("1 0 0\n1 1.1124 4\n1 1.1126 8");
+    check(x(p, 8) == 6, "neighboring ticks remain distinct");
+    p = withKeys("1 0 0\n1 30000 100");
+    check(p.models.back().frames == 24001 && x(p, 18007) == 75,
+          "legacy project frame count at the duration limit");
+    p = withKeys("1 0 2");
+    check(p.warnings.empty() && x(p, 7) == 2,
+          "single key needs no interpolation notice");
+    for (const auto bad :
+         {"0.4500", "1:30", "0:", "1.", "-1", "0.1.2", "1000:0.0001",
+          "9999999999999999999999", "0:0.0000"}) {
+      p = withKeys(std::string("1 0 0\n1 ") + bad + " 10");
+      check(p.actions.size() == 1 && p.warnings.size() == 1 &&
+                !interpolationNotice(p) &&
+                p.models.back().animation.tracks.empty(),
+            "invalid, excessive or duplicate time partially bound an Action");
+    }
+    // Quaternion channels use the same clock. Verify the shortest path
+    // through the halfway row (Technical Reference pp. 138–139, 241–242).
+    auto spin            = source;
+    std::string rotation = "<QUATERNIONROTATEDRIVER>\n";
+    for (char axis : std::string("XYZW")) {
+      const int start = axis == 'W' ? 100 : 0;
+      const int end   = axis == 'W' ? -80 : axis == 'Z' ? -60 : 0;
+      rotation += std::string("<CHANNELDRIVER>\nMatchName=") + axis +
+                  "\n<SPLINE>\n1 0 " + std::to_string(start) + "\n1 2.2250 " +
+                  std::to_string(end) + "\n</SPLINE></CHANNELDRIVER>\n";
+    }
+    const auto begin = spin.find("<EMPTYDRIVER>\nMatchName=Translate");
+    const auto end =
+        spin.find("</EMPTYDRIVER>", begin) + sizeof("</EMPTYDRIVER>") - 1;
+    spin.replace(begin, end - begin, rotation + "</QUATERNIONROTATEDRIVER>");
+    p = otam::parseProject(spin, 24, 7);
+    check(interpolationNotice(p) && p.models.back().frames == 3,
+          "synchronized quaternion keys at 24 fps");
+    const auto q =
+        p.models.back().animation.tracks.begin()->second.at(8).rotation;
+    check(std::abs(q[2] - std::sqrt(0.1)) < 1e-10 &&
+              std::abs(q[3] - std::sqrt(0.9)) < 1e-10,
+          "quaternion took the long path");
+    spin.replace(spin.find("2.2250"), 6, "2.2251");
+    p = otam::parseProject(spin, 24, 7);
+    check(p.models.back().animation.tracks.empty() && p.warnings.size() == 1,
+          "misaligned quaternion channel was rounded to another tick");
+
     source.replace(source.find("MatchName=main"), 14, "MatchName=absent");
     p = otam::parseProject(source, 30, 0);
     check(p.actions.size() == 1 && p.warnings.size() == 1 &&
