@@ -4,6 +4,10 @@
 > experimental read-only `.mdl` level and model-only spatial Animate channels.
 > This supersedes the native-A:M deferral below for that explicitly bounded subset;
 > it does not enable spatial rotation for ordinary 2D levels or full A:M projects.
+>
+> Native A:M work now follows milestones A1–A7 below. They target the behavior
+> documented in Hash's Technical Reference. See
+> [AM_TECHREF_COMPATIBILITY.md](AM_TECHREF_COMPATIBILITY.md).
 
 ## How to read this roadmap
 
@@ -205,13 +209,32 @@ re-export, and final output on supported platforms without silent data loss.
 A stable, compatibility-frozen subset of the mission—not every candidate feature—is the
 target for `1.0.0`.
 
+## Animation:Master compatibility track
+
+This track runs beside M1–M8. The [compatibility plan](AM_TECHREF_COMPATIBILITY.md)
+holds the page references, known defects, coverage and fixtures for each gate.
+
+| Gate | Outcome | Depends on |
+| --- | --- | --- |
+| A1 | Correct what the current importers already accept | – |
+| A2 | Weighted CPs, patch discovery, surface precedence, color decals | A1 |
+| A3 | One Action reader with stored interpolation, blending and baked clips | A1 |
+| A4 | Pose sliders and Smartskin | A3 |
+| A5 | Bone constraints, limits, IK and paths | A3 |
+| A6 | Animated choreography, cameras, lights, Layers and sound | A3; M6 for tilted Layers |
+| A7 | Toon shading, A:M EXR buffers, decal maps, combiners and shadows | A2; M7 for shared lighting |
+
+A1 precedes any new A:M import scope. M8 closes only when every row in the
+coverage tables is matched, bounded, baked or reported.
+
 ## Constraints deliberately left in place early
 
 Through M5, the project does **not** plan to provide:
 
 - arbitrary pitch/yaw (Rx/Ry) of 2D planes through Z depth;
 - native mesh modeling, sculpting, UV editing, rig creation, or weight painting;
-- native reading or writing of `.blend`, `.mdl`, `.cho`, or other DCC project formats;
+- native reading or writing of `.blend` or other DCC project formats, except the
+  A:M subset tracked by A1–A7;
 - GLB modification, write-back, or bidirectional live synchronization;
 - full glTF PBR, every material extension, every animation feature, or every primitive;
 - exact interactive parity with every OpenToonz raster/vector FX or final-render result;

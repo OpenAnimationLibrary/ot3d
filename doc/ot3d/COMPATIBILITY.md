@@ -4,6 +4,9 @@
 > experimental read-only `.mdl` level and model-only spatial Animate channels.
 > This supersedes the native-A:M deferral below for that explicitly bounded subset;
 > it does not enable spatial rotation for ordinary 2D levels or full A:M projects.
+>
+> A:M targets, known defects and page references are in
+> [AM_TECHREF_COMPATIBILITY.md](AM_TECHREF_COMPATIBILITY.md).
 
 ## Status of this contract
 
@@ -31,7 +34,7 @@ The initial workflow targets GLB files exported from Blender and Animation:Maste
 | Source | Early boundary | Native project handling |
 | --- | --- | --- |
 | Blender | Self-contained binary glTF 2.0 (`.glb`) from a tested exporter/version | `.blend` remains in Blender; OT3D does not read or write it |
-| Animation:Master | Self-contained `.glb` produced by the documented bridge/export path | A:M project/model/action files remain in Animation:Master; OT3D does not read or write them |
+| Animation:Master | Self-contained `.glb` produced by the documented bridge/export path, or an experimental text subset of `.mdl`, `.act`, `.mat`, `.cho` and `.prj` | Source files stay unchanged. Explicit commands can save a repaired model copy or a muscle Action. The [Technical Reference plan](AM_TECHREF_COMPATIBILITY.md) sets the targets |
 | Other DCCs | May work when their output conforms to the tested GLB subset | No compatibility claim until fixtures are added |
 
 Blender and Animation:Master are independent projects. Naming an exchange workflow
@@ -145,6 +148,7 @@ This table records planning state, not a release claim. The release notes and in
 | Base color in interactive Viewer | Planned bounded subset | M2/M7 |
 | Textures, transparency, and PBR | Not part of initial baseline | M7 review |
 | Morph targets, glTF camera/light extensions | Unsupported until separately planned | Unscheduled |
+| Native A:M text files | Experimental subset with known defects | A1–A7 |
 | GLB or DCC write-back | Out of scope for early development | Unscheduled |
 
 ## Compatibility fixtures
