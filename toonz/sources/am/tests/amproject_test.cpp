@@ -3,6 +3,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <limits>
 #include <stdexcept>
 #include <cmath>
 
@@ -91,6 +92,103 @@ ModelName=Rig
     check(
         tracks.size() == 1 && tracks.begin()->second.at(19).translation[0] == 5,
         "sampled translation");
+    // Project Actions retain the original Name and inactive stride metadata.
+    // The generated file must remain reloadable without the project.
+    const std::string muscle = R"AM(<ACTION>
+Name=Smile
+DefaultModel=Rig
+PlayRange=0 2:0
+Frames=2:0
+<HasStride>
+Value=FALSE
+StrideLength=0
+</HasStride>
+<SPLINECONTAINERSHORTCUT>
+<COMPACTMUSCLECHANNELS>
+1 1 0 0 0 0 2:0 12 0 0
+</COMPACTMUSCLECHANNELS>
+</SPLINECONTAINERSHORTCUT>
+</ACTION>)AM";
+    const auto projectWith   = [&](const std::string &actions) {
+      auto input       = source;
+      const auto start = input.find("<ACTION>");
+      input.replace(start, input.find("</ACTIONS>") - start, actions);
+      return input;
+    };
+    const auto only   = otam::parseProject(projectWith(muscle), 30, 9);
+    const auto &bound = only.models.back();
+    check(only.warnings.empty() && bound.muscle && bound.muscleIndex == 0 &&
+              bound.frames == 61 && bound.animation.tracks.empty() &&
+              !only.models.front().muscle &&
+              only.actions.at(0).find(muscle) != std::string::npos,
+          "project muscle Action was lost or changed");
+    const auto loaded = otam::parseAction(only.actions.at(bound.muscleIndex));
+    check(otam::writeAction(loaded) == otam::writeAction(*bound.muscle) &&
+              otam::samplePositionOffset(loaded, 1, 1)[0] == 6,
+          "reload or scene round trip lost project muscle keys");
+
+    const auto late = otam::parseProject(projectWith(muscle), 30,
+                                         std::numeric_limits<int>::max() - 30);
+    check(!late.models.back().muscle && late.models.back().frames == 1 &&
+              late.warnings.size() == 1,
+          "muscle Action overflowed the Xsheet row range");
+    auto shortClip = muscle;
+    for (auto pos = shortClip.find("2:0"); pos != std::string::npos;
+         pos      = shortClip.find("2:0"))
+      shortClip.replace(pos, 3, "1.1125");
+    check(otam::parseProject(projectWith(shortClip), 24, 9)
+                      .models.back()
+                      .frames == 2 &&
+              otam::parseProject(projectWith(shortClip), 30, 9)
+                      .models.back()
+                      .frames == 3,
+          "fractional muscle endpoint did not reach the following scene row");
+
+    // A separate bone Action can come before or after the muscle Action.
+    const auto start = source.find("<ACTION>");
+    const auto walk  = source.substr(start, source.find("</ACTIONS>") - start);
+    for (bool muscleFirst : {true, false}) {
+      const auto both = otam::parseProject(
+          projectWith(muscleFirst ? muscle + walk : walk + muscle), 24, 7);
+      const auto &target = both.models.back();
+      check(interpolationNotice(both) && target.frames == 49 && target.muscle &&
+                target.muscleIndex == (muscleFirst ? 0 : 1) &&
+                target.animation.tracks.size() == 1,
+            "muscle and bone assignment order changed the exposure");
+      auto pose = otam::parse(target.source).models.front();
+      otam::applyAction(*target.muscle, pose, .5);
+      check(otam::applyBoneAnimation(pose, target.animation, 19) &&
+                std::abs(pose.points.front().position[0] - 7) < 1e-8,
+            "muscle offsets and bone pose did not combine");
+    }
+    auto second = muscle;
+    second.replace(second.find("12 0 0"), 6, "50 0 0");
+    const auto two = otam::parseProject(projectWith(muscle + second), 24, 7);
+    check(two.warnings.size() == 1 && two.actions.size() == 2 &&
+              two.models.back().muscle &&
+              otam::samplePositionOffset(*two.models.back().muscle, 1, 2)[0] ==
+                  12,
+          "additional muscle Action replaced the first clip");
+    const auto modified = [&](std::string from, std::string to) {
+      auto changed = muscle;
+      changed.replace(changed.find(from), from.size(), to);
+      return changed;
+    };
+    const auto mixedActionSource =
+        modified("</ACTION>", walk.substr(walk.find("<OBJECTSHORTCUT>")));
+    for (const auto &bad :
+         {modified("FALSE", "TRUE"),
+          modified("StrideLength=0", "StrideLength=2"),
+          modified("DefaultModel=Rig", "DefaultModel=Gone"),
+          modified("1 1 0 0", "9 1 0 0"), modified("1 1 0 0", "1 2 0 0"),
+          modified("1 1 0 0", "3 1 0 0"), mixedActionSource}) {
+      const auto skipped = otam::parseProject(projectWith(bad), 24, 0);
+      check(skipped.warnings.size() == 1 && skipped.actions.size() == 1 &&
+                !skipped.models.back().muscle &&
+                skipped.models.back().animation.tracks.empty() &&
+                skipped.models.back().frames == 1,
+            "incompatible muscle Action partially applied or lost its file");
+    }
     // A:M Technical Reference pp. 11, 214. One 24 fps frame is 5625 native
     // ticks, encoded as one 30th of a second plus a remainder of 1125.
     auto withKeys = [&](const std::string &keys, double fps = 24) {

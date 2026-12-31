@@ -530,6 +530,9 @@ void placeChoreographyModel(TXsheet *xsheet, int column,
 
 struct ProjectPlacement {
   std::shared_ptr<const otam::BoneAnimation> animation;
+  std::shared_ptr<const otam::Action> muscle;
+  TFilePath musclePath;
+  int startRow = 0;
   bool visible = true;
   void apply(TXsheet *sheet, int index, TXshLevelP level) const {
     auto *column = sheet->getColumn(index);
@@ -537,6 +540,9 @@ struct ProjectPlacement {
     column->setCamstandVisible(visible);
     column->setPreviewVisible(visible);
     if (animation) column->getLevelColumn()->setAMBones({level, animation});
+    if (muscle)
+      column->getLevelColumn()->setAMAction(
+          {level, musclePath, startRow, muscle});
   }
 };
 
@@ -4027,11 +4033,13 @@ public:
         paths.push_back(
             save(QStringLiteral("Model_%1.mdl").arg(int(paths.size()) + 1),
                  model.source));
-        if (!model.animation.tracks.empty()) ++animated;
+        if (model.muscle || !model.animation.tracks.empty()) ++animated;
       }
-      int saved = 0;
+      std::vector<TFilePath> actionPaths;
       for (const auto &action : project.actions)
-        save(QStringLiteral("Action_%1.act").arg(++saved), action);
+        actionPaths.push_back(save(
+            QStringLiteral("Action_%1.act").arg(int(actionPaths.size()) + 1),
+            action));
 
       int col      = std::max(0, app->getCurrentColumn()->getColumnIndex());
       int selected = col, loaded = 0, bound = 0;
@@ -4043,7 +4051,13 @@ public:
           if (!model.animation.tracks.empty())
             placement.animation = std::make_shared<otam::BoneAnimation>(
                 std::move(model.animation));
-          placement.visible = !animated || bool(placement.animation);
+          if (model.muscle) {
+            placement.muscle     = model.muscle;
+            placement.musclePath = actionPaths.at(model.muscleIndex);
+            placement.startRow   = row;
+          }
+          placement.visible =
+              !animated || placement.animation || placement.muscle;
           IoCmd::LoadResourceArguments::ResourceData rd(paths[i]);
           std::vector<TFrameId> fids{TFrameId(1)};
           int end = -1;
@@ -4056,6 +4070,7 @@ public:
           folder.setAutoRemove(false);
           if (placement.visible) selected = col;
           if (placement.animation) ++bound;
+          if (placement.muscle) ++bound;
           ++loaded;
           ++col;
         }
@@ -4067,15 +4082,14 @@ public:
       app->getCurrentColumn()->setColumnIndex(selected);
       app->getCurrentTool()->onImageChanged(
           (TImage::Type)app->getCurrentImageType());
-      auto message =
-          QObject::tr(
-              "Loaded %1 of %2 models. Applied %3 bone Actions. Saved %4 "
-              "Action files in %5.\nChoreographies were skipped.")
-              .arg(loaded)
-              .arg(int(paths.size()))
-              .arg(bound)
-              .arg(saved)
-              .arg(folder.path());
+      auto message = QObject::tr(
+                         "Loaded %1 of %2 models. Applied %3 Actions. Saved %4 "
+                         "Action files in %5.\nChoreographies were skipped.")
+                         .arg(loaded)
+                         .arg(int(paths.size()))
+                         .arg(bound)
+                         .arg(int(actionPaths.size()))
+                         .arg(folder.path());
       if (animated)
         message += "\n" + QObject::tr(
                               "Static columns are hidden to avoid overlapping "
