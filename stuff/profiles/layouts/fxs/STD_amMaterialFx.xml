@@ -8,6 +8,8 @@
     <label>"Report Error identifies attributes the renderer cannot reproduce. Supported Attributes Preview omits those attributes. Procedural and plugin material trees are not yet supported."</label>
   </page>
   <page name="Specular">
+    <control>specularShader</control>
+    <label>"Phong uses the reflected light direction. Blinn keeps the look of older scenes. Both use an approximate highlight width."</label>
     <label>"Enable Override Specular to key highlight size, intensity and color in OT3D. With no material file, the surface uses the level palette. Zero size or intensity disables shine."</label>
     <control>overrideSpecular</control>
     <control>specularSize</control>

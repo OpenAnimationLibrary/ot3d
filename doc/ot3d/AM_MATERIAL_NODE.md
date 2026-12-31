@@ -89,6 +89,18 @@ Three sample materials are included in `stuff/library/materials`:
 so switching files isolates highlight width. The matte sample disables the
 highlight. Use the Inspect button to verify the selected values.
 
+Use **Specular Shader** to choose the highlight calculation for file values
+or an override. New nodes use **Phong**, the A:M default (*Technical Reference*,
+p. 229). It compares the reflected light direction with the direction toward
+the eye. Older scenes without a saved choice open with **Blinn (Legacy)**,
+which uses the half vector between light and eye. A fileless node needs
+**Override Specular** enabled to apply its choice.
+
+Both shaders use OT3D's preview conversion from size to exponent. The
+[SDK Phong sample](https://github.com/OpenAnimationLibrary/amsdk2027/blob/e41cf738eae72d8f254722ae97d88b58a8f98029/Plugin/Shaders/Phong/EvaluatePhong.cpp)
+reads an exponent from the host. The mapping requires A:M reference renders
+to validate highlight width. The optional Fresnel adjustment remains unsupported.
+
 Start with a Three-Point Light, reduce fill/rim intensity, and move the key light
 while watching Preview. Size controls highlight width; intensity controls its
 strength. Either at zero disables the highlight. Specular Color tints the light's
@@ -110,7 +122,7 @@ values do not block material rendering.
 | Diffuse Color | File RGB or evaluated Level Palette color; converted to linear light for shading |
 | Diffuse Falloff | SDK Lambert sample rule: clamped `N.L / falloff`; zero removes front-side falloff |
 | Ambiance Color / Intensity / Blend | Unset color follows diffuse; self illumination and diffuse blending; independent of light-rig master |
-| Specular Color / Size / Intensity | Per-sample view-dependent Blinn preview with direct-light incidence; keyable node overrides; zero size/intensity disables highlights |
+| Specular Color / Size / Intensity | Phong or legacy Blinn preview with keyable node overrides. Setting size or intensity to zero disables highlights. |
 | Transparency | Constant surface alpha; depth-ordered, premultiplied compositing in linear light within one native source |
 | Roughness / Roughness Scale | Parsed and retained; A:M turbulence/normal perturbation is not implemented |
 | Reflectivity / Falloff / Reflective Blend | Used by Environment Reflections FX in A:M Material mode |
