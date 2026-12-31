@@ -746,6 +746,15 @@ int main() {
           "rich patch metadata lost");
     auto mesh = otam::previewMesh(d, 0, 2);
     check(mesh.triangles.size() == 8, "quad tessellation");
+    // A:M Technical Reference p. 71. A group can have no diffuse override.
+    const auto unset = otam::parse(
+        replace(source, "DiffuseColor=255 0 0", "DiffuseColor= Not Set"));
+    check(!unset.models.front().groups.front().hasColor &&
+              !unset.models.front().groups.front().points.empty(),
+          "unset diffuse color lost group membership or supplied an override");
+    rejects([] {
+      otam::parse(replace(source, "DiffuseColor=255 0 0", "DiffuseColor=Not"));
+    });
     const auto opacity = [](const std::string &attribute) {
       const auto model =
           otam::parse(replace(source, "<CPS>", attribute + "\n<CPS>"));

@@ -111,12 +111,15 @@ EnvironmentColor EnvironmentMap::irradiance(const EnvironmentDirection &n,
   const double f   = std::clamp(falloff, 0.0, 1.0);
   // 2 * integral[0,1] min(1,t/f) P_l(t) dt, normalized by pi.
   const double kernel[] = {2 - f, 1 - f * f / 3, f / 2 - f * f * f / 4};
+  // Above 100% the kernel is t/falloff everywhere on the hemisphere.
+  // Scale every band of the Lambert result, including the map mean.
+  const double scale = falloff > 1 ? 1 / falloff : 1;
   EnvironmentColor result;
   for (int k = 0; k < 3; ++k) {
     double value = m_mean[k] * kernel[0];
     for (int i = 1; i < 9; ++i)
       value += m_sh[i][k] * basis[i] * kernel[i < 4 ? 1 : 2];
-    result[k] = float(std::max(0.0, value));
+    result[k] = float(std::max(0.0, value) * scale);
   }
   return result;
 }
