@@ -174,14 +174,14 @@ StrideLength=0
       changed.replace(changed.find(from), from.size(), to);
       return changed;
     };
-    const auto mixed =
+    const auto mixedActionSource =
         modified("</ACTION>", walk.substr(walk.find("<OBJECTSHORTCUT>")));
     for (const auto &bad :
          {modified("FALSE", "TRUE"),
           modified("StrideLength=0", "StrideLength=2"),
           modified("DefaultModel=Rig", "DefaultModel=Gone"),
           modified("1 1 0 0", "9 1 0 0"), modified("1 1 0 0", "1 2 0 0"),
-          modified("1 1 0 0", "3 1 0 0"), mixed}) {
+          modified("1 1 0 0", "3 1 0 0"), mixedActionSource}) {
       const auto skipped = otam::parseProject(projectWith(bad), 24, 0);
       check(skipped.warnings.size() == 1 && skipped.actions.size() == 1 &&
                 !skipped.models.back().muscle &&
