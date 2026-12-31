@@ -175,6 +175,8 @@ set(HEADERS
     ampaintdelta.h
     ampaintdialog.h
     modelproxybake.h
+    orbitstill.h
+    viewertarget.h
     ampaintstroke.h
     ampaintview.h
     vectoractionmenu.h
@@ -299,6 +301,7 @@ set(SOURCES
     liverendercontroller.cpp
     ../glb/livegpu.cpp
     hybridsceneviewer.cpp
+    orbitstill.cpp
     sceneviewer.cpp
     sceneviewerevents.cpp
     viewerdraw.cpp

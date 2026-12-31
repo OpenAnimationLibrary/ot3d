@@ -5,6 +5,7 @@
 #include "../../stdfx/merge3dfx.cpp"
 #include "../../glb/tests/glbfixture.h"
 #include "../../toonz/modelproxy.h"
+#include "../../toonz/orbitstill.h"
 #include "amaction.h"
 #include "ambones.h"
 #include "amfixture.h"
@@ -530,6 +531,43 @@ void queuedModelSnapshots(const TFilePath &path) {
         "editing the scene changed a queued clone or the shared local mesh");
 }
 
+void orbitStill(const QTemporaryDir &temp) {
+  // Paired landscape and portrait outputs must keep both axes at one scale.
+  check(OrbitStill::extent({800, 600}, {1600, 1200}) == QSizeF(800, 600),
+        "resolution changed 3D framing");
+  check(OrbitStill::extent({800, 600}, {1920, 1080}) ==
+            QSizeF(600.0 * 1920 / 1080, 600),
+        "wide image cropped the 3D view");
+  check(OrbitStill::extent({800, 600}, {400, 800}) == QSizeF(800, 1600),
+        "portrait image stretched the 3D view");
+  check(OrbitStill::extent({800, 600}, {0, 40}).isEmpty(),
+        "empty PNG size accepted");
+
+  const auto file = OrbitStill::pngPath(temp.filePath("orbit"));
+  check(file == temp.filePath("orbit.png") &&
+            OrbitStill::pngPath(temp.filePath("orbit.PNG")) ==
+                temp.filePath("orbit.PNG") &&
+            OrbitStill::pngPath(temp.filePath("scene.tnz")).isEmpty() &&
+            OrbitStill::pngPath({}).isEmpty(),
+        "unsafe PNG name");
+  QImage image(3, 2, QImage::Format_ARGB32_Premultiplied);
+  image.fill(Qt::transparent);
+  check(!OrbitStill::hasArtwork(image), "blank 3D view accepted");
+  image.setPixelColor(2, 1, QColor(0, 255, 0, 128));
+  check(OrbitStill::hasArtwork(image), "translucent drawing lost");
+  check(OrbitStill::save(file, image, Qt::transparent), "save 3D PNG");
+  QImage png(file);
+  check(png.size() == image.size() && png.pixelColor(0, 0).alpha() == 0 &&
+            png.pixelColor(2, 1) == QColor(0, 255, 0, 128),
+        "premultiplied color was not converted to straight alpha");
+  check(OrbitStill::save(file, image, Qt::white) &&
+            !OrbitStill::save(file, {}, Qt::black) && png.load(file) &&
+            png.pixelColor(0, 0) == Qt::white &&
+            png.pixelColor(2, 1) == QColor(127, 255, 127) &&
+            image.pixelColor(0, 0).alpha() == 0,
+        "white backdrop or failed replacement damaged the image");
+}
+
 void viewerRoll() {
   for (double phi : {-90., -35., 0., 70., 90.})
     for (double theta : {0., 20., 90.}) {
@@ -969,6 +1007,7 @@ int main(int argc, char **argv) {
     check(temp.isValid(), "temporary directory");
     modelProxyKeys(temp);
     viewerRoll();
+    orbitStill(temp);
     motionPaths(temp.path());
     cameraAndTableAim(temp.path());
     orientationConstraints(temp.path());
