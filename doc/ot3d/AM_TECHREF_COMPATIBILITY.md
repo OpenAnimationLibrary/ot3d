@@ -62,6 +62,13 @@ check each feature independently and to follow a stamped, weighted arm
 from its rest pose through a 90° bend. Keep numerical regressions separate
 from the visual comparison with A:M 19.5 required for the A2 milestone.
 
+### Reproducing the A3 checks
+
+Use the [Volt walk and wave](AM_A3_COMPARISON.md) to compare motion at
+24 and 30 fps. The coverage table includes changes tested on top of
+`964e0ac`. Numbered PRs identify the builds needed for each check.
+Verify their merge status before assuming a feature is in a release.
+
 ## Coverage
 
 **Match**: agrees with the reference. **Partial**: a bounded subset works.
@@ -83,13 +90,13 @@ from the visual comparison with A:M 19.5 required for the A2 milestone.
 
 | Feature | Pages | State | Target | Gate |
 | --- | --- | --- | --- | --- |
-| Splines, attached CPs, bias, hooks | 50–54, 71, 206 | Partial | Compare curvature and Biased Normals (p. 198) with A:M | A2 |
+| Splines, attached CPs, bias, hooks | 50–54, 71, 206 | Partial | Chained hooks follow the host curve. #139 preserves explicit hook owners across conflicting attachments. Check curvature and Biased Normals (p. 198) | A2 |
 | Three- and four-point patches implied by closed splines; five-point patches identified individually | 202 | Partial | Apply the discovery rules when no patch list exists, including the same-spline exclusion | A2 |
 | Weighted CPs | 193–197, 207 | Partial | Compare imported linear blends against A:M 19.5 at extreme bends. Weight authoring and procedural falloff remain open | A2 |
-| Groups, pivots, group surface | 68–71 | Partial | Full per-property surface, after D7 | A2 |
-| Render As Lines | 71 | Gap | Map to Ink Lines: color, width, transparency. Randomness later | A2 |
+| Groups, pivots, group surface | 68–71 | Partial | Imported pivots support selection transforms. Check inherited group shading in Material FX | A2 |
+| Render As Lines | 71 | Partial | #140 draws free group splines in Ink Line FX using palette color and opacity. Check native enable, width and randomness records | A2 |
 | Decals: stamps, planar/cylindrical/spherical, repeat, seamless, frame | 59–67 | Partial | Compare stamp boundaries and color placement. Check native images and live links separately from static bakes | A2 |
-| Decal types: color, transparency, bump, specular, diffuse, reflectivity, ambiance, cookie-cut, displacement, fractal, normal | 62–67 | Gap | Test color, cookie-cut, transparency and diffuse independently before normal, bump and displacement | A2, A7 |
+| Decal types: color, transparency, bump, specular, diffuse, reflectivity, ambiance, cookie-cut, displacement, fractal, normal | 62–67 | Partial | Static color bakes use quad stamps. Check live color, cookie-cut, transparency and diffuse individually before normal, bump and displacement | A2, A7 |
 | Constant material attributes | 16–20 | Partial | Fix D4–D7. Add Reflection Filter | A1 |
 | Combiners: checker, gradient, spherical, turbulence | 21–24 | Gap | Native evaluation of the tree, never a flattened first attribute | A7 |
 | Texture and shader plug-ins | 16, 42–44, 228–229 | Report | Never load native plug-ins | – |
@@ -99,13 +106,13 @@ from the visual comparison with A:M 19.5 required for the A2 milestone.
 
 | Feature | Pages | State | Target | Gate |
 | --- | --- | --- | --- | --- |
-| Muscle, skeletal and pose motion in one Action | 122–123 | Partial | One reader for `.act`, `.prj` and `.cho`, covering position, bias, bones and pose channels | A3 |
-| Bone scale; Euler and Vector rotation drivers | 137–140 | Gap | Read all three rotation drivers. Preserve multi-turn Euler values | A3 |
+| Muscle, skeletal and pose motion in one Action | 122–123 | Partial | #144 binds separate muscle and skeletal Actions to the same model. A single mixed Action, bias and pose channels remain open | A3 |
+| Bone scale; Euler and Vector rotation drivers | 137–140 | Partial | #141 samples independent Euler channels in Z, X, Y order and preserves turns at scene rate. Add scale and Vector drivers | A3 |
 | Interpolation, and pre/post extrapolation | 212–213, 240–241 | Gap | Store modes with the keys. Do not resample them away | A3 |
-| Crop Range, Chor Range, Repeat, Hold Last Frame, Ease | 125–126 | Gap | Per-column Action settings with the documented defaults | A3 |
-| Several Actions: Replace, Add, Blend, ratio 0–500%, transition | 123–126, 190 | Gap | Ordered Action list. Muscle offsets always add (p. 127) | A3 |
+| Crop Range, Chor Range, Repeat, Hold Last Frame, Ease | 125–126 | Partial | #142 supports per-column muscle playback with whole repeats and linear ease. Check custom curves and imported choreography settings | A3 |
+| Several Actions: Replace, Add, Blend, ratio 0–500%, transition | 123–126, 190 | Partial | #143 bakes each bone mix to editable keys. Add live layers, transitions and additive muscle offsets (p. 127) | A3 |
 | Stride Length on a path | 126, 128–129 | Gap | Connect to 3D motion paths | A5 |
-| Reuse by bone name, with Reusable Translations scaling | 56, 126, 193 | Gap | Match by name and hierarchy. Report orientation mismatches | A3 |
+| Reuse by bone name, with Reusable Translations scaling | 56, 126, 193 | Partial | #143 checks bone names and rejects ambiguous matches. Verify retargeting and translation scaling across different rigs | A3 |
 | Pose sliders: Percentage and On/Off | 73–79 | Gap | Keyable model channels that evaluate stored relationships | A4 |
 | Smartskin and other relationships: enforcement −200–200%, lag, radius factor, Add/Blend | 73–77, 209–210 | Bake | One-axis relationships natively, then multi-axis from sampled A:M data | A4 |
 | Distortion box: 1–10 divisions per axis, default 2, on a bone and its children | 80–83, 209 | Partial | Limits and default already agree. Add import, nesting and box bones | A4 |
