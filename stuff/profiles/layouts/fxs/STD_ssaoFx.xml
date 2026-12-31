@@ -1,0 +1,14 @@
+<fxlayout>
+  <page name="Ambient Occlusion">
+    <control>strength</control>
+    <control>radius</control>
+    <control>quality</control>
+    <control>output</control>
+    <label>"Apply after 3D Merge with Shared Depth for contact between models. Visibility Only shows open surfaces in white."</label>
+  </page>
+  <page name="Advanced">
+    <control>bias</control>
+    <control>smoothing</control>
+    <label>"Increase Bias to reduce self shading on nearly flat surfaces. Smoothing filters noise without blurring the source image."</label>
+  </page>
+</fxlayout>

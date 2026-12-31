@@ -13,6 +13,7 @@
 #include "../../stdfx/merge3dfx.cpp"
 #include "../../stdfx/multiplemodelsfx.cpp"
 #include "../../stdfx/glbmodelfx.cpp"
+#include "../../stdfx/ssaofx.cpp"
 #include "../../glb/tests/glbfixture.h"
 #include "amfixture.h"
 #include "amsculpt.h"
@@ -1305,6 +1306,40 @@ void testMaterials(ToonzScene &scene, TXshLevel *level, TFx *column,
           "material modified source geometry");
   scene.getXsheet()->getFxDag()->getInternalFxs()->removeFx(&material);
 }
+void testAmbientOcclusionFx() {
+  auto mesh = std::make_shared<otam::Mesh>();
+  mesh->triangles.push_back(
+      {{{{-12, -12, 0}, {12, -12, 0}, {0, 12, 0}}}, {.8f, .7f, .6f}, 0});
+  TRasterFxP native(makeAMLevelRenderFx(mesh));
+  SsaoFx node;
+  node.getInputPort(0)->setFx(native.getPointer());
+  TRenderSettings info;
+  TRectD bbox;
+  require(node.doGetBBox(0, bbox, info) && bbox.getLx() == 24,
+          "SSAO changed model bounds");
+  const auto active = node.get3DRenderScene(0, nullptr);
+  require(active && active->ambientOcclusion && active->layers.size() == 1 &&
+              active->ambientOcclusion->taps == 24,
+          "SSAO did not forward 3D scene");
+  const auto alias = node.getAlias(0, info);
+  set(node, "radius", 5);
+  require(alias != node.getAlias(0, info),
+          "SSAO radius missing from cache key");
+  const auto clone = TFxP(node.clone(false));
+  require(clone->getParams()->getParam("radius") != nullptr,
+          "SSAO clone lost parameters");
+  set(node, "strength", 0);
+  const auto bypass = node.get3DRenderScene(0, nullptr);
+  require(bypass && !bypass->ambientOcclusion && bypass->triangles.size() == 1,
+          "SSAO did not bypass");
+  set(node, "strength", 100);
+  info.m_flatRender = true;
+  const auto flat = node.get3DRenderScene(0, nullptr, nullptr, nullptr, &info);
+  require(flat && !flat->ambientOcclusion, "Flat Render retained SSAO");
+  const int canceled = 1;
+  require(!node.get3DRenderScene(0, &canceled), "SSAO ignored cancellation");
+}
+
 void testShine(ToonzScene &scene, const QString &path) {
   TRasterFxP snapshot = makeAMLevelRenderFx(scene.getXsheet(), 0, 0);
   TFxP owner          = new AMMaterialFx;
@@ -2010,6 +2045,7 @@ int main(int argc, char **argv) {
     testVectorInkLine(temp);
     testToonLine(scene);
     testShine(scene, temp.filePath("shine.mat"));
+    testAmbientOcclusionFx();
     testSurfaceSmoothing();
     testSceneGroup(path, temp);
     const auto original = level->getAMLevel()->mesh();

@@ -187,6 +187,7 @@ set(SOURCES
     tilefx.cpp
     tonecurvefx.cpp
     transform3dfx.cpp
+    ssaofx.cpp
     unmultiplyfx.cpp
     warp.cpp
     warpfx.cpp

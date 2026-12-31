@@ -75,6 +75,13 @@
   <item>"STD_transform3DFx.scaleY" "Scale Y (%)" </item>
   <item>"STD_transform3DFx.scaleZ" "Scale Z (%)" </item>
   <item>"STD_transform3DFx.gizmoMode" "Canvas Gizmo" </item>
+  <item>"STD_ssaoFx" "Screen Space Ambient Occlusion" </item>
+  <item>"STD_ssaoFx.radius" "Radius (scene units)" </item>
+  <item>"STD_ssaoFx.strength" "Strength (%)" </item>
+  <item>"STD_ssaoFx.quality" "Quality" </item>
+  <item>"STD_ssaoFx.bias" "Bias (%)" </item>
+  <item>"STD_ssaoFx.smoothing" "Smoothing" </item>
+  <item>"STD_ssaoFx.output" "Output" </item>
   <item>"STD_surfaceSmoothing3DFx" "3D Surface Smoothing" </item>
   <item>"STD_surfaceSmoothing3DFx.strength" "Strength (%)" </item>
   <item>"STD_surfaceSmoothing3DFx.creaseAngle" "Crease Angle" </item>
