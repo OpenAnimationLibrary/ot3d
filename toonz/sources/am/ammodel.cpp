@@ -1,5 +1,6 @@
 #include "ammodel.h"
 #include "ampaintsurface.h"
+#include "ammaterial.h"
 
 #include <algorithm>
 #include <cmath>
@@ -804,6 +805,7 @@ Document parse(std::string source, const Limits &limits) {
         }
       } else if (n.name == "GROUP") {
         Group g;
+        g.shading                   = readGroupShading(d, n, d.warnings);
         const auto readTransparency = [&](const std::string &value) {
           if (value == "Not Set") return;
           const auto percent = std::clamp(number<double>(value), 0.0, 100.0);
@@ -1366,6 +1368,7 @@ Mesh previewMesh(const Model &model, const std::vector<std::string> &warnings,
     const auto &p = m.points[a].position, &q = m.points[b].position;
     return std::array<Vec3, 4>{{p, mix(p, q, 1.0 / 3), mix(p, q, 2.0 / 3), q}};
   };
+  std::map<std::pair<GroupShadingPtr, std::size_t>, GroupShadingPtr> overlays;
   std::map<Edge, std::vector<std::size_t>> boundaryOwners;
   for (std::size_t p = 0; p < m.patches.size(); ++p) {
     const auto &patch = m.patches[p];
@@ -1399,6 +1402,13 @@ Mesh previewMesh(const Model &model, const std::vector<std::string> &warnings,
           }))
         continue;
       out.patchGroups[p].push_back(m.groups[g].name);
+      if (m.groups[g].shading) {
+        if (out.patchShading.empty()) out.patchShading.resize(m.patches.size());
+        auto &current  = out.patchShading[p];
+        auto &combined = overlays[{current, g}];
+        if (!combined) combined = overlayShading(current, m.groups[g].shading);
+        current = combined;
+      }
       if (m.groups[g].hasTransparency) {
         if (out.patchOpacity.empty()) out.patchOpacity.resize(m.patches.size());
         out.patchOpacity[p] = {int(g), m.groups[g].opacity};
@@ -1632,6 +1642,7 @@ static Mesh projectTriangles(const Mesh &mesh, double cx, double cy, double cz,
   out.warnings        = mesh.warnings;
   out.patchGroups     = mesh.patchGroups;
   out.patchOpacity     = mesh.patchOpacity;
+  out.patchShading     = mesh.patchShading;
   out.amMaterials     = mesh.amMaterials;
   out.paint            = mesh.paint;
   out.adjoiningPatches = mesh.adjoiningPatches;
