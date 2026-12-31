@@ -192,7 +192,8 @@ std::optional<ActionPointSelectionBox> VectorActionEditor::selectionBox(
 }
 
 bool VectorActionEditor::canKey() const {
-  return m_pose && m_row >= m_binding.startRow && !m_column->isLocked() &&
+  return m_pose && m_row >= m_binding.startRow && m_binding.activeEnabled() &&
+         !m_column->isLocked() &&
          !TTool::getApplication()->getCurrentFrame()->isPlaying();
 }
 
@@ -274,18 +275,16 @@ void VectorActionEditor::drag(const TPointD &pos, bool uniform) {
 void VectorActionEditor::commit(const VectorAction::Offsets &deltas) {
   if (deltas.empty() || !canKey()) return;
   auto *app = TTool::getApplication();
-  const double time =
-      vectorActionTime(m_column->getXsheet(), m_binding.startRow, m_row);
-  auto action = std::make_shared<VectorAction>(*m_binding.action);
-  VectorAction::Offsets keys;
-  for (const auto &[point, offset] : deltas) {
-    const auto slot = m_actionSlots.find(point.first);
-    if (slot == m_actionSlots.end()) return;
-    const Point key(slot->second, point.second);
-    keys[key] = offset + action->sample(key, time);
-  }
+  if (m_column->getVectorAction().revision != m_binding.revision) return;
+  const auto actions = m_binding.timedActions(m_column->getXsheet(), m_row);
+  const int active   = m_binding.activeIndex();
+  const TXshCell cell(m_binding.level, m_binding.fid);
   try {
-    action->setKeys(time, keys);
+    const auto keys = VectorAction::keysForMovement(
+        TVectorImageP(cell.getImage(false)), actions, active, deltas);
+    if (keys.empty()) return;
+    auto action = std::make_shared<VectorAction>(*m_binding.action);
+    action->setKeys(actions[active].seconds, keys);
     auto binding   = m_binding;
     binding.action = std::move(action);
     changeVectorActionBinding(m_column.getPointer(), binding,

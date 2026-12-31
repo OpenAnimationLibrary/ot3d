@@ -2,6 +2,7 @@
 
 #include "tgeometry.h"
 #include "tvectorimage.h"
+#include "toonz/vectoractionplayback.h"
 
 #include <QByteArray>
 #include <QUuid>
@@ -42,7 +43,12 @@ struct VectorAction {
   DVAPI bool matches(const TVectorImageP &image) const;
   DVAPI QByteArray write() const;
   DVAPI static VectorAction read(const QByteArray &bytes);
-  using TimedAction = std::pair<const VectorAction *, double>;
+  using TimedAction = TimedVectorAction;
+  using PointMap    = std::map<Point, Point>;
+  DVAPI PointMap resolvedPoints(const TVectorImageP &image) const;
+  DVAPI static Offsets keysForMovement(const TVectorImageP &image,
+                                       const std::vector<TimedAction> &actions,
+                                       int active, const Offsets &deltas);
   DVAPI static TVectorImageP poseStack(const TVectorImageP &image,
                                        const std::vector<TimedAction> &actions);
   DVAPI TPointD sample(Point point, double seconds) const;

@@ -25,6 +25,7 @@
 #include <QByteArray>
 #include <QRegularExpression>
 
+#include <algorithm>
 #include <atomic>
 #include <stdexcept>
 #include <utility>
@@ -221,6 +222,68 @@ bool VectorActionBinding::matches(const TXshCell &cell) const {
   return action && level == cell.m_level && fid == cell.m_frameId;
 }
 
+std::vector<VectorActionLayer> VectorActionBinding::layers() const {
+  if (!action) return {};
+  auto ordered = others;
+  ordered.insert(ordered.begin() + activeIndex(),
+                 VectorActionLayer{path, startRow, action, playback});
+  return ordered;
+}
+
+void VectorActionBinding::setLayers(
+    const std::vector<VectorActionLayer> &ordered, int active) {
+  if (ordered.empty()) {
+    *this = VectorActionBinding{};
+    return;
+  }
+  if (active < 0 || active >= int(ordered.size()))
+    throw TException("Invalid active vector Action layer.");
+  const auto &selected = ordered[active];
+  path                 = selected.path;
+  startRow             = selected.startRow;
+  action               = selected.action;
+  playback             = selected.playback;
+  position             = active;
+  others               = ordered;
+  others.erase(others.begin() + active);
+}
+
+namespace {
+bool anySolo(const VectorActionBinding &binding) {
+  if (binding.playback.solo && binding.playback.enabled(false)) return true;
+  return std::any_of(binding.others.begin(), binding.others.end(),
+                     [](const VectorActionLayer &layer) {
+                       return layer.playback.solo &&
+                              layer.playback.enabled(false);
+                     });
+}
+}  // namespace
+
+bool VectorActionBinding::activeEnabled() const {
+  return action && playback.enabled(anySolo(*this));
+}
+
+std::vector<TimedVectorAction> VectorActionBinding::timedActions(
+    const TXsheet *sheet, double frame) const {
+  if (!action) return {};
+  const bool solo = anySolo(*this);
+  std::vector<TimedVectorAction> result;
+  result.reserve(others.size() + 1);
+  const auto append = [&](const auto &layer) {
+    const auto &settings = layer.playback;
+    const auto local     = settings.localFrame(frame - layer.startRow);
+    const auto time      = settings.enabled(solo) && local >= 0
+                               ? vectorActionTime(sheet, 0, local)
+                               : -1.0;
+    result.push_back({layer.action.get(), time, settings});
+  };
+  for (int i = 0; i <= int(others.size()); ++i) {
+    if (i == activeIndex()) append(*this);
+    if (i < int(others.size())) append(others[i]);
+  }
+  return result;
+}
+
 VectorActionBinding TXshLevelColumn::getVectorAction() const {
   const auto binding = std::atomic_load(&m_vectorAction);
   return binding ? *binding : VectorActionBinding{};
@@ -231,10 +294,11 @@ void TXshLevelColumn::setVectorAction(const VectorActionBinding &binding) {
   std::shared_ptr<const VectorActionBinding> replacement;
   if (binding.action) {
     if (!binding.level || binding.level->getType() != PLI_XSHLEVEL ||
-        binding.startRow < 0)
+        binding.startRow < 0 || !binding.playback.valid() ||
+        binding.position < -1 || binding.position > int(binding.others.size()))
       throw TException("Invalid vector Action attachment.");
     for (const auto &layer : binding.others)
-      if (!layer.action || layer.startRow < 0)
+      if (!layer.action || layer.startRow < 0 || !layer.playback.valid())
         throw TException("Invalid vector Action layer.");
     auto revised     = binding;
     revised.revision = nextRevision++;
@@ -278,14 +342,8 @@ TImageP TXshLevelColumn::vectorActionPose(const TXshCell &cell,
                                           double frame) const {
   const auto binding = getVectorAction();
   if (!binding.matches(cell)) return image;
-  std::vector<VectorAction::TimedAction> actions;
-  actions.reserve(binding.others.size() + 1);
-  for (const auto &layer : binding.others)
-    actions.emplace_back(layer.action.get(),
-                         vectorActionTime(getXsheet(), layer.startRow, frame));
-  actions.emplace_back(binding.action.get(),
-                       vectorActionTime(getXsheet(), binding.startRow, frame));
-  return VectorAction::poseStack(TVectorImageP(image), actions);
+  return VectorAction::poseStack(TVectorImageP(image),
+                                 binding.timedActions(getXsheet(), frame));
 }
 
 void TXshLevelColumn::setVectorActionPreview(std::uint64_t revision, int row,
@@ -470,6 +528,18 @@ void TXshLevelColumn::loadData(TIStream &is) {
                                  QByteArray::AbortOnBase64DecodingErrors);
       binding.action =
           std::make_shared<const VectorAction>(VectorAction::read(bytes));
+      if (!is.eos()) {
+        int mode = 0, mute = 0, solo = 0;
+        auto &settings = binding.playback;
+        is >> mode >> settings.influence >> settings.loopFrames >> mute >> solo;
+        if (tagName == "vectorAction") is >> binding.position;
+        settings.mode = static_cast<VectorActionMode>(mode);
+        settings.mute = mute != 0;
+        settings.solo = solo != 0;
+        if (!is || !settings.valid() || (mute != 0 && mute != 1) ||
+            (solo != 0 && solo != 1))
+          throw TException("Invalid vector Action playback settings.");
+      }
       if (tagName == "vectorAction") {
         stack = std::move(binding);
       } else {
@@ -477,7 +547,7 @@ void TXshLevelColumn::loadData(TIStream &is) {
             stack.fid != binding.fid)
           throw TException("Vector Action layer has no matching drawing.");
         stack.others.push_back(
-            {binding.path, binding.startRow, binding.action});
+            {binding.path, binding.startRow, binding.action, binding.playback});
       }
     } else if (tagName == "amBoneAnimation") {
       if (getAMBones().animation)
@@ -661,15 +731,24 @@ void TXshLevelColumn::saveData(TOStream &os) {
 
   const auto vectorBinding = getVectorAction();
   if (vectorBinding.action) {
-    os.child("vectorAction")
-        << vectorBinding.level.getPointer() << vectorBinding.fid.expand()
-        << vectorBinding.path << vectorBinding.startRow
-        << vectorBinding.action->write().toBase64().toStdString();
-    for (const auto &layer : vectorBinding.others)
-      os.child("vectorActionLayer")
-          << vectorBinding.level.getPointer() << vectorBinding.fid.expand()
-          << layer.path << layer.startRow
-          << layer.action->write().toBase64().toStdString();
+    const auto save = [&](const auto &layer, bool active) {
+      os.openChild(active ? "vectorAction" : "vectorActionLayer");
+      os << vectorBinding.level.getPointer() << vectorBinding.fid.expand()
+         << layer.path << layer.startRow
+         << layer.action->write().toBase64().toStdString();
+      const auto &settings = layer.playback;
+      // Keep the legacy record for default playback and ordering.
+      if (!(settings == VectorActionPlayback{}) ||
+          (active &&
+           vectorBinding.activeIndex() != int(vectorBinding.others.size()))) {
+        os << int(settings.mode) << settings.influence << settings.loopFrames
+           << int(settings.mute) << int(settings.solo);
+        if (active) os << vectorBinding.activeIndex();
+      }
+      os.closeChild();
+    };
+    save(vectorBinding, true);
+    for (const auto &layer : vectorBinding.others) save(layer, false);
   }
 
   os.child("fx") << m_fx;

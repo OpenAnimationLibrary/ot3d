@@ -9,6 +9,7 @@
 #include "toonz/sceneproperties.h"
 #include "toonz/txsheet.h"
 
+#include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDataStream>
 #include <QIODevice>
@@ -114,6 +115,40 @@ std::vector<int> resolve(const VectorAction &action,
       [&](int i) { return pointCount(*image->getStroke(i)); });
 }
 
+// Resolve under the same lock as cloning. Playback need only visit keys.
+VectorAction::PointMap resolvePoints(const VectorAction &action,
+                                     const TVectorImageP &image,
+                                     bool keyedOnly = false) {
+  VectorAction::PointMap targets;
+  const auto indices = resolve(action, image);
+  if (keyedOnly) {
+    for (const auto &[point, keys] : action.channels) {
+      if (size_t(point.first) >= indices.size() || indices[point.first] < 0)
+        continue;
+      targets[point] = {indices[point.first], point.second};
+    }
+  } else {
+    for (size_t i = 0; i < indices.size(); ++i) {
+      if (indices[i] < 0) continue;
+      for (int j = 0; validPoint(action, {int(i), j}); ++j)
+        targets[{int(i), j}] = {indices[i], j};
+    }
+  }
+  return targets;
+}
+
+void mixLayer(const TimedVectorAction &layer, const TVectorImageP &image,
+              VectorAction::Offsets &offsets) {
+  if (!layer.action || layer.seconds < 0 || layer.action->channels.empty())
+    return;
+  vector_action_detail::mixChannels(
+      resolvePoints(*layer.action, image, true), layer.seconds, layer.playback,
+      [&](VectorAction::Point point, double t) {
+        return layer.action->sample(point, t);
+      },
+      offsets);
+}
+
 }  // namespace
 
 VectorAction VectorAction::forDrawing(const TVectorImageP &image,
@@ -142,6 +177,13 @@ std::vector<int> VectorAction::strokeIndices(const TVectorImageP &image) const {
   if (!image) return {};
   QMutexLocker lock(image->getMutex());
   return resolve(*this, image);
+}
+
+VectorAction::PointMap VectorAction::resolvedPoints(
+    const TVectorImageP &image) const {
+  if (!image) return {};
+  QMutexLocker lock(image->getMutex());
+  return resolvePoints(*this, image);
 }
 
 bool VectorAction::matches(const TVectorImageP &image) const {
@@ -316,19 +358,55 @@ TVectorImageP VectorAction::poseStack(const TVectorImageP &image,
     // Resolve and clone under one lock so an edit cannot move a target
     // between reading its UUID and applying the accumulated offset.
     QMutexLocker lock(image->getMutex());
-    for (const auto &[action, seconds] : actions) {
-      if (!action || seconds < 0 || action->channels.empty()) continue;
-      vector_action_detail::addChannels(
-          action->channels, resolve(*action, image), seconds,
-          [actionPtr = action](Point point, double t) {
-            return actionPtr->sample(point, t);
-          },
-          offsets);
-    }
+    for (const auto &layer : actions) mixLayer(layer, image, offsets);
     if (offsets.empty()) return image;
     copy = image->clone();
   }
   return deformDrawing(copy, offsets);
+}
+
+VectorAction::Offsets VectorAction::keysForMovement(
+    const TVectorImageP &image, const std::vector<TimedAction> &actions,
+    int active, const Offsets &deltas) {
+  if (!image || active < 0 || active >= int(actions.size())) return {};
+  const auto &layer = actions[active];
+  if (!layer.action || layer.seconds < 0 || !layer.playback.enabled(false))
+    return {};
+  QMutexLocker lock(image->getMutex());
+  Offsets lower;
+  if (layer.playback.retained() != 1)
+    for (int i = 0; i < active; ++i) mixLayer(actions[i], image, lower);
+
+  // Later Blend and Replace layers can attenuate just some of the targets.
+  std::map<Point, double> retention;
+  for (const auto &entry : deltas) retention[entry.first] = 1;
+  for (size_t i = active + 1; i < actions.size(); ++i) {
+    const auto &above = actions[i];
+    if (!above.action || above.seconds < 0 || above.playback.retained() == 1)
+      continue;
+    for (const auto &entry : resolvePoints(*above.action, image, true)) {
+      auto it = retention.find(entry.second);
+      if (it != retention.end()) it->second *= above.playback.retained();
+    }
+  }
+  Offsets keys;
+  for (const auto &[key, point] : resolvePoints(*layer.action, image)) {
+    const auto delta = deltas.find(point);
+    if (delta == deltas.end()) continue;
+    if (retention.at(point) == 0)
+      throw TException(QObject::tr("A later Action replaces a selected point. "
+                                   "Solo the active layer before editing it.")
+                           .toStdWString());
+    keys[key] = vector_action_detail::movementKey(
+        layer.playback, layer.action->sample(key, layer.seconds),
+        layer.action->channels.count(key) != 0, lower[point],
+        retention.at(point), delta->second);
+  }
+  if (keys.size() != deltas.size())
+    throw TException(
+        QObject::tr("A selected Action point is no longer available.")
+            .toStdWString());
+  return keys;
 }
 
 TVectorImageP VectorAction::pose(const TVectorImageP &image,
