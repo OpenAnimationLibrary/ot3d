@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -61,6 +62,7 @@ struct Group {
   std::vector<Id> points;
   Color color{{0.65f, 0.65f, 0.65f}};
   bool hasColor = false;
+  std::optional<Vec3> pivot;  // Imported group pivot in model coordinates.
   float opacity = 1;  // Straight alpha of the diffuse style.
   bool hasTransparency = false;  // An explicit 0% still overrides a material.
   GroupShadingPtr shading;

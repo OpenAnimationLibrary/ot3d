@@ -816,6 +816,25 @@ Document parse(std::string source, const Limits &limits) {
           if (line.compare(0, 13, "Transparency=") == 0)
             readTransparency(trim(line.substr(13)));
           if (line.compare(0, 5, "Name=") == 0) g.name = line.substr(5);
+          if (line.compare(0, 6, "Pivot=") == 0) {
+            // Technical Reference p. 71. The origin is a valid authored pivot.
+            const auto value = trim(line.substr(6));
+            g.pivot.reset();
+            if (value == "Not Set") continue;
+            try {
+              const auto fields = words(value);
+              if (fields.size() != 3) fail("invalid group pivot");
+              Vec3 pivot;
+              for (int k = 0; k < 3; ++k) {
+                pivot[k] = number<double>(fields[k]);
+                if (std::abs(pivot[k]) > 1e9) fail("group pivot exceeds limit");
+              }
+              g.pivot = pivot;
+            } catch (const std::runtime_error &) {
+              warn(d.warnings,
+                   "Invalid A:M group pivot. Using the selection center.");
+            }
+          }
           if (line.compare(0, 13, "DiffuseColor=") == 0) {
             const auto value = trim(line.substr(13));
             if (value == "Not Set") continue;

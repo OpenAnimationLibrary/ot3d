@@ -335,6 +335,7 @@ class AMControlPointEditor final : public TTool {
   std::string m_revision;
   std::optional<Projection> m_projection;
   HeadSelection m_selectedHeads;
+  std::optional<Vec3> m_groupPivot;
   std::optional<std::size_t> m_occurrence;
   std::optional<SelectionGesture> m_selectionGesture;
   std::optional<ActionPointSelectionBox> m_transformBox;
@@ -527,7 +528,8 @@ class AMControlPointEditor final : public TTool {
     invalidate();
   }
 
-  void setSelection(HeadSelection heads) {
+  void setSelection(HeadSelection heads, std::optional<Vec3> groupPivot = {}) {
+    const auto originalSize = heads.size();
     // This also filters group recall and programmatic selection expansion.
     if (!heads.empty() && m_drawTarget.level) {
       if (const auto mask = m_drawTarget.level->visibilityMask()) {
@@ -539,7 +541,11 @@ class AMControlPointEditor final : public TTool {
         }
       }
     }
-    if (m_selectedHeads == heads) return;
+    // Two imported groups may have the same members and different pivots.
+    // Partial groups and all ordinary point selections use the box center.
+    if (heads.size() < 2 || heads.size() != originalSize) groupPivot.reset();
+    if (m_selectedHeads == heads && m_groupPivot == groupPivot) return;
+    m_groupPivot = groupPivot;
     m_selectionOrder.erase(
         std::remove_if(m_selectionOrder.begin(), m_selectionOrder.end(),
                        [&](auto head) { return !heads.count(head); }),
@@ -746,6 +752,12 @@ class AMControlPointEditor final : public TTool {
         active, *m_projection,     m_revision,      values,
         values, event.m_pos,       screen,          model.points[hit].position,
         handle, std::move(action), std::move(rest), std::move(transform)};
+    // The common transform plane must pass through the pivot, even when
+    // the first selected CP and the pivot have different camera depths.
+    if (m_drag->transform && m_groupPivot &&
+        m_projection->project(*m_groupPivot))
+      m_drag->screenStart[2] =
+          otam::transform(m_projection->modelToEye, *m_groupPivot)[2];
     m_updateTimer.invalidate();
   }
 
@@ -915,8 +927,18 @@ public:
       m_selectionGesture->region.draw();
     } else if ((m_selectionTool || actionMode) && (!actionMode || time >= 0) &&
                selectedPositions.size() > 1) {
-      m_transformBox.emplace(selectedPositions, dpi);
+      std::optional<TPointD> pivot;
+      if (m_groupPivot)
+        if (const auto p = m_projection->project(*m_groupPivot)) pivot = xy(*p);
+      m_transformBox.emplace(selectedPositions, dpi, pivot);
       m_transformBox->draw();
+      if (pivot) {
+        tglColor(TPixel32(255, 208, 90));
+        tglDrawCircle(*pivot, 5 * dpi);
+        const TPointD dx(7 * dpi, 0), dy(0, 7 * dpi);
+        tglDrawSegment(*pivot - dx, *pivot + dx);
+        tglDrawSegment(*pivot - dy, *pivot + dy);
+      }
     }
     glPopMatrix();
     glPopAttrib();
@@ -1187,8 +1209,9 @@ public:
               return;
             const int i = names.indexOf(item);
             if (i < 0) return;
-            setSelection(
-                otam::picking::members(*source, source->groups[i].points));
+            const auto &group = source->groups[i];
+            setSelection(otam::picking::members(*source, group.points),
+                         group.pivot);
             m_pointSelection.makeCurrent();
           });
     if (!m_selectedHeads.empty()) {
