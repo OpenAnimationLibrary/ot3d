@@ -216,19 +216,42 @@ void resolveSplineHooks(Model &model, const Document &document,
 
   std::vector<SplineHook> hooks;
   std::vector<std::size_t> hookByPoint(model.points.size(), records.size());
-  for (const auto &record : records) {
-    const auto target  = ids.find(record.target);
+  // Multiple hooks on a single segment can form an increasing chain.
+  // Each fraction is measured on the original cubic, including when the
+  // preceding hook is the first point of a different, outgoing spline.
+  // Cache the resolved host for forward references without recursive walks.
+  for (std::size_t i = 0; i < records.size(); ++i)
+    hookByPoint[records[i].point] = i;
+  std::vector<std::size_t> hosts(records.size(), model.points.size());
+  std::vector<std::size_t> path;
+  for (std::size_t i = 0; i < records.size(); ++i) {
+    const auto &record = records[i];
     const auto context = [&] {
       return " at CP " + std::to_string(model.points[record.point].id) +
              " (line " +
              std::to_string(sourceLineNumber(document, record.offset)) + ")";
     };
-    if (target == ids.end()) fail("missing spline hook target" + context());
-    const auto [spline, segment] = occurrences[target->second];
+    auto current = i;
+    path.clear();
+    while (hosts[current] == model.points.size()) {
+      const auto target = ids.find(records[current].target);
+      if (target == ids.end()) fail("missing spline hook target" + context());
+      const auto previous = hookByPoint[target->second];
+      // A strictly decreasing walk terminates. Keep the usual outgoing
+      // segment rule for a separate spline starting at a hook.
+      if (previous == records.size() ||
+          records[previous].fraction >= records[current].fraction) {
+        hosts[current] = target->second;
+        break;
+      }
+      path.push_back(current);
+      current = previous;
+    }
+    for (auto child : path) hosts[child] = hosts[current];
+    const auto [spline, segment] = occurrences[hosts[i]];
     const auto &host             = model.splines[spline];
     if (!host.closed && segment + 1 == host.points.size())
       fail("spline hook target has no outgoing segment" + context());
-    hookByPoint[record.point] = hooks.size();
     hooks.push_back({record.point, spline, segment, record.fraction});
   }
 
