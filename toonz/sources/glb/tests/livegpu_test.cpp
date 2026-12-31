@@ -151,6 +151,109 @@ int main(int argc, char **argv) {
           left[0] > .99 && left[1] < .001 && right[0] < .001 && right[1] > .99,
           "Live image-plane texture sampling/wrap differs from CPU");
     }
+    {
+      using namespace otglb;
+      // A white wall with a red ledge in front of its right half. Only the
+      // ambient red and green channels should darken at the contact.
+      auto panel = [](double left, double z, float green) {
+        auto source            = std::make_shared<RenderScene>();
+        source->unprojectPoint = [](const ProjectedVertex &v) {
+          return EnvironmentDirection{{v.x, v.y, v.depth}};
+        };
+        const ProjectedVertex a{left, -.9, z}, b{.9, -.9, z}, c{left, .9, z},
+            d{.9, .9, z};
+        RenderTriangle t{};
+        t.toonSurface = true;
+        t.color       = {{1, green, 1}};
+        t.ambient     = {{1, .5f, 0}};
+        t.vertices    = {{a, b, c}};
+        source->triangles.push_back(t);
+        t.vertices = {{b, c, d}};
+        source->triangles.push_back(t);
+        return source;
+      };
+      const auto wall  = panel(-.9, 0, 1);
+      const auto ledge = panel(0, .10, 0);
+      RenderScene scene;
+      scene.sharedDepth = true;
+      scene.layers      = {{ledge}, {wall}};
+      AmbientOcclusion style;
+      style.radius = .5;
+      style.taps   = 48;
+      auto draw    = [&](const QMatrix4x4 &view = QMatrix4x4()) {
+        scene.ambientOcclusion = style;
+        const auto frame = std::make_shared<LiveFrame>(prepareLiveFrame(scene));
+        target.bind();
+        f->glClearColor(0, 0, 0, 0);
+        f->glClear(GL_COLOR_BUFFER_BIT);
+        f->glActiveTexture(GL_TEXTURE6);
+        f->glBindTexture(GL_TEXTURE_2D, target.texture());
+        auto ok = gpu.draw(frame, view, 64, 64, error);
+        if (!ok) throw std::runtime_error(error.toStdString());
+        GLint binding, unit, targetId;
+        f->glGetIntegerv(GL_TEXTURE_BINDING_2D, &binding);
+        f->glGetIntegerv(GL_ACTIVE_TEXTURE, &unit);
+        f->glGetIntegerv(GL_FRAMEBUFFER_BINDING, &targetId);
+        check(unit == GL_TEXTURE6 && GLuint(binding) == target.texture() &&
+                     GLuint(targetId) == target.handle(),
+                 "Live SSAO leaked GL state");
+        f->glBindTexture(GL_TEXTURE_2D, 0);
+      };
+      auto sample = [&](int x) {
+        std::array<float, 4> color{};
+        f->glReadPixels(x, 32, 1, 1, GL_RGBA, GL_FLOAT, color.data());
+        return color;
+      };
+      draw();
+      const auto contact = sample(30);
+      check(contact[0] < .97f && contact[0] < contact[1] && contact[1] < .99f,
+            "Live SSAO failed to darken ambient contact");
+      near(contact[2], 1);
+      near(contact[3], 1);
+      near(sample(0)[3], 0);
+      near(sample(8)[0], 1);
+      near(sample(40)[1], 0);
+      std::reverse(scene.layers.begin(), scene.layers.end());
+      draw();
+      near(sample(30)[0], contact[0]);
+      near(sample(40)[1], 0);
+      style.visibilityOnly = true;
+      draw();
+      for (int k = 0; k < 3; ++k) near(sample(30)[k], contact[0]);
+      near(sample(0)[3], 0);
+      QMatrix4x4 mirrored;
+      mirrored.scale(-1, 1);
+      draw(mirrored);
+      check(sample(33)[0] < .97f, "Mirroring reversed SSAO normals");
+      style.strength = 0;
+      draw();
+      near(sample(30)[0], 1);
+      style.strength = 1;
+      style.radius   = .025;
+      draw();
+      near(sample(30)[0], 1);
+      style.radius         = .5;
+      style.visibilityOnly = false;
+      wall->surfaceCount   = wall->triangles.size();
+      wall->surfaceShader  = [](std::size_t, const std::array<double, 3> &) {
+        SurfaceSample s;
+        s.local   = {{.5f, .5f, .5f}};
+        s.ambient = {{.5f, .5f, .5f}};
+        return s;
+      };
+      EnvironmentLayer mirror;
+      mirror.overrideMaterial = true;
+      mirror.reflectivity     = 1;
+      mirror.blend            = 1;
+      mirror.map              = std::make_shared<EnvironmentMap>(
+          1, 1, std::vector<EnvironmentColor>{{{2, .5f, .25f}}});
+      wall->environments = {mirror};
+      draw();
+      near(sample(30)[0], linearToSrgbExtended(2));
+      near(sample(30)[1], linearToSrgbExtended(.5));
+      // Replacing an AO scene must restore the existing GPU shader.
+      test(fixture(layer));
+    }
     check(f->glGetError() == GL_NO_ERROR, "Live Render left an OpenGL error");
     if (argc > 1) {
       using namespace otglb;
@@ -216,8 +319,9 @@ int main(int argc, char **argv) {
             "GPU snapshot save failed");
     }
     gpu.release();
-    std::cout << "Live GPU reflection, HDR, rotation, IBL, alpha, cache and "
-                 "state checks passed\n";
+    std::cout
+        << "Live GPU SSAO, reflection, HDR, rotation, IBL, alpha, cache and "
+           "state checks passed\n";
   } catch (const std::exception &e) {
     std::cerr << e.what() << '\n';
     return 1;

@@ -47,11 +47,97 @@ void checkTransparencyOrder() {
             "Live Render changed transparent order or corner attributes");
     }
 }
+
+void checkOcclusion() {
+  using namespace otglb;
+  auto source            = std::make_shared<RenderScene>();
+  source->unprojectPoint = [](const ProjectedVertex &p) {
+    return EnvironmentDirection{{p.x / p.depth, p.y / p.depth, -2 / p.depth}};
+  };
+  source->worldBounds = {{-2, 0, 0, 8, 1, 1}};
+  RenderTriangle t{};
+  t.toonSurface = true;
+  t.vertices    = {{{0, 0, .5}, {1, 0, 1}, {0, 1, 2}}};
+  t.color       = {{1, .5f, .25f}};
+  t.ambient     = {{.4f, 0, 0}};
+  source->triangles.push_back(t);
+  auto plain = prepareLiveFrame(*source);
+  check(
+      !plain.batches[0].occlusion && plain.batches[0].occlusionVertices.empty(),
+      "SSAO was active by default");
+
+  // A Viewer-only toggle must work without an SSAO node, even below an
+  // affine. It must never edit the original scene or merge unrelated views.
+  RenderScene over;
+  over.layers        = {{source, {{2, 0, 3, 0, 2, 7}}}, {source}};
+  const auto preview = prepareLiveFrame(over, nullptr, nullptr, true);
+  const auto &batch  = preview.batches.front();
+  check(!source->ambientOcclusion && batch.occlusion &&
+            batch.occlusion != preview.batches.back().occlusion &&
+            batch.occlusion->affine[2] == 3 &&
+            std::abs(batch.occlusion->settings.radius - .6) < 1e-6,
+        "SSAO preview merged layers or lost placement/size");
+  check(batch.vertices.at(0).position[3] == 2 &&
+            batch.occlusionVertices.at(0).world[3] == 2 &&
+            batch.occlusionVertices.at(2).world[3] == .5 &&
+            batch.occlusionVertices.at(2).world[2] == 3,
+        "Live SSAO lost perspective positions");
+  check(batch.occlusionVertices.at(0).ambient[0] == .4f &&
+            batch.occlusionVertices.at(0).ambient[1] == 0,
+        "Live SSAO lost the ambient contribution");
+
+  auto merged         = std::make_shared<RenderScene>(over);
+  merged->sharedDepth = true;
+  RenderScene node;
+  node.layers.push_back({merged});
+  node.ambientOcclusion.emplace();
+  node.ambientOcclusion->radius = .75;
+  node.ambientOcclusion->taps   = 48;
+  auto group = prepareLiveFrame(node, nullptr, nullptr, true);
+  check(group.batches[0].occlusion == group.batches[1].occlusion &&
+            group.batches[0].occlusion->count == 2 &&
+            group.batches[0].occlusion->settings.radius == .75 &&
+            group.batches[0].occlusion->settings.taps == 48 &&
+            group.batches[0].occlusionVertices.at(0).world[0] == 6,
+        "Explicit SSAO lost its settings, shared camera or placement");
+
+  auto rejects = [&](const char *reason) {
+    bool rejected = false;
+    try {
+      prepareLiveFrame(node);
+    } catch (const std::runtime_error &) {
+      rejected = true;
+    }
+    check(rejected, reason);
+  };
+  merged->sharedDepth = false;
+  rejects("Live SSAO silently combined layered models");
+  merged->sharedDepth     = true;
+  auto other              = std::make_shared<RenderScene>(*source);
+  merged->layers[1].scene = other;
+  other->depthSpace       = {99};
+  rejects("Live SSAO compared incompatible depths");
+  other->depthSpace.clear();
+  other->colorScale[3] = .5f;
+  rejects("Live SSAO ignored non-opaque column");
+  other->colorScale[3] = 1;
+  other->sampleShader  = [](std::size_t, const std::array<double, 3> &) {
+    return ColorPixel{.25f, 0, 0, .25f};
+  };
+  rejects("Live SSAO ignored a transparent surface");
+  other->sampleShader         = {};
+  node.ambientOcclusion->taps = 49;
+  rejects("Live SSAO ignored invalid settings");
+  int cancel = 1;
+  check(prepareLiveFrame(node, &cancel).batches.empty(),
+        "Live SSAO ignored cancel");
+}
 }  // namespace
 int main() {
   using namespace otglb;
   try {
     checkTransparencyOrder();
+    checkOcclusion();
     auto scene = std::make_shared<RenderScene>();
     RenderTriangle t{};
     t.vertices = {{{-1, -1, .5}, {1, -1, 1}, {0, 1, 2}}};
@@ -114,8 +200,9 @@ int main() {
       rejected = true;
     }
     check(rejected, "GPU triangle capacity silently truncated");
-    std::cout << "Live scene hierarchy, perspective, cancellation and capacity "
-                 "checks passed\n";
+    std::cout
+        << "Live scene hierarchy, SSAO, perspective, cancellation and capacity "
+           "checks passed\n";
   } catch (const std::exception &e) {
     std::cerr << e.what() << '\n';
     return 1;

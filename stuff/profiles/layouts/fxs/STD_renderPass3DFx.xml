@@ -1,8 +1,27 @@
 <fxlayout>
   <page name="3D Render Pass">
     <control>pass</control>
-    <label>"Projected depth maps black to white. Reverse endpoints to invert."</label>
-    <control>depthBlack</control>
-    <control>depthWhite</control>
+    <vbox modeSensitive="pass" mode="1">
+      <label>"Projected depth maps black to white. Reverse endpoints to invert."</label>
+      <control>depthBlack</control>
+      <control>depthWhite</control>
+    </vbox>
+    <vbox modeSensitive="pass" mode="2">
+      <label>"Linear mask for compositing. White means open, darker values mean occlusion. Alpha stores coverage."</label>
+    </vbox>
+    <vbox modeSensitive="pass" mode="3">
+      <label>"Only contact shading shapes the white surfaces. Place a white Color Card behind the result for a paper background."</label>
+    </vbox>
+    <vbox modeSensitive="pass" mode="4">
+      <label>"Neutral studio lighting reveals form. Adjust Strength to control contact shading."</label>
+    </vbox>
+    <vbox modeSensitive="pass" mode="2,3,4">
+      <control>radius</control>
+      <control>strength</control>
+      <control>quality</control>
+      <control>bias</control>
+      <control>smoothing</control>
+      <label>"For contact between models, connect a 3D Merge with Shared Depth enabled. Use Preview to check the result."</label>
+    </vbox>
   </page>
 </fxlayout>

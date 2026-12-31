@@ -75,9 +75,20 @@
   <item>"STD_transform3DFx.scaleY" "Scale Y (%)" </item>
   <item>"STD_transform3DFx.scaleZ" "Scale Z (%)" </item>
   <item>"STD_transform3DFx.gizmoMode" "Canvas Gizmo" </item>
+  <item>"STD_ssaoFx" "Screen Space Ambient Occlusion" </item>
+  <item>"STD_ssaoFx.radius" "Radius (scene units)" </item>
+  <item>"STD_ssaoFx.strength" "Strength (%)" </item>
+  <item>"STD_ssaoFx.quality" "Quality" </item>
+  <item>"STD_ssaoFx.bias" "Bias (%)" </item>
+  <item>"STD_ssaoFx.smoothing" "Smoothing" </item>
+  <item>"STD_ssaoFx.output" "Output" </item>
   <item>"STD_surfaceSmoothing3DFx" "3D Surface Smoothing" </item>
   <item>"STD_surfaceSmoothing3DFx.strength" "Strength (%)" </item>
   <item>"STD_surfaceSmoothing3DFx.creaseAngle" "Crease Angle" </item>
+  <item>"STD_whiteRenderFx" "White Render" </item>
+  <item>"STD_whiteRenderFx.lighting" "Lighting" </item>
+  <item>"STD_whiteRenderFx.tint" "Tint" </item>
+  <item>"STD_whiteRenderFx.strength" "Strength (%)" </item>
   <item>"STD_amDistortionCageFx" "A:M Distortion Cage" </item>
   <item>"STD_amDistortionCageFx.cage" "Cage" </item>
   <item>"STD_amDistortionCageFx.strength" "Strength (%)" </item>
@@ -152,6 +163,15 @@
   <item>"STD_toonLineFx.lightInfluence" "Lighting Influence (%)" </item>
   <item>"STD_toonLineFx.bottomWeight" "Bottom Weight (%)" </item>
   <item>"STD_merge3DFx" "3D Merge" </item>
+  <item>"STD_renderPass3DFx" "3D Render Pass" </item>
+  <item>"STD_renderPass3DFx.pass" "Pass" </item>
+  <item>"STD_renderPass3DFx.depthBlack" "Depth at Black" </item>
+  <item>"STD_renderPass3DFx.depthWhite" "Depth at White" </item>
+  <item>"STD_renderPass3DFx.radius" "Radius (Scene Units)" </item>
+  <item>"STD_renderPass3DFx.strength" "Strength (%)" </item>
+  <item>"STD_renderPass3DFx.quality" "Quality" </item>
+  <item>"STD_renderPass3DFx.bias" "Bias (%)" </item>
+  <item>"STD_renderPass3DFx.smoothing" "Smoothing" </item>
   <item>"STD_multipleModelsFx" "Multiple Models" </item>
   <item>"STD_threePointLightFx.masterIntensity" "Master Intensity (%)" </item>
   <item>"STD_threePointLightFx.ambient" "Ambient (%)" </item>

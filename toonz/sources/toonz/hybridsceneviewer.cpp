@@ -345,6 +345,12 @@ void HybridSceneViewer::setLiveRenderEnabled(bool enabled) {
   emit liveRenderToggled(enabled);
   update();
 }
+void HybridSceneViewer::setLiveSsaoEnabled(bool enabled) {
+  if (m_liveSsao == enabled) return;
+  m_liveSsao = enabled;
+  m_liveFrame.reset();
+  invalidateLive();
+}
 bool HybridSceneViewer::drawLive() {
   m_liveStatus->show();
   auto *app = TApp::instance();
@@ -383,7 +389,7 @@ bool HybridSceneViewer::drawLive() {
       settings.m_bpp              = 128;
       settings.m_linearColorSpace = true;
       m_liveController->prepare(snapshot ? snapshot->clone(true) : TFxP(),
-                                frame, settings);
+                                frame, settings, m_liveSsao);
     } catch (const TException &e) {
       m_liveFailed = true;
       setLiveStatus(QString::fromStdWString(e.getMessage()));

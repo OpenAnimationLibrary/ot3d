@@ -1,0 +1,9 @@
+<fxlayout>
+  <page name="White Render">
+    <control>lighting</control>
+    <control>tint</control>
+    <control>strength</control>
+    <label>"Studio uses soft neutral lights. Scene Lights uses the connected rig. Uniform gives an even matte color."</label>
+    <label>"Strength mixes the matte surface with the original finish. All modes preserve surface opacity."</label>
+  </page>
+</fxlayout>
