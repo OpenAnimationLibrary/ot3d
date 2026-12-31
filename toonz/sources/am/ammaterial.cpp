@@ -9,6 +9,8 @@
 
 namespace otam {
 namespace {
+constexpr char refractionEffect[] = "raytraced Refraction";
+constexpr char densityEffect[]    = "volumetric Density";
 [[noreturn]] void fail(const std::string &message) {
   throw std::runtime_error("A:M Material: " + message);
 }
@@ -165,13 +167,25 @@ Material parseMaterial(std::string source, const Limits &limits) {
   if (s.reflectivity > 0)
     result.deferred.push_back("scene reflections (Reflectivity/Falloff/Blend)");
   if (s.transparency > 0 && s.refraction != 1)
-    result.unsupported.push_back("raytraced Refraction");
+    result.unsupported.push_back(refractionEffect);
   if (s.transparency > 0 && s.density > 0)
-    result.unsupported.push_back("volumetric Density");
+    result.unsupported.push_back(densityEffect);
   if (s.translucency > 0)
     result.unsupported.push_back("raytraced Translucency");
   if (s.glow) result.unsupported.push_back("Glow post effect");
   if (s.radiance != 1) result.unsupported.push_back("Radiosity Radiance");
+  return result;
+}
+
+std::vector<std::string> MaterialBinding::unsupportedBeforeComposition() const {
+  auto result = material.unsupported;
+  if (inheritUnset)
+    result.erase(std::remove_if(result.begin(), result.end(),
+                                [](const std::string &name) {
+                                  return name == refractionEffect ||
+                                         name == densityEffect;
+                                }),
+                 result.end());
   return result;
 }
 
@@ -200,11 +214,13 @@ ResolvedSurface resolveMaterial(const MaterialBinding &binding,
                                 const ResolvedSurface *input) {
   ResolvedSurface result{binding.material.surface, binding.paletteColor,
                          binding.specularOnly};
+  result.previewRefraction = result.previewDensity = binding.previewUnsupported;
   if (!binding.inheritUnset || binding.specularOnly) return result;
 
-  const auto &set  = binding.material.authored;
-  auto &s          = result.surface;
-  const bool model = binding.group.empty();
+  result.checkTransparency = true;
+  const auto &set          = binding.material.authored;
+  auto &s                  = result.surface;
+  const bool model         = binding.group.empty();
   // A group value wins over a model file, but a group file can replace it.
   result.useGroupColor = result.useGroupOpacity = model || !input;
   if (!set.count("Transparency")) {
@@ -225,6 +241,15 @@ ResolvedSurface resolveMaterial(const MaterialBinding &binding,
   }
   if (!input) return result;
   const auto &prev = input->surface;
+  // Each property retains the preview policy of the node that supplied it.
+  if (!set.count("Refraction")) {
+    s.refraction             = prev.refraction;
+    result.previewRefraction = input->previewRefraction;
+  }
+  if (!set.count("Density")) {
+    s.density             = prev.density;
+    result.previewDensity = input->previewDensity;
+  }
   if (!s.ambianceColor) s.ambianceColor = prev.ambianceColor;
   if (!s.specularColor) s.specularColor = prev.specularColor;
   if (!set.count("DiffuseFalloff")) s.diffuseFalloff = prev.diffuseFalloff;
@@ -257,6 +282,20 @@ void ResolvedSurface::apply(const Mesh &mesh, const Triangle &triangle,
     if (triangle.colorGroup >= 0 && opacity != 1) return;
   }
   if (!inheritOpacity) opacity = float(1 - surface.transparency);
+}
+
+void ResolvedSurface::checkTransparentEffects(
+    float opacity, std::set<std::string_view> &omitted) const {
+  if (!checkTransparency || opacity >= 1) return;
+  const auto report = [&](const char *effect, bool preview) {
+    if (!preview)
+      fail(
+          std::string("cannot render ") + effect +
+          "; use Supported Attributes Preview to inspect the supported subset");
+    omitted.insert(effect);
+  };
+  if (surface.refraction != 1) report(refractionEffect, previewRefraction);
+  if (surface.density > 0) report(densityEffect, previewDensity);
 }
 
 Color shadeSurface(const Surface &s, const Color &diffuse, const Vec3 &normal,

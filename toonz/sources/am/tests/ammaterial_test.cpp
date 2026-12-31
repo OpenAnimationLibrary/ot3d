@@ -18,6 +18,44 @@ std::string material(const std::string &attributes) {
          "\n</ATTRIBUTE><FileInfo><Preview><DATA>ignored</DATA></Preview>"
          "</FileInfo></MATERIAL></MATERIALS></MATERIALFILE>";
 }
+void testTransparentEffects() {
+  otam::MaterialBinding model;
+  model.material = otam::parseMaterial(
+      material("Refraction=1.5\nTransparency=30\nDensity=2"));
+  check(model.unsupportedBeforeComposition().size() == 2,
+        "legacy material bypassed validation");
+  model.inheritUnset       = true;
+  model.previewUnsupported = true;
+  check(model.unsupportedBeforeComposition().empty(),
+        "diagnostics ran before group override");
+  const auto base = otam::resolveMaterial(model);
+  otam::MaterialBinding group;
+  group.inheritUnset = true;
+  group.group        = "Red";
+  group.material     = otam::parseMaterial(material("Transparency=0"));
+  const auto opaque  = otam::resolveMaterial(group, &base);
+  std::set<std::string_view> omitted;
+  opaque.checkTransparentEffects(float(1 - opaque.surface.transparency),
+                                 omitted);
+  check(omitted.empty(), "opaque group reported transparent effects");
+  group.material   = otam::parseMaterial(material("SpecularSize=25"));
+  const auto glass = otam::resolveMaterial(group, &base);
+  for (int i = 0; i < 100; ++i) glass.checkTransparentEffects(.7f, omitted);
+  check(omitted.size() == 2 && omitted.count("raytraced Refraction") &&
+            omitted.count("volumetric Density"),
+        "inherited preview settings or bounded diagnostics lost");
+  // The group owns Density in strict mode, while Refraction remains preview.
+  group.material    = otam::parseMaterial(material("Density=1"));
+  const auto strict = otam::resolveMaterial(group, &base);
+  strict.checkTransparentEffects(1, omitted);
+  bool rejected = false;
+  try {
+    strict.checkTransparentEffects(.5f, omitted);
+  } catch (const std::runtime_error &e) {
+    rejected = std::string(e.what()).find("Density") != std::string::npos;
+  }
+  check(rejected, "strict group density inherited the model's preview mode");
+}
 void testInheritance() {
   // Technical Reference pp. 14–15, 71. A shine-only file on a group
   // must not turn glass opaque or erase a whole-model ambiance setting.
@@ -140,6 +178,7 @@ int main() {
     reject(material("Ambiance=20\nAmbiance=30"));
     reject(material("<Transparency><CHANNEL>0 50</CHANNEL></Transparency>"));
     testInheritance();
+    testTransparentEffects();
     auto procedural = material("");
     procedural.insert(procedural.find("<ATTRIBUTE>"), "<CHECKER>");
     procedural.insert(procedural.find("<FileInfo>"), "</CHECKER>");

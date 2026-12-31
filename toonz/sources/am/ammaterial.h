@@ -3,6 +3,7 @@
 #include "ammodel.h"
 #include <optional>
 #include <set>
+#include <string_view>
 
 namespace otam {
 // A:M percentages are normalized once at the file boundary. Unset colors
@@ -33,6 +34,9 @@ struct MaterialBinding {
   bool specularOnly = false;  // Fileless controls preserve an upstream surface.
   bool previewUnsupported = false;
   bool inheritUnset       = false;
+
+  // Inheriting files defer opacity-dependent diagnostics until composition.
+  std::vector<std::string> unsupportedBeforeComposition() const;
 };
 using MaterialBindings = std::vector<MaterialBinding>;
 
@@ -42,13 +46,18 @@ std::vector<std::size_t> materialOrder(const MaterialBindings &bindings);
 
 struct ResolvedSurface {
   Surface surface;
-  bool paletteColor    = true;
-  bool inheritOpacity  = true;
-  bool useGroupColor   = false;
-  bool useGroupOpacity = false;
+  bool paletteColor      = true;
+  bool inheritOpacity    = true;
+  bool useGroupColor     = false;
+  bool useGroupOpacity   = false;
+  bool checkTransparency = false;
+  bool previewRefraction = false;
+  bool previewDensity    = false;
 
   void apply(const Mesh &mesh, const Triangle &triangle, Color &rgb,
              float &opacity) const;
+  void checkTransparentEffects(float opacity,
+                               std::set<std::string_view> &omitted) const;
 };
 ResolvedSurface resolveMaterial(const MaterialBinding &binding,
                                 const ResolvedSurface *input = nullptr);

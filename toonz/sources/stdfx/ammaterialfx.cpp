@@ -204,7 +204,11 @@ public:
     }
     out << L"\n\nHighlights respond to direct lights and camera position."
         << L"\nExact A:M highlight matching is not yet validated.";
-    for (const auto &attribute : evaluated.material.unsupported)
+    if (evaluated.inheritUnset && (s.refraction != 1 || s.density > 0))
+      out << L"\nRefraction and density are unsupported on transparent "
+             L"surfaces."
+          << L" The renderer checks final patch opacity.";
+    for (const auto &attribute : evaluated.unsupportedBeforeComposition())
       out << L"\n"
           << (evaluated.previewUnsupported ? L"Preview omits: "
                                            : L"Cannot render: ")

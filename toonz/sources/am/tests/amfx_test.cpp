@@ -1172,8 +1172,19 @@ void testMaterials(ToonzScene &scene, TXshLevel *level, TFx *column,
   require(std::abs(otglb::renderTile(*glass, tile)[16 * 32 + 16].alpha -
                    56.f / 255) < 1e-5,
           "shine-only group material made glass opaque");
+  write("Refraction=1.5");
+  bool rejectedGlass = false;
+  try {
+    material.get3DRenderScene(0, nullptr);
+  } catch (const std::runtime_error &error) {
+    rejectedGlass =
+        std::string(error.what()).find("Refraction") != std::string::npos;
+  }
+  require(rejectedGlass, "palette alpha bypassed inherited refraction check");
   style->setMainColor(TPixel32::Red);
   require(level->getAMLevel()->updatePaletteColors(), "test alpha restore");
+  require(bool(material.get3DRenderScene(0, nullptr)),
+          "opaque surface incorrectly rejected refraction");
   inherit->setValue(false);
   stringParam("group")->setValue(L"Missing");
   bool rejected = false;

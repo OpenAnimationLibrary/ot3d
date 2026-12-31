@@ -68,6 +68,12 @@ Reflective Blend still falls back to OT3D's 0% when nothing supplies it.
 The reference specifies 100% on p. 19. An untouched A:M 19.5 file is needed
 to check storage before changing this default.
 
+Refraction and Density require a transparent surface to be active. With
+inheritance enabled, OT3D checks each patch's final opacity, including
+palette changes. Each property follows the **Unsupported Attributes**
+setting on the node that supplied it. Preview reports each omitted effect
+once per model.
+
 ## Palette transparency and material priority
 
 Change **A** on a model's level palette to control a surface's opacity. Zero

@@ -1087,10 +1087,10 @@ public:
     if (materials && geometry)
       for (const auto i : otam::materialOrder(*materials)) {
         const auto &binding = (*materials)[i];
-        if (!binding.previewUnsupported &&
-            !binding.material.unsupported.empty())
+        const auto unsupported = binding.unsupportedBeforeComposition();
+        if (!binding.previewUnsupported && !unsupported.empty())
           throw std::runtime_error("A:M Material cannot render " +
-                                   binding.material.unsupported.front() +
+                                   unsupported.front() +
                                    "; use Supported Attributes Preview to "
                                    "inspect the supported subset");
         const std::size_t base = surfaces.size();
@@ -1387,6 +1387,7 @@ public:
         for (const auto &t : scene->triangles) paintUV.push_back(t.uv);
       }
       samples.reserve(mesh.triangles.size());
+      std::set<std::string_view> omitted;
       const auto imageInverse = otam::inverse(m_camera.imageToStage);
       for (const auto &triangle : mesh.triangles) {
         MaterialSample sample;
@@ -1407,8 +1408,9 @@ public:
         auto found        = assigned.find(triangle.patch);
         if (found != assigned.end()) {
           sample.binding = int(found->second);
-          surfaces[found->second].apply(mesh, triangle, sample.color,
-                                        sample.opacity);
+          const auto &resolved = surfaces[found->second];
+          resolved.apply(mesh, triangle, sample.color, sample.opacity);
+          resolved.checkTransparentEffects(sample.opacity, omitted);
         }
         if (perspective)
           for (auto &p : sample.positions) {
@@ -1420,6 +1422,9 @@ public:
           }
         samples.push_back(sample);
       }
+      for (auto effect : omitted)
+        scene->warnings.push_back("Supported Attributes Preview omits " +
+                                  std::string(effect));
       const auto bindings = materials ? *materials : otam::MaterialBindings();
       const bool useRig      = lighting && !lighting->preserveDefaultLighting;
       const auto rig         = lighting ? *lighting : otglb::LightingRig();
@@ -1603,7 +1608,7 @@ public:
               "Finite A:M reflection distance falloff excludes the infinite "
               "environment; use Override Material to bypass it");
       for (const auto &binding : bindings)
-        for (const auto &attribute : binding.material.unsupported)
+        for (const auto &attribute : binding.unsupportedBeforeComposition())
           scene->warnings.push_back("Supported Attributes Preview omits " +
                                     attribute);
       if (!assigned.empty())
