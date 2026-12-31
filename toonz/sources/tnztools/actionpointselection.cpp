@@ -38,7 +38,12 @@ TAffine ActionPointTransform::matrix(const TPointD &drag, bool uniform) const {
   if (drag == TPointD()) return TAffine();
   const auto start = handle - pivot;
   const auto end   = start + drag;
+  // An imported pivot can coincide with a corner or line up with one
+  // of its axes. Leave any indeterminate scale component unchanged.
+  constexpr double epsilon = 1e-8;
+  if (norm2(start) <= sq(epsilon)) return TAffine();
   if (mode == Mode::Rotate) {
+    if (norm2(end) <= sq(epsilon)) return TAffine();
     const double cross = start.x * end.y - start.y * end.x;
     return TRotation(pivot, rad2degree(std::atan2(cross, start * end)));
   }
@@ -46,11 +51,13 @@ TAffine ActionPointTransform::matrix(const TPointD &drag, bool uniform) const {
     const double scale = (end * start) / norm2(start);
     return TScale(pivot, scale);
   }
-  return TScale(pivot, end.x / start.x, end.y / start.y);
+  return TScale(pivot, std::abs(start.x) > epsilon ? end.x / start.x : 1,
+                std::abs(start.y) > epsilon ? end.y / start.y : 1);
 }
 
 ActionPointSelectionBox::ActionPointSelectionBox(
-    const std::vector<TPointD> &points, double pixel)
+    const std::vector<TPointD> &points, double pixel,
+    std::optional<TPointD> pivot)
     : m_pixel(pixel) {
   const auto &first = points.front();
   m_bounds          = TRectD(first, first);
@@ -65,8 +72,11 @@ ActionPointSelectionBox::ActionPointSelectionBox(
   m_bounds.y0 -= margin;
   m_bounds.x1 += margin;
   m_bounds.y1 += margin;
-  m_pivot          = (m_bounds.getP00() + m_bounds.getP11()) * 0.5;
-  m_rotationHandle = {m_pivot.x, m_bounds.y1 + 16 * pixel};
+  const auto center = (m_bounds.getP00() + m_bounds.getP11()) * 0.5;
+  m_pivot           = pivot.value_or(center);
+  m_rotationHandle  = {center.x, m_bounds.y1 + 16 * pixel};
+  if (norm2(m_rotationHandle - m_pivot) <= sq(10 * pixel))
+    m_rotationHandle.y += 24 * pixel;
 }
 
 std::optional<ActionPointTransform> ActionPointSelectionBox::hit(

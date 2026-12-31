@@ -33,7 +33,8 @@ class ActionPointSelectionBox {
   double m_pixel;
 
 public:
-  ActionPointSelectionBox(const std::vector<TPointD> &points, double pixel);
+  ActionPointSelectionBox(const std::vector<TPointD> &points, double pixel,
+                          std::optional<TPointD> pivot = {});
   std::optional<ActionPointTransform> hit(const TPointD &pos) const;
   bool contains(const TPointD &pos) const { return m_bounds.contains(pos); }
   void draw() const;

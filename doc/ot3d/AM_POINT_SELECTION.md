@@ -7,12 +7,24 @@ continue to use their existing behavior.
 - Click a point, or drag a rectangular/freehand region. Shift/Ctrl-click toggles
   points; Shift/Ctrl-region adds points. Welded occurrences share one selection.
 - Drag a selected point or the interior of the selection box to translate.
-- Drag a corner to scale about the selection center; hold Shift for uniform scale.
-- Drag the circular handle above the box to rotate about its center.
+- Drag a corner to scale. Hold Shift for uniform scale.
+- Drag the circular handle above the box to rotate.
 - Escape cancels a drag and restores its starting geometry or Action binding.
 - Right-click **Create Point Group...** to save the selected point IDs under a
   unique name (up to 80 characters). **Select Point Group** recalls a set;
   **Delete Point Group** removes it. Group edits and transforms support Undo/Redo.
+
+Rotation and scaling normally use the center of the selection box. To use an
+imported group pivot, right-click **Select A:M Group...**, choose a group and
+use Rectangular or Freehand mode. A gold crosshair marks the saved pivot
+(A:M Technical Reference, p. 71). The pivot stays fixed in model space when
+you move the points. Orbiting or zooming updates its projection.
+
+Changing the selection, recalling a scene point group or selecting only part
+of a hidden group restores the box center. The box center also applies when
+the group has no saved pivot or its pivot is clipped from the view. If a
+corner lines up with the pivot, use a different corner to scale along that
+axis. OT3D leaves the source group and its pivot unchanged.
 
 Transforms act in the current Viewer plane, preserving each point's eye depth.
 A common reference depth keeps a depth-spanning selection from warping under

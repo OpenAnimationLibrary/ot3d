@@ -1,6 +1,7 @@
 #include "amselection.h"
 #include "amconnected.h"
 #include "amfixture.h"
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 #include <iostream>
@@ -37,8 +38,44 @@ static void testConnected() {
   require({0, 1, 3, 8}, {0, 1, 3, 8});
 }
 
+static void testGroupPivots() {
+  auto input = amtest::source;
+  // Duplicate names and overlapping members do not share a pivot. A missing
+  // property differs from the explicit model origin. Matrix is independent.
+  input.insert(input.find("</GROUPS>"), R"AM(<GROUP>
+Name=Red
+Matrix=1 0 0 12 0 1 0 4 0 0 1 6
+<CPS>1 2 4 6</CPS>
+Pivot=-3.25 4 -5e2
+</GROUP>
+<GROUP>
+Name=Red
+Pivot=0 0 0
+<CPS>1 2 4 6</CPS>
+</GROUP>)AM");
+  const auto doc     = otam::parse(input);
+  const auto &groups = doc.models.front().groups;
+  if (doc.source != input || groups.size() != 3 || groups[0].pivot ||
+      groups[1].pivot != otam::Vec3{-3.25, 4, -500} ||
+      groups[2].pivot != otam::Vec3{})
+    throw std::runtime_error("A:M group pivot import mismatch");
+
+  for (const auto &bad : {"1 2", "1 2 3 4", "1-2-3", "0 1 nan", "1e10 0 0"}) {
+    auto invalid = input;
+    invalid.replace(input.find("0 0 0\n<CPS>"), 5, bad);
+    const auto result = otam::parse(invalid);
+    if (result.models.front().groups.back().pivot ||
+        std::none_of(result.warnings.begin(), result.warnings.end(),
+                     [](const std::string &warning) {
+                       return warning.find("group pivot") != std::string::npos;
+                     }))
+      throw std::runtime_error("Invalid A:M group pivot was accepted");
+  }
+}
+
 int main() {
   testConnected();
+  testGroupPivots();
   const auto id = otam::identity();
   const std::array<double, 6> rotate{{0, -1, 0, 1, 0, 0}};
   const std::array<double, 6> scale{{2, 0, 0, 0, .5, 0}};
@@ -64,6 +101,15 @@ int main() {
            {{-10, 20, depth}});
     }
   }
+  // Rotate around a group pivot at (3,4,-500), projected to (6,8).
+  // Use the pivot plane even when the first selected CP is much farther away.
+  const std::array<double, 6> aboutPivot{{0, -1, 14, 1, 0, 2}};
+  near(otam::transformSelectedPoint({3, 4, -500}, id, id, id, id, true, -500,
+                                    aboutPivot),
+       {3, 4, -500});
+  near(otam::transformSelectedPoint({5, 4, -2000}, id, id, id, id, true, -500,
+                                    aboutPivot),
+       {3, 6, -2000});
   // Viewer zoom/pan and a rotated model must compose through the same mapping.
   auto view = id;
   view[0] = view[5] = 2;
