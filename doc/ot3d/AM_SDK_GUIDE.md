@@ -184,6 +184,21 @@ Standalone [Action handling](../../toonz/sources/am/amaction.cpp) accepts a comp
 
 [Choreography import](AM_CHOREOGRAPHY.md) is a static layout operation. Check cameras, lights, hierarchy and animation separately. The [project parser](../../toonz/sources/am/amproject.cpp) uses an Action window hint then DefaultModel for binding. An extracted Action can exist even when binding failed. [ImportAMProject](../../toonz/sources/toonz/iocommand.cpp) creates generated paths under +extras/AM-Projects. Preserve the rule against resolving project-supplied paths.
 
+**Project bone motion.** Translation and Euler channels may have different
+key times. OT3D samples them independently at the scene rate, holding each
+axis at its first and last values outside its keyed range. Missing axes
+contribute zero. Quaternion X, Y, Z and W still need matching key times.
+
+For an Euler spin, set Y to 0° at the start and 720° one second later.
+At 24 fps the sixth frame interval should put the bone at 180° and the
+twelfth at 360°. Compare the complete motion at 30 fps too. OT3D samples
+unwrapped angles before converting each scene row to a rotation, applying Z,
+then X, then Y (Technical Reference pp. 138–139). A stored rotation parent
+orientation must agree with the destination bone's rest orientation.
+Use a high enough scene rate to keep the rotation between samples below
+180°. Per-key interpolation modes, Vector drivers and scale remain outside
+this import path.
+
 ### Light and render a diagnostic shot
 
 Choose one named group with an [A:M Material node](AM_MATERIAL_NODE.md). Start with a [Point Light](../point_light_fx.md) and vary shine. Connect the model chain to Source on [Environment Reflections](../environment_reflections_fx.md). Feed Color Card into Environment for a uniform test, then Checkerboard to reveal curvature and seams. Compare with a 2:1 panorama. Inspect [image-based lighting](../image_based_lighting_fx.md) separately from reflection. Compare the same frame in the Viewer, [Live Render](LIVE_RENDER.md) and final output. Record the first stage where the appearance diverges.

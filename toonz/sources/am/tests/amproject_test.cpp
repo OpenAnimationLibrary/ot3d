@@ -155,6 +155,69 @@ ModelName=Rig
     check(std::abs(q[2] - std::sqrt(0.1)) < 1e-10 &&
               std::abs(q[3] - std::sqrt(0.9)) < 1e-10,
           "quaternion took the long path");
+    // Unsynchronized translation must not introduce a quaternion key.
+    auto independent = spin;
+    independent.insert(independent.find("<QUATERNIONROTATEDRIVER>"),
+                       "<EMPTYDRIVER>MatchName=Translate\n"
+                       "<TRANSLATECHANNELDRIVER>MatchName=X\n<SPLINE>1 0 0\n1 "
+                       "1.1125 9</SPLINE></TRANSLATECHANNELDRIVER>"
+                       "<TRANSLATECHANNELDRIVER>MatchName=Y\n<SPLINE>1 2.2250 "
+                       "4</SPLINE></TRANSLATECHANNELDRIVER>"
+                       "</EMPTYDRIVER>");
+    const auto combined = otam::parseProject(independent, 24, 7);
+    const auto &mixed   = combined.models.back().animation.tracks.at("4:main");
+    check(mixed.at(8).rotation == q &&
+              mixed.at(8).translation == otam::Vec3{9, 4, 0} &&
+              mixed.at(9).translation == mixed.at(8).translation,
+          "independent axis times");
+    // Two complete turns have identical orientation at both ends. A
+    // quaternion conversion at source keys would lose the entire motion.
+    const std::string turn = R"AM(<EULERROTATEDRIVER>
+MatchName=Rotate
+ParentToBone=0 0 0 1
+<CHANNELDRIVER>MatchName=Y
+<SPLINE>5 0 0
+5 1:0 720</SPLINE></CHANNELDRIVER>
+</EULERROTATEDRIVER>)AM";
+    auto euler             = source;
+    euler.replace(begin, end - begin, turn);
+    for (int fps : {24, 30}) {
+      const auto two = otam::parseProject(euler, fps, 5);
+      check(interpolationNotice(two) && two.models.back().frames == fps + 1,
+            "Euler frame range");
+      for (int row = 0; row <= fps; ++row) {
+        const auto &key =
+            two.models.back().animation.tracks.at("4:main").at(5 + row);
+        const auto a = otam::rotation(key.rotation);
+        const auto b = otam::rotation(0, 720. * row / fps, 0);
+        for (int k = 0; k < 16; ++k)
+          check(std::abs(a[k] - b[k]) < 1e-10, "unwrapped multi-turn sampling");
+      }
+    }
+    auto compound = euler;
+    compound.insert(
+        compound.find("</EULERROTATEDRIVER>"),
+        "<CHANNELDRIVER>MatchName=X\n<SPLINE>5 0 30</SPLINE></CHANNELDRIVER>"
+        "<CHANNELDRIVER>MatchName=Z\n<SPLINE>5 0 0\n5 0:15 "
+        "50</SPLINE></CHANNELDRIVER>");
+    p                 = otam::parseProject(compound, 24, 7);
+    const auto actual = otam::rotation(
+        p.models.back().animation.tracks.at("4:main").at(11).rotation);
+    const auto expected = otam::multiply(otam::rotation(30, 120, 0),
+                                         otam::rotation(0, 0, 50. / 3));
+    for (int k = 0; k < 16; ++k)
+      check(std::abs(actual[k] - expected[k]) < 1e-10, "Euler order Z, X, Y");
+    for (const auto &extra : {turn, rotation + "</QUATERNIONROTATEDRIVER>"}) {
+      auto duplicate = euler;
+      duplicate.insert(begin, extra);
+      p = otam::parseProject(duplicate, 24, 7);
+      check(p.models.back().animation.tracks.empty() && !p.warnings.empty(),
+            "duplicate driver accepted");
+    }
+    euler.replace(euler.find("0 0 0 1", begin), 7, "0 0 1 0");
+    p = otam::parseProject(euler, 24, 7);
+    check(p.models.back().animation.tracks.empty() && !p.warnings.empty(),
+          "mismatched Euler reference");
     spin.replace(spin.find("2.2250"), 6, "2.2251");
     p = otam::parseProject(spin, 24, 7);
     check(p.models.back().animation.tracks.empty() && p.warnings.size() == 1,
