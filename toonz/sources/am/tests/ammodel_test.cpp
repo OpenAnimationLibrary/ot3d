@@ -379,6 +379,66 @@ void testNativeBones() {
         "partial weights without an owner did not leave drawable geometry");
 }
 
+void testHookOwners() {
+  using namespace otam;
+  // A midpoint hook (3) shares its position with CP 9 on another spline.
+  // The attachment has a different primary assignment from the hook.
+  auto fixture      = replace(amtest::rigidBoneSource(), "262145 1 3 2 . .",
+                              "262161 1 3 0.5 1");
+  fixture           = replace(fixture, "<PATCHES>",
+                              "<SPLINE>\n262145 1 9 3 . .\n262145 0 10 1 2 0 . .\n"
+                                        "</SPLINE>\n<PATCHES>");
+  fixture           = replace(fixture, ">1 4 5 8<", ">1 4 5 8 9<");
+  const auto verify = [](const std::string &text, int expectedOwner) {
+    const auto doc = parse(text);
+    auto model     = doc.models.front();
+    check(doc.source == text && model.bones.size() == 2 &&
+              model.points[8].head == 2 && model.boneByHead[8] == -1 &&
+              model.boneByHead[2] == expectedOwner,
+          "a hook attachment displaced its explicit primary owner");
+    check(std::any_of(doc.warnings.begin(), doc.warnings.end(),
+                      [](const std::string &s) {
+                        return s.find("explicit spline hook owners") != s.npos;
+                      }),
+          "hook ownership recovery was silent");
+    const auto rest = model.points[2].position;
+    BoneAnimation action;
+    translateBone(action.tracks[model.bones[1].path][0], 0, 2);
+    check(applyBoneAnimation(model, action, 0), "host did not move");
+    updateSplineHooks(model);
+    const auto host = splineSegment(model, model.splines[0], 0).bezier();
+    check(model.points[2].position != rest &&
+              model.points[2].position == sampleSpline(host, .5) &&
+              splineSegment(model, model.splines[4], 0).outgoing.origin ==
+                  model.points[2].position,
+          "a posed hook or attachment left its host curve");
+  };
+  verify(fixture, 1);
+  const auto reversed =
+      replace(replace(fixture, "1 4 5 8 9<", "1 4 5 8 3<"), ">2 3<", ">2 9<");
+  verify(reversed, 0);
+  const auto one = replace(fixture, ">2 3<", ">2<");
+  check(parse(one).models.front().boneByHead.at(2) == 0,
+        "a hook with only an attachment lost its primary assignment");
+  const auto ambiguous = replace(
+      replace(one, "262145 1 7 6 . .", "262145 1 7 3 . ."), ">2<", ">2 7<");
+  for (const auto &bad :
+       {ambiguous, replace(fixture, ">2 3<", ">2 3 9<"),
+        replace(fixture, "1 4 5 8 9<", "1 4 5 8 9 3<"),
+        replace(fixture, "262161 1 3 0.5 1", "262145 0 3 0 -1 0 . .")}) {
+    const auto result = parse(bad);
+    const auto &shape = result.models.front();
+    check(shape.bones.empty() && shape.boneByHead.empty() &&
+              !shape.patches.empty() &&
+              std::any_of(result.warnings.begin(), result.warnings.end(),
+                          [](const std::string &s) {
+                            return s.find("conflicting bone assignments") !=
+                                   s.npos;
+                          }),
+          "an ambiguous rig was accepted or lost its base geometry");
+  }
+}
+
 void testBoneWeights() {
   using namespace otam;
   // The parent names CP 3 (welded to 2) before the child's primary
@@ -976,6 +1036,7 @@ int main() {
     testOmittedBoneStarts();
     testBoneAxes();
     testNativeBones();
+    testHookOwners();
     testBoneWeights();
     testRigidView();
     testVisibility();
