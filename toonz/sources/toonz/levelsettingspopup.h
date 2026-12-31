@@ -40,13 +40,14 @@ enum SelectedLevelType {
   Sound           = 0x40,
   LinearRaster = 0x80,  // EXR files only enables the "Color Space Gamma" field
   Others       = 0x100,
+  RetainedSvg  = 0x200,
 
   MultiSelection  = 0x1000,
   HideOnPixelMode = 0x2000,
   NoSelection     = 0x4000,
 
   Raster      = NonLinearRaster | LinearRaster,
-  SimpleLevel = ToonzRaster | Raster | Mesh | ToonzVector,
+  SimpleLevel = ToonzRaster | Raster | Mesh | ToonzVector | RetainedSvg,
   HasDPILevel = ToonzRaster | Raster | Mesh,
   AllTypes    = SimpleLevel | Palette | SubXsheet | Sound
 };

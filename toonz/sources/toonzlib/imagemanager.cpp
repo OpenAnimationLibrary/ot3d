@@ -466,6 +466,15 @@ bool ImageManager::setImage(const std::string &id, const TImageP &img) {
 
 //-----------------------------------------------------------------------------
 
+ImageBuilderP ImageManager::acquireBuilder(const std::string &id) {
+  QReadLocker locker(&m_imp->m_tableLock);
+  const auto &builders = m_imp->m_builders;
+  const auto it        = builders.find(id);
+  return it == builders.end() ? ImageBuilderP() : it->second;
+}
+
+//-----------------------------------------------------------------------------
+
 ImageBuilder *ImageManager::getBuilder(const std::string &id) {
   QWriteLocker locker(&m_imp->m_tableLock);
 

@@ -1084,6 +1084,11 @@ QString TTool::updateEnabled(int rowIndex, int columnIndex) {
       return (enable(false), QString());
   }
 
+  // An SVG representation is disposable. Selection edits must not change
+  // it, even though the usual frame lock exempts the Selection Tool.
+  if (levelType == SVG_XSHLEVEL && (toolType & TTool::LevelTool))
+    return (enable(false), QObject::tr("SVG levels are read-only."));
+
   // Check LevelRead & LevelWrite tools
   if (toolType & TTool::LevelTool) {
     // Check against empty levels
