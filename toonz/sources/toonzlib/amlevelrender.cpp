@@ -1004,6 +1004,12 @@ public:
       }
     }
     for (int bone : input.rest->boneByHead) add(bone);
+    add(input.rest->boneWeights.size());
+    for (const auto &weight : input.rest->boneWeights) {
+      add(weight.head);
+      add(weight.bone);
+      add(weight.weight);
+    }
     for (const auto &bone : input.rest->bones) {
       add(bone.path.size());
       hash.addData(bone.path.data(), int(bone.path.size()));

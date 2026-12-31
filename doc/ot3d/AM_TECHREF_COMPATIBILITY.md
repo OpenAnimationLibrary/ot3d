@@ -78,7 +78,7 @@ from A:M before importing. A successful parse alone cannot establish parity.
 | --- | --- | --- | --- | --- |
 | Splines, attached CPs, bias, hooks | 50–54, 71, 206 | Partial | Compare curvature and Biased Normals (p. 198) with A:M | A2 |
 | Three- and four-point patches implied by closed splines; five-point patches identified individually | 202 | Partial | Apply the discovery rules when no patch list exists, including the same-spline exclusion | A2 |
-| Weighted CPs | 193–197, 207 | Gap | Linear blend. Today one weighted CP skips the entire rig | A2 |
+| Weighted CPs | 193–197, 207 | Partial | Compare imported linear blends against A:M 19.5 at extreme bends. Weight authoring and procedural falloff remain open | A2 |
 | Groups, pivots, group surface | 68–71 | Partial | Full per-property surface, after D7 | A2 |
 | Render As Lines | 71 | Gap | Map to Ink Lines: color, width, transparency. Randomness later | A2 |
 | Decals: stamps, planar/cylindrical/spherical, repeat, seamless, frame | 59–67 | Partial | Import stamped UVs and images. Link them to Decal Manager layers | A2 |

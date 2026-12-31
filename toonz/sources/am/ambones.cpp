@@ -315,8 +315,25 @@ bool applyBoneAnimation(Model &model, const BoneAnimation &animation,
                        : identity());
 
   bool moved = false;
+  auto influence = model.boneWeights.begin();
   for (std::size_t i = 0; i < model.points.size(); ++i) {
     auto &point    = model.points[i];
+    if (influence != model.boneWeights.end() && influence->head == i) {
+      // Linear blend (A:M Technical Reference p. 207). Apply each skin
+      // transform to the same post-Action point. Rest bones add zero delta.
+      const auto original = point.position;
+      do {
+        const int bone = influence->bone;
+        if (bones[bone].animated) {
+          const auto posed = transform(skin[bone], original);
+          for (int k = 0; k < 3; ++k)
+            point.position[k] += influence->weight * (posed[k] - original[k]);
+          moved = true;
+        }
+        ++influence;
+      } while (influence != model.boneWeights.end() && influence->head == i);
+      continue;
+    }
     const int bone = model.boneByHead[i];
     if (point.head != i || bone < 0 || !bones[bone].animated) continue;
     point.position = transform(skin[bone], point.position);

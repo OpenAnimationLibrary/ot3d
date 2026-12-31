@@ -12,6 +12,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
+#include <tuple>
 #include <utility>
 
 namespace otam {
@@ -264,12 +265,16 @@ void resolveSplineHooks(Model &model, const Document &document,
   if (ready.size() != hooks.size()) fail("cyclic spline hook dependency");
   updateSplineHooks(model);
 }
-void readBoneSegment(const Document &d, const SourceNode &node, Model &model,
+void readBoneSegment(Document &d, const SourceNode &node, Model &model,
                      const std::map<Id, std::size_t> &ids,
                      std::set<std::string> &paths, int parent,
                      std::size_t &records, const Limits &limits) {
   if (++records > limits.records) fail("too many bone records");
 
+  // A:M rigs can place whole branches under a null (e.g. a hip target).
+  if (node.name == "NULLOBJECT")
+    warn(d.warnings,
+         "A:M nulls are imported as bone frames without constraints.");
   NativeBone bone;
   std::optional<Vec3> start, end;
   std::optional<Quaternion> orientation;
@@ -335,7 +340,7 @@ void readBoneSegment(const Document &d, const SourceNode &node, Model &model,
 
   for (auto i : node.children) {
     const auto &child = d.nodes[i];
-    if (child.name == "SEGMENT") {
+    if (child.name == "SEGMENT" || child.name == "NULLOBJECT") {
       readBoneSegment(d, child, model, ids, paths, current, records, limits);
     } else if (child.name == "NONSKINNEDCPS") {
       for (const auto &line : lines(d, child))
@@ -348,11 +353,66 @@ void readBoneSegment(const Document &d, const SourceNode &node, Model &model,
             fail("conflicting bone assignments for a welded position");
           owner = current;
         }
-    } else if (child.name == "WEIGHTEDCPS" &&
-               (!child.children.empty() || !lines(d, child).empty())) {
-      fail("weighted bone assignments are unsupported");
+    } else if (child.name == "HasFalloff") {
+      warn(d.warnings,
+           "Bone falloff is preserved. Only stored CP weights are applied.");
+    } else if (child.name == "LimitManipulators") {
+      warn(d.warnings,
+           "A:M bone manipulator limits are preserved but not applied.");
+    } else if (child.name == "WEIGHTEDCPS") {
+      if (!child.children.empty()) fail("invalid nested bone weights");
+      for (const auto &line : lines(d, child)) {
+        if (++records > limits.records) fail("too many bone assignments");
+        const auto fields = words(line);
+        if (fields.size() != 2) fail("expected a CP and bone weight");
+        const auto cp = ids.find(number<Id>(fields[0]));
+        if (cp == ids.end()) fail("bone weight references a missing CP");
+        const double weight = number<double>(fields[1]);
+        if (weight < 0 || weight > 1) fail("bone weight out of range");
+        model.boneWeights.push_back(
+            {model.points[cp->second].head, current, weight});
+      }
     }
   }
+}
+
+// A primary NONSKINNEDCPS assignment can follow its WEIGHTEDCPS entries.
+// Resolve after the entire hierarchy is known. A:M files can store all
+// fractions explicitly or leave the balance to the primary owner.
+void resolveBoneWeights(Model &model) {
+  auto &weights = model.boneWeights;
+  std::vector<BoneWeight> resolved;
+  resolved.reserve(weights.size());
+  std::sort(weights.begin(), weights.end(), [](const auto &a, const auto &b) {
+    return std::tie(a.head, a.bone) < std::tie(b.head, b.bone);
+  });
+  for (std::size_t i = 0; i < weights.size();) {
+    const auto head    = weights[i].head;
+    const int owner    = model.boneByHead[head];
+    bool explicitOwner = false;
+    double total       = 0;
+    const auto begin   = i;
+    for (; i < weights.size() && weights[i].head == head; ++i) {
+      if (i != begin && weights[i].bone == weights[i - 1].bone)
+        fail("duplicate bone weight for a welded position");
+      explicitOwner |= weights[i].bone == owner;
+      total += weights[i].weight;
+    }
+    // Allow decimal roundoff in an otherwise complete blend.
+    if (total > 1 + 1e-6) fail("bone weights exceed 100%");
+    if (total < 1 && owner >= 0 && !explicitOwner) {
+      resolved.push_back({head, owner, 1 - total});
+      total = 1;
+    } else if (total < 1 - 1e-6)
+      fail("incomplete bone weights");
+    for (auto j = begin; j < i; ++j) {
+      auto weight = weights[j];
+      if (!weight.weight) continue;
+      weight.weight /= total;
+      resolved.push_back(weight);
+    }
+  }
+  weights = std::move(resolved);
 }
 
 }  // namespace
@@ -448,6 +508,14 @@ Document parse(std::string source, const Limits &limits) {
     for (std::size_t j = ni + 1;
          j < d.nodes.size() && d.nodes[j].begin < d.nodes[ni].end; ++j) {
       const auto &n = d.nodes[j];
+      // Rig actions and relationships also contain SPLINE records. Their
+      // channel keyframes are not model geometry.
+      if (n.name == "CHANNELDRIVER" || n.name == "TRANSLATECHANNELDRIVER") {
+        warn(d.warnings,
+             "A:M channel drivers are preserved but not evaluated.");
+        while (j + 1 < d.nodes.size() && d.nodes[j + 1].begin < n.end) ++j;
+        continue;
+      }
       if (n.name == "SPLINE") {
         Spline spline;
         for (const auto &[line, lineOffset] : sourceLines(d, n)) {
@@ -599,11 +667,14 @@ Document parse(std::string source, const Limits &limits) {
         const auto ids = index(m);
         for (auto j : rig.children) {
           const auto &segment = d.nodes[j];
-          if (segment.name != "SEGMENT") fail("unsupported bone record");
+          if (segment.name != "SEGMENT" && segment.name != "NULLOBJECT")
+            fail("unsupported bone record");
           readBoneSegment(d, segment, m, ids, paths, -1, records, limits);
         }
       }
+      resolveBoneWeights(m);
     } catch (const std::runtime_error &e) {
+      m.boneWeights.clear();
       m.bones.clear();
       m.boneByHead.clear();
       warn(d.warnings, std::string("Native bone rig skipped: ") + e.what());

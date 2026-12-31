@@ -7,7 +7,7 @@
 
 namespace otam {
 std::vector<RigidPart> rigidParts(const Mesh &mesh, const Model &model) {
-  if (!model.splineHooks.empty() ||
+  if (!model.splineHooks.empty() || !model.boneWeights.empty() ||
       model.boneByHead.size() != model.points.size())
     return {};
   std::unordered_map<Id, int> owners;

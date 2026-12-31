@@ -376,7 +376,114 @@ void testNativeBones() {
                           "<WEIGHTEDCPS>2 0.5</WEIGHTEDCPS>"));
   check(weighted.models.front().bones.empty() &&
             !weighted.models.front().patches.empty(),
-        "unsupported weighted rig did not leave drawable geometry");
+        "partial weights without an owner did not leave drawable geometry");
+}
+
+void testBoneWeights() {
+  using namespace otam;
+  // The parent names CP 3 (welded to 2) before the child's primary
+  // assignment. CP 1 has an explicitly weighted primary instead.
+  const auto fixture = replace(
+      replace(
+          amtest::rigidBoneSource(), "1 4 5 8</NONSKINNEDCPS>",
+          "1 4 5 8</NONSKINNEDCPS>\n<WEIGHTEDCPS>3 0.25\n1 0.8</WEIGHTEDCPS>"),
+      "2 3</NONSKINNEDCPS>",
+      "2 3</NONSKINNEDCPS>\n<WEIGHTEDCPS>1 0.2</WEIGHTEDCPS>");
+  const auto doc   = parse(fixture);
+  const auto &rest = doc.models.front();
+  check(doc.source == fixture && rest.bones.size() == 2 &&
+            rest.boneWeights.size() == 4 && rest.boneByHead[1] == 1,
+        "incomplete native bone blend");
+  BoneAnimation animation;
+  auto &keys = animation.tracks[rest.bones[1].path];
+  keys[0]    = {};
+  rotateBone(keys[10], 2, std::acos(-1.0) / 2);
+  auto pose = rest;
+  check(!applyBoneAnimation(pose, animation, 0) &&
+            pose.points[1].position == rest.points[1].position,
+        "rest pose changed a weighted CP");
+  check(applyBoneAnimation(pose, animation, 10), "weighted pose did not move");
+  // The child turns CP 2 from (1,-1,0) to (2,2,0) and CP 1 from
+  // (-1,-1,0) to (2,0,0). Evaluate the linear blend of positions.
+  near(pose.points[1].position[0], 1.75);
+  near(pose.points[1].position[1], 1.25);
+  near(pose.points[0].position[0], -0.4);
+  near(pose.points[0].position[1], -0.8);
+  check(pose.points[2].position == rest.points[2].position &&
+            splineSegment(pose, pose.splines[1], 0).outgoing.origin ==
+                pose.points[1].position,
+        "weighted weld moved twice or split");
+
+  // Both frames translate in model X. The child also rotates an Action
+  // offset. Each contribution must start at the same pre-rig position.
+  translateBone(animation.tracks[rest.bones[0].path][10], 0, 4);
+  pose = rest;
+  pose.points[1].position[0] += 1;
+  applyBoneAnimation(pose, animation, 10);
+  near(pose.points[1].position[0], 6);
+  near(pose.points[1].position[1], 2);
+  near(pose.points[3].position[0], 5);
+  check(pose.points[5].position == rest.points[5].position,
+        "unassigned point acquired a bone");
+  std::fill(pose.boneByHead.begin(), pose.boneByHead.end(), 1);
+  check(rigidParts(previewMesh(pose, {}), pose).empty(),
+        "a weighted patch took the rigid Viewer path");
+
+  // The rigs in archived models can include nulls above skinning bones
+  // and channel splines containing keyframes rather than CP positions.
+  auto rig =
+      replace(fixture, "<BONES>",
+              "<BONES><NULLOBJECT>\nName=Hips\nRotate=0 0 0 1\nLength=1\n");
+  rig                 = replace(rig, "</BONES>", R"AM(</NULLOBJECT></BONES>
+<CHANNELDRIVER><SPLINE>17 1:40:0 0 1</SPLINE></CHANNELDRIVER>
+<TRANSLATECHANNELDRIVER><SPLINE>17 1:40:0 0 1</SPLINE></TRANSLATECHANNELDRIVER>)AM");
+  const auto imported = parse(rig).models.front();
+  check(imported.bones.size() == 3 && imported.bones[1].parent == 0 &&
+            imported.boneWeights.size() == 4 && imported.splines.size() == 4,
+        "null parent or driver spline disrupted weighted rig import");
+
+  // A complete three-way blend needs no implicit owner. Parent motion
+  // reaches both its own and its child's shares, leaving the sibling alone.
+  auto multi =
+      replace(fixture, "1 0.8</WEIGHTEDCPS>", "1 0.8\n6 0.25</WEIGHTEDCPS>");
+  multi = replace(multi, "1 0.2</WEIGHTEDCPS>", "1 0.2\n6 0.25</WEIGHTEDCPS>");
+  multi = replace(multi, "</BONES>", R"AM(<SEGMENT>
+Name=Third
+Rotate=0 0 0 1
+Length=2
+<WEIGHTEDCPS>6 0.5</WEIGHTEDCPS>
+</SEGMENT></BONES>)AM");
+  auto three = parse(multi).models.front();
+  check(three.bones.size() == 3, "lost a complete three-way blend");
+  BoneAnimation shifts;
+  translateBone(shifts.tracks[three.bones[0].path][0], 0, 4);
+  translateBone(shifts.tracks[three.bones[2].path][0], 2, 4);
+  applyBoneAnimation(three, shifts, 0);
+  near(three.points[5].position[0], 1);
+  near(three.points[5].position[2], 2);
+
+  for (const auto &bad : {"2 0.2\n3 0.05", "3 -0.1", "3 1.1", "3 nan",
+                          "3 0.2 extra", "3", "99 0.1", "<CP>3 0.25</CP>"}) {
+    const auto broken = parse(replace(fixture, "3 0.25", bad));
+    const auto &model = broken.models.front();
+    check(model.bones.empty() && model.boneWeights.empty() &&
+              model.boneByHead.empty() && !model.patches.empty() &&
+              !broken.warnings.empty(),
+          "invalid weights left a partial rig or lost geometry");
+  }
+  for (const auto &bad : {"1 0.3", "1 0.1"})
+    check(parse(replace(fixture, "1 0.2", bad)).models.front().bones.empty(),
+          "invalid explicit weight total was accepted");
+
+  Limits limits;
+  limits.records = 64;
+  std::string many;
+  for (std::size_t i = 0; i < limits.records; ++i) many += "3 0.25\n";
+  const auto bounded = parse(replace(fixture, "3 0.25", many), limits);
+  check(bounded.models.front().bones.empty() && !bounded.warnings.empty() &&
+            bounded.warnings.back().find("too many bone assignments") !=
+                std::string::npos,
+        "weight records escaped the import budget");
 }
 
 void testRigidView() {
@@ -813,6 +920,7 @@ int main() {
     testOmittedBoneStarts();
     testBoneAxes();
     testNativeBones();
+    testBoneWeights();
     testRigidView();
     testVisibility();
     testProxyRasterizer();

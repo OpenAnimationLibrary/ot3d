@@ -69,6 +69,11 @@ struct NativeBone {
   Vec3 tip;  // In the bone's rest frame.
   Color color{0.9f, 0.8f, 0.3f};
 };
+struct BoneWeight {
+  std::size_t head;
+  int bone;
+  double weight;
+};
 struct Model {
   std::string name;
   std::vector<ControlPoint> points;
@@ -78,6 +83,8 @@ struct Model {
   std::vector<NativeBone> bones;
   std::vector<int> boneByHead;  // -1 for an unassigned position.
   std::vector<SplineHook> splineHooks;  // Dependency order.
+  // Complete blends grouped by welded head. Other heads use boneByHead.
+  std::vector<BoneWeight> boneWeights;
 };
 
 // Refresh derived hook positions after editing or posing the host spline.
