@@ -1,9 +1,44 @@
 #include "amselection.h"
+#include "amconnected.h"
+#include "amfixture.h"
 #include <cmath>
 #include <stdexcept>
 #include <iostream>
 
+static void testConnected() {
+  using Set          = std::set<std::size_t>;
+  auto model         = otam::parse(amtest::source).models.front();
+  const auto require = [&](Set seed, Set want) {
+    if (otam::connectedHeads(model, seed) != want)
+      throw std::runtime_error("Bad connected control point selection");
+  };
+  // Several welded occurrences at each junction, including the closing
+  // segment. A point at an identical position has no authored connection.
+  model.points.push_back(model.points[0]);
+  model.points.back().id   = 91;
+  model.points.back().head = 8;
+  require({}, {});
+  require({2}, {0, 1, 3, 5});
+  require({8}, {8});
+  require({1, 8}, {0, 1, 3, 5, 8});
+  require({99}, {});
+
+  // Exercise outlines, closed loops, patch-only links and derived hooks.
+  model.patches.clear();
+  require({1}, {0, 1, 3, 5});
+  model.splines = {{{0, 1, 3}, true}, {{5, 8}, false}};
+  require({3}, {0, 1, 3});
+  model.patches.push_back({0, {1, 2, 6}, {}});
+  require({8}, {0, 1, 3, 5, 8});
+  model.patches.clear();
+  model.splineHooks.push_back({5, 0, 2, .5});
+  model.points[5].isSplineHook = true;
+  require({8}, {0, 1, 3, 8});
+  require({0, 1, 3, 8}, {0, 1, 3, 8});
+}
+
 int main() {
+  testConnected();
   const auto id = otam::identity();
   const std::array<double, 6> rotate{{0, -1, 0, 1, 0, 0}};
   const std::array<double, 6> scale{{2, 0, 0, 0, .5, 0}};

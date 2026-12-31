@@ -1,5 +1,6 @@
 #include "actionpointselection.h"
 #include "amaction.h"
+#include "amconnected.h"
 #include "amselection.h"
 #include "amtoolprojection.h"
 #include "tools/alignmentselection.h"
@@ -1010,6 +1011,12 @@ public:
             changeGroups(active, groups, updated, revision);
           });
     }
+    if (!m_selectedHeads.empty())
+      menu->addAction(QObject::tr("Select Connected\t/"), menu,
+                      [this, active, revision] {
+                        if (active == currentTarget() && m_revision == revision)
+                          selectConnected();
+                      });
     if (groups.empty()) return;
     auto *selectMenu = menu->addMenu(QObject::tr("Select Point Group"));
     auto *removeMenu = menu->addMenu(QObject::tr("Delete Point Group"));
@@ -1093,7 +1100,40 @@ public:
     });
   }
 
+  bool canSelectConnected() const {
+    if (!m_selectionTool || !isEnabled() || isDragging() ||
+        m_selectedHeads.empty() || !m_projection || !getViewer() ||
+        getViewer() != m_drawViewer || getViewer()->isPreviewEnabled())
+      return false;
+    const auto active = currentTarget();
+    return active.level && m_drawTarget == active &&
+           active.level->revision() == m_revision;
+  }
+
+  void selectConnected() {
+    if (!canSelectConnected()) return;
+    const auto model = m_drawTarget.level->editableModel();
+    if (!model || *m_selectedHeads.rbegin() >= model->points.size()) return;
+    setSelection(otam::connectedHeads(*model, m_selectedHeads));
+    m_pointSelection.makeCurrent();
+  }
+
+  // Let Onion Skin and other global shortcuts keep their usual bindings
+  // outside the editable Selection Tool context.
+  bool isEventAcceptable(QEvent *event) override {
+    if (event->type() != QEvent::ShortcutOverride &&
+        event->type() != QEvent::KeyPress)
+      return false;
+    const auto *key = static_cast<QKeyEvent *>(event);
+    return key->key() == Qt::Key_Slash && key->modifiers() == Qt::NoModifier &&
+           canSelectConnected();
+  }
+
   bool keyDown(QKeyEvent *event) override {
+    if (isEventAcceptable(event)) {
+      if (!event->isAutoRepeat()) selectConnected();
+      return true;
+    }
     if (event->key() != Qt::Key_Escape || !isDragging()) return false;
     if (m_selectionGesture) {
       m_selectionGesture.reset();
