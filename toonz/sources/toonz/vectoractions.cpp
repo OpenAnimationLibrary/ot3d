@@ -97,7 +97,7 @@ public:
       , m_sheet(column->getXsheet())
       , m_index(m_sheet->getColumnCount())
       , m_size(size) {
-    auto *original    = cell.getSimpleLevel();
+    auto *original = cell.getSimpleLevel();
     const TVectorImageP drawing(source);
     if (!drawing || !original || !original->getPalette() || rows.empty())
       throw TException("The source drawing or palette is unavailable.");
