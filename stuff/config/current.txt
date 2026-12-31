@@ -88,6 +88,7 @@
   <item>"STD_amMaterialFx.specularColor" "Specular Color" </item>
   <item>"STD_amMaterialFx.materialFile" "Material File (.mat)" </item>
   <item>"STD_amMaterialFx.group" "Group (empty = whole model)" </item>
+  <item>"STD_amMaterialFx.inheritUnset" "Inherit Unset Properties (A:M)" </item>
   <item>"STD_amMaterialFx.diffuseSource" "Diffuse Color Source" </item>
   <item>"STD_amMaterialFx.unsupportedAttributes" "Unsupported Attributes" </item>
   <item>"STD_imageBasedLightingFx" "Image Based Lighting" </item>

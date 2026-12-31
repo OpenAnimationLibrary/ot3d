@@ -890,6 +890,12 @@ class NativeModelRenderFx final : public TRasterFx, public T3DRenderSource {
           hash.addData(name.data(), int(name.size()));
         }
       }
+      for (const auto &opacity : m_geometry->patchOpacity) {
+        hash.addData(reinterpret_cast<const char *>(&opacity.group),
+                     sizeof(opacity.group));
+        hash.addData(reinterpret_cast<const char *>(&opacity.value),
+                     sizeof(opacity.value));
+      }
       hash.addData(m_geometry->amMaterials ? "AM" : "GLB");
       for (const auto &[a, b] : m_geometry->adjoiningPatches)
         hash.addData(QByteArray::number(qulonglong(a)) + "," +
@@ -1073,17 +1079,13 @@ public:
       throw std::runtime_error(
           "A:M Material requires a native A:M model source");
     // Resolve assignments against all patch memberships, including groups with
-    // no diffuse color. Downstream assignments win over upstream assignments.
-    struct ResolvedSurface {
-      otam::Surface surface;
-      bool paletteColor;
-      bool inheritOpacity;
-    };
+    // no diffuse color. Cache one composition per distinct upstream surface.
+    using otam::ResolvedSurface;
     std::vector<ResolvedSurface> surfaces;
     std::map<std::pair<std::size_t, std::size_t>, std::size_t> combinations;
     std::map<std::size_t, std::size_t> assigned;
     if (materials && geometry)
-      for (std::size_t i = 0; i < materials->size(); ++i) {
+      for (const auto i : otam::materialOrder(*materials)) {
         const auto &binding = (*materials)[i];
         if (!binding.previewUnsupported &&
             !binding.material.unsupported.empty())
@@ -1092,8 +1094,7 @@ public:
                                    "; use Supported Attributes Preview to "
                                    "inspect the supported subset");
         const std::size_t base = surfaces.size();
-        surfaces.push_back({binding.material.surface, binding.paletteColor,
-                            binding.specularOnly});
+        surfaces.push_back(otam::resolveMaterial(binding));
         bool matched = false;
         std::set<std::size_t> visited;
         for (const auto &triangle : geometry->triangles) {
@@ -1106,17 +1107,23 @@ public:
                    groups[p].end())) {
             auto previous        = assigned.find(p);
             std::size_t selected = base;
-            if (binding.specularOnly && previous != assigned.end()) {
+            if ((binding.specularOnly || binding.inheritUnset) &&
+                previous != assigned.end()) {
               const auto key = std::make_pair(i, previous->second);
               auto merged    = combinations.find(key);
               if (merged == combinations.end()) {
-                auto combined = surfaces[previous->second];
-                combined.surface.specularSize =
-                    binding.material.surface.specularSize;
-                combined.surface.specularIntensity =
-                    binding.material.surface.specularIntensity;
-                combined.surface.specularColor =
-                    binding.material.surface.specularColor;
+                const auto &prior = surfaces[previous->second];
+                auto combined     = binding.specularOnly
+                                        ? prior
+                                        : otam::resolveMaterial(binding, &prior);
+                if (binding.specularOnly) {
+                  combined.surface.specularSize =
+                      binding.material.surface.specularSize;
+                  combined.surface.specularIntensity =
+                      binding.material.surface.specularIntensity;
+                  combined.surface.specularColor =
+                      binding.material.surface.specularColor;
+                }
                 const auto index = surfaces.size();
                 surfaces.push_back(combined);
                 merged = combinations.emplace(key, index).first;
@@ -1400,11 +1407,8 @@ public:
         auto found        = assigned.find(triangle.patch);
         if (found != assigned.end()) {
           sample.binding = int(found->second);
-          // A file owns opacity even when its RGB comes from the palette.
-          // A fileless specular adjustment keeps the incoming opacity.
-          const auto &binding = surfaces[found->second];
-          if (!binding.inheritOpacity)
-            sample.opacity = float(1 - binding.surface.transparency);
+          surfaces[found->second].apply(mesh, triangle, sample.color,
+                                        sample.opacity);
         }
         if (perspective)
           for (auto &p : sample.positions) {
@@ -1452,9 +1456,7 @@ public:
         const auto &binding =
             sample.binding < 0 ? fallback : surfaces.at(sample.binding);
         const auto &surface = binding.surface;
-        auto diffuse        = !binding.paletteColor && surface.diffuse
-                                  ? *surface.diffuse
-                                  : sample.color;
+        auto diffuse        = sample.color;
         if (paint) {
           const auto &uv  = paintUV[index];
           auto coordinate = [&](int axis) {

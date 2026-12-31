@@ -60,6 +60,7 @@ struct Group {
   Color color{{0.65f, 0.65f, 0.65f}};
   bool hasColor = false;
   float opacity = 1;  // Straight alpha of the diffuse style.
+  bool hasTransparency = false;  // An explicit 0% still overrides a material.
 };
 struct NativeBone {
   std::string name, path;
@@ -170,6 +171,13 @@ struct PaintTexture;
 struct Mesh {
   // All containing groups, independent of the palette color winner.
   std::vector<std::vector<std::string>> patchGroups;
+  // The last group setting transparency may differ from the RGB group.
+  // Keep this metadata per patch, without changing the legacy palette.
+  struct GroupOpacity {
+    int group   = -1;
+    float value = 1;
+  };
+  std::vector<GroupOpacity> patchOpacity;
   bool amMaterials = true;
   // Sorted tessellated patch pairs sharing an authored welded CP edge.
   std::vector<std::pair<std::size_t, std::size_t>> adjoiningPatches;

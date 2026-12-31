@@ -1145,6 +1145,36 @@ void testMaterials(ToonzScene &scene, TXshLevel *level, TFx *column,
   diffuse->setValue(0);
   testMaterialOpacity(scene.getXsheet(), *level->getAMLevel(), material, gloss,
                       *diffuse);
+  auto *inherit = dynamic_cast<TBoolParam *>(
+      material.getParams()->getParam("inheritUnset"));
+  require(inherit && !inherit->getValue(), "legacy surface default changed");
+  stringParam("group")->setValue(L"");
+  write(
+      "DiffuseColor=0 255 0\nTransparency=50\nAmbiance=100\nAmbianceBlend=100");
+  const auto legacyAlias = material.getAlias(0, settings);
+  inherit->setValue(true);
+  require(material.getAlias(0, settings) != legacyAlias,
+          "inheritance choice missing from material cache");
+  const auto composed = material.get3DRenderScene(0, nullptr);
+  const auto red      = otglb::renderTile(*composed, tile)[16 * 32 + 16];
+  require(red.r > .49 && red.g < .001 && std::abs(red.alpha - .5) < 1e-5,
+          "group RGB did not inherit model material transparency");
+  write("SpecularSize=25");
+  stringParam("group")->setValue(L"Red");
+  const auto inspect = material.getAMMaterialSummary(0);
+  require(inspect.find(L"Transparency: Inherited") != std::wstring::npos &&
+              inspect.find(L"legacy fallback 0%") != std::wstring::npos,
+          "unset properties not identified in Inspect");
+  auto *style = level->getAMLevel()->getPalette()->getStyle(2);
+  style->setMainColor(TPixel32(255, 0, 0, 56));
+  require(level->getAMLevel()->updatePaletteColors(), "test alpha change");
+  const auto glass = material.get3DRenderScene(0, nullptr);
+  require(std::abs(otglb::renderTile(*glass, tile)[16 * 32 + 16].alpha -
+                   56.f / 255) < 1e-5,
+          "shine-only group material made glass opaque");
+  style->setMainColor(TPixel32::Red);
+  require(level->getAMLevel()->updatePaletteColors(), "test alpha restore");
+  inherit->setValue(false);
   stringParam("group")->setValue(L"Missing");
   bool rejected = false;
   try {

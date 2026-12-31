@@ -1,4 +1,5 @@
 #include "ammaterial.h"
+#include "amfixture.h"
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
@@ -16,6 +17,81 @@ std::string material(const std::string &attributes) {
          attributes +
          "\n</ATTRIBUTE><FileInfo><Preview><DATA>ignored</DATA></Preview>"
          "</FileInfo></MATERIAL></MATERIALS></MATERIALFILE>";
+}
+void testInheritance() {
+  // Technical Reference pp. 14–15, 71. A shine-only file on a group
+  // must not turn glass opaque or erase a whole-model ambiance setting.
+  auto text = amtest::source;
+  text.insert(text.find("<CPS>"), "Transparency=78\n");
+  const auto mesh = otam::previewMesh(otam::parse(text));
+  const auto &t   = mesh.triangles.front();
+  otam::MaterialBinding model;
+  model.inheritUnset = true;
+  model.material     = otam::parseMaterial(material(
+          "DiffuseColor=0 0 255\nTransparency=40\nAmbiance=30\n"
+              "AmbianceColor=0 255 0\nSpecularIntensity=70\nReflectiveBlend=80"));
+  const auto base    = otam::resolveMaterial(model);
+  otam::MaterialBinding group;
+  group.group        = "Red";
+  group.inheritUnset = true;
+  group.material     = otam::parseMaterial(
+          material("SpecularSize=25\nDiffuseColor=Not "
+                       "Set\n<Reflectivity>Value=50</Reflectivity>"));
+  const auto shine = otam::resolveMaterial(group, &base);
+  auto color       = t.color;
+  auto opacity     = t.opacity;
+  shine.apply(mesh, t, color, opacity);
+  check(color == t.color, "model material hid the group color");
+  near(opacity, .22);
+  near(shine.surface.specularSize, .25);
+  near(shine.surface.specularIntensity, .7);
+  near(shine.surface.ambiance, .3);
+  near(shine.surface.ambianceColor.value()[1], 1);
+  near(shine.surface.reflectiveBlend, .8);
+  near(shine.surface.reflectivity, .5);
+  opacity = .35f;
+  shine.apply(mesh, t, color, opacity);
+  near(opacity, .35);  // A keyed palette style owns its evaluated alpha.
+
+  const auto unpainted = otam::previewMesh(otam::parse(amtest::source));
+  color                = unpainted.triangles.front().color;
+  opacity              = 1;
+  shine.apply(unpainted, unpainted.triangles.front(), color, opacity);
+  near(opacity, .6);  // An unset group property leaves the model file active.
+  auto clear       = group;
+  clear.material   = otam::parseMaterial(material(
+        "Transparency=0\nDiffuseColor=0 255 0\nAmbiance=0\nReflectiveBlend=0"));
+  const auto solid = otam::resolveMaterial(clear, &shine);
+  const auto again = otam::resolveMaterial(group, &solid);
+  again.apply(mesh, t, color, opacity);
+  near(color[1], 1);
+  near(opacity, 1);
+  near(again.surface.ambiance, 0);
+  near(again.surface.reflectiveBlend, 0);
+
+  // A group without a diffuse style can still set transparency explicitly.
+  text = amtest::source;
+  text.replace(text.find("DiffuseColor"),
+               std::string("DiffuseColor=255 0 0").size(), "Transparency=0");
+  const auto projected =
+      otam::projected(otam::previewMesh(otam::parse(text)), 0, 0, 0);
+  color   = projected.triangles.front().color;
+  opacity = 1;
+  shine.apply(projected, projected.triangles.front(), color, opacity);
+  near(color[2], 1);
+  near(opacity, 1);
+
+  auto legacy         = group;
+  legacy.inheritUnset = false;
+  const auto replace  = otam::resolveMaterial(legacy, &base);
+  opacity             = t.opacity;
+  replace.apply(mesh, t, color, opacity);
+  near(opacity, 1);
+  near(replace.surface.ambiance, 0);
+  check(
+      otam::materialOrder({group, model, clear, model, legacy, group, model}) ==
+          std::vector<std::size_t>{1, 3, 0, 2, 4, 6, 5},
+      "material scope precedence or legacy order changed");
 }
 void reject(const std::string &source) {
   try {
@@ -63,6 +139,7 @@ int main() {
     reject(material("Refraction=0"));
     reject(material("Ambiance=20\nAmbiance=30"));
     reject(material("<Transparency><CHANNEL>0 50</CHANNEL></Transparency>"));
+    testInheritance();
     auto procedural = material("");
     procedural.insert(procedural.find("<ATTRIBUTE>"), "<CHECKER>");
     procedural.insert(procedural.find("<FileInfo>"), "</CHECKER>");
