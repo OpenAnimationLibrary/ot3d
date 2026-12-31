@@ -85,6 +85,7 @@ set(HEADERS
     ../include/toonz/controlpointobserver.h
     ../include/toonz/customvectorbrushexporter.h
     ../include/toonz/currentimage.h
+    ../include/toonz/decalsource.h
     ../include/toonz/doubleparamcmd.h
     ../include/toonz/dpiscale.h
     ../include/toonz/fill.h
@@ -195,6 +196,7 @@ set(SOURCES
     columnfan.cpp
     convert2tlv.cpp
     customvectorbrushexporter.cpp
+    decalsource.cpp
     dpiscale.cpp
     exrlevelloader.cpp
     exrlevelsource.cpp

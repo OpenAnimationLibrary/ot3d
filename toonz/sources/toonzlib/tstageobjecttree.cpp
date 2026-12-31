@@ -197,6 +197,20 @@ TStageObject *TStageObjectTree::getStageObject(const TStageObjectId &id,
 
 //-----------------------------------------------------------------------------
 
+TStageObject *TStageObjectTree::findLinkedObject(
+    const TStageObjectId &hint, const std::string &identity) const {
+  if (identity.empty()) return nullptr;
+  const auto &objects = m_imp->m_pegbarTable;
+  const auto it       = objects.find(hint);
+  if (it != objects.end() && it->second->matchesLinkIdentity(identity))
+    return it->second;
+  for (const auto &entry : objects)
+    if (entry.second->matchesLinkIdentity(identity)) return entry.second;
+  return nullptr;
+}
+
+//-----------------------------------------------------------------------------
+
 void TStageObjectTree::insertColumn(int index) {
   assert(0 <= index);
 #ifndef NDEBUG
