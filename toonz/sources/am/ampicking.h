@@ -1,5 +1,6 @@
 #pragma once
 #include "ammodel.h"
+#include "amvisibility.h"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -47,14 +48,16 @@ inline Heads resizeSelection(const Model &model, const Heads &before,
 // prefer the nearer visible segment. A second spline at a weld stays separate.
 template <class Project>
 Heads splineAt(const Model &model, double x, double y, double radius,
-               Project project) {
+               Project project, const VisibilityMask *mask = nullptr) {
   const Spline *best = nullptr;
   double distance    = radius * radius,
          depth       = -std::numeric_limits<double>::infinity();
   for (const auto &s : model.splines) {
     const auto n = s.points.size();
     for (std::size_t i = 0; i + 1 < n || (s.closed && i < n); ++i) {
-      const auto curve = splineSegment(model, s, i).bezier();
+      const auto segment = splineSegment(model, s, i);
+      if (mask && mask->hidesSegment(model, segment)) continue;
+      const auto curve = segment.bezier();
       auto a           = project(curve[0]);
       for (int j = 1; j <= 12; ++j) {
         const auto b = project(sampleSpline(curve, j / 12.));
@@ -81,7 +84,8 @@ Heads splineAt(const Model &model, double x, double y, double radius,
   if (best)
     for (auto i : best->points) {
       auto h = model.points[i].head;
-      if (!model.points[h].isSplineHook) result.insert(h);
+      if (!model.points[h].isSplineHook && !(mask && mask->hidden[h]))
+        result.insert(h);
     }
   return result;
 }

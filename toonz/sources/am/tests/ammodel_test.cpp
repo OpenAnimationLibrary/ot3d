@@ -3,6 +3,7 @@
 #include "amrigidview.h"
 #include "amproxy.h"
 #include "amink.h"
+#include "amvisibility.h"
 #include "amfixture.h"
 #include <algorithm>
 #include <cmath>
@@ -33,6 +34,72 @@ std::string replace(std::string s, const std::string &a, const std::string &b) {
   s.replace(pos, a.size(), b);
   return s;
 }
+void testVisibility() {
+  using namespace otam;
+  // A second patch shares an edge with the original via two welded CPs.
+  const std::string second = R"AM(<SPLINE>
+262145 1 9 2 . .
+262145 0 10 3 -1 0 . .
+262145 0 11 3 1 0 . .
+262145 1 12 4 . .
+</SPLINE>
+<PATCHES>
+24 1 2 4 6
+24 9 10 11 12)AM";
+  const auto pair =
+      parse(replace(source, "<PATCHES>\n24 1 2 4 6", second)).models.front();
+  const auto original = previewMesh(pair, {});
+  check(original.adjoiningPatches.size() == 1, "visibility fixture adjacency");
+  const auto left = std::set<Id>{1, 2, 4, 6};
+  const VisibilityMask hide(pair, {left, {}, {}});
+  auto output = original;
+  hide.applyOutput(pair, output);
+  check(output.triangles.size() == original.triangles.size() &&
+            hide.hidden[1] && !hide.hidden[9],
+        "hide affected render or missed head");
+  auto view = output;
+  hide.filterPatches(view, true);
+  check(!view.triangles.empty() && view.adjoiningPatches.empty() &&
+            std::all_of(view.triangles.begin(), view.triangles.end(),
+                        [](const Triangle &t) { return t.patch == 1; }),
+        "hide left patch damaged its neighbor");
+  const VisibilityMask isolate(pair, {{}, left, {}});
+  auto isolated = original;
+  isolate.filterPatches(isolated, true);
+  check(!isolated.triangles.empty() &&
+            isolated.triangles.size() + view.triangles.size() ==
+                original.triangles.size() &&
+            isolated.triangles.back().patch == 0,
+        "isolate leaked a shared patch");
+  const VisibilityMask omit(pair, {{}, {}, left});
+  omit.applyOutput(pair, output);
+  check(
+      output.triangles.size() == view.triangles.size() &&
+          output.triangles.front().patch == 1 &&
+          output.triangles.front().patchUV == view.triangles.front().patchUV &&
+          output.patchGroups == original.patchGroups &&
+          output.splines[1].curves[0].invisible &&
+          !output.splines.back().curves[0].invisible,
+      "invisible patch changed paint, group or ink indexing");
+  rejects([&] { VisibilityMask bad(pair, {{3}, {}, {}}); });
+  rejects([&] { VisibilityMask bad(pair, {{}, {}, {999}}); });
+
+  const auto lines = parse(amtest::splineSource).models.front();
+  auto ink         = previewMesh(lines, {});
+  const auto all   = strokeSplines(ink, {InkStyle{}}, nullptr, identity());
+  VisibilityMask(lines, {{}, {}, {1, 2}}).applyOutput(lines, ink);
+  check(!all.empty() &&
+            strokeSplines(ink, {InkStyle{}}, nullptr, identity()).size() * 2 ==
+                all.size(),
+        "invisible free spline still drew ink");
+  auto hooked = parse(replace(source, "262145 1 3 2 . .", "262161 1 3 0.5 1"))
+                    .models.front();
+  check(VisibilityMask(hooked, {{1, 2}, {}, {}}).hidden[2] &&
+            !VisibilityMask(hooked, {{1}, {}, {}}).hidden[2],
+        "hook did not follow its host segment");
+  rejects([&] { VisibilityMask bad(hooked, {{3}, {}, {}}); });
+}
+
 void testProxyRasterizer() {
   using namespace otam;
   const PaintLayout layout{16, {{0, {}, {{0, 0}, {1, 1}}}}};
@@ -695,6 +762,7 @@ int main() {
     testOmittedBoneStarts();
     testNativeBones();
     testRigidView();
+    testVisibility();
     testProxyRasterizer();
     testFivePointPatch();
     testPlasticBones();

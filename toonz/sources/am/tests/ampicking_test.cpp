@@ -15,9 +15,39 @@ int main() {
   require(splineAt(model, 0, -1, .01, project) == Heads{0, 1});
   require(splineAt(model, 1, 0, .01, project) == Heads{1, 3});
   require(splineAt(model, 0, 0, .01, project).empty());
+
+  // The right edge starts at a welded copy of point ID 2. Hiding just
+  // that endpoint removes the whole span from the editing overlay.
+  PointVisibility state;
+  state.hidden = {2};
+  const VisibilityMask hidden(model, state);
+  require(splineAt(model, 1, 0, .01, project, &hidden).empty());
+
+  // The front spline must not intercept a click on the one behind it.
+  auto crossing               = parse(amtest::splineSource).models.front();
+  crossing.points[0].position = {-1, 0, 1};
+  crossing.points[1].position = {1, 0, 1};
+  crossing.points[2].position = {0, -1, 0};
+  crossing.points[3].position = {0, 1, 0};
+  require(splineAt(crossing, 0, 0, .01, project) == Heads{0, 1});
+  const auto pickBehind = [&](const PointVisibility &visibility) {
+    const VisibilityMask mask(crossing, visibility);
+    require(splineAt(crossing, 0, 0, .01, project, &mask) == Heads{2, 3});
+  };
+  pickBehind(state);
+  state.hidden = {1, 2};
+  pickBehind(state);
+  state.hidden.clear();
+  state.isolated = {3, 4};
+  pickBehind(state);
+  state.isolated.clear();
+  state.invisible = {1, 2};
+  pickBehind(state);
+
   require(resizeSelection(model, {1}, true) == Heads{0, 1, 3});
   require(resizeSelection(model, {0, 1, 3}, false) == Heads{1});
   model.splines = {{{0, 1, 3, 5}, true}};
+  require(splineAt(model, -1, 1, .01, project, &hidden) == Heads{0, 3, 5});
   require(resizeSelection(model, {0}, true) == Heads{0, 1, 5});
   model.points[3].isSplineHook = true;
   require(members(model, {4, 5, 6}) == Heads{5});

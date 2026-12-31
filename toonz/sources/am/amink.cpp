@@ -229,6 +229,7 @@ std::vector<InkTriangle> strokeSplines(const Mesh &mesh,
     for (std::size_t i = 0; i < count; ++i) {
       if (canceled && *canceled) return {};
       const auto &curve = spline.curves[i];
+      if (curve.invisible) continue;
       for (auto it = bindings.rbegin(); it != bindings.rend(); ++it) {
         if ((!it->unfilledOnly || !curve.patchEdge) &&
             (it->group.empty() ||

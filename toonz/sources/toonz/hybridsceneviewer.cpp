@@ -526,6 +526,12 @@ Stage::ModelProxies HybridSceneViewer::modelProxies(TXsheet *sheet, int row,
     if (cell.isEmpty() || !isNativeModelLevel(cell.m_level->getType()))
       continue;
     try {
+      // A camera proxy is an output snapshot. Never reuse it for an
+      // editing-only hide or isolation.
+      if (auto *level = cell.m_level->getAMLevel()) {
+        const auto mask = level->visibilityMask();
+        if (mask && mask->hasEditMask) continue;
+      }
       // Plastic editing and native point tools need the original geometry.
       if (!plastic.m_applyPlasticDeformation &&
           sheet->getStageObject(TStageObjectId::ColumnId(i))
@@ -838,10 +844,12 @@ bool HybridSceneViewer::drawModels(const ModelPass &pass,
             (i != editingPoints && plastic.m_showOriginalColumn != column);
         auto *level = cell.m_level->getAMLevel();
         auto *track = column->getLevelColumn();
+        const auto mask = level ? level->visibilityMask() : nullptr;
         // Keep the exact clipped mesh for paint hit tests and deformers.
         // Orbit, semi-transparent surfaces and near-plane crossings also use
         // the original path, including its sorted second pass.
-        if (level && track && !view3D && !editing && editingPoints != i &&
+        if (level && track && !(mask && mask->hasEditMask) && !view3D &&
+            !editing && editingPoints != i &&
             (capturing || column->getOpacity() == 255) &&
             !track->getAMAction().action && !track->getAMSculpt().action &&
             !xsheet->getStageObject(TStageObjectId::ColumnId(i))

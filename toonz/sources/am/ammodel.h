@@ -160,6 +160,7 @@ struct InkCurve {
   std::array<Vec3, 4> points;
   std::vector<std::size_t> groups;
   bool patchEdge = false;
+  bool invisible = false;
 };
 struct InkSpline {
   std::vector<InkCurve> curves;

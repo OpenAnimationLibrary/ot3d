@@ -95,6 +95,40 @@ public:
   int getHistoryType() override { return HistoryType::ControlPointEditorTool; }
 };
 
+class UndoAMVisibility final : public TUndo {
+  TXshAMLevelP m_level;
+  otam::PointVisibility m_before, m_after;
+  std::string m_revision;
+  QString m_history;
+
+  void apply(const otam::PointVisibility &state) const {
+    if (m_level->setPointVisibility(state, m_revision))
+      notifyModelChanged(*m_level);
+  }
+
+public:
+  UndoAMVisibility(TXshAMLevelP level, otam::PointVisibility before,
+                   otam::PointVisibility after, std::string revision,
+                   QString history)
+      : m_level(level)
+      , m_before(std::move(before))
+      , m_after(std::move(after))
+      , m_revision(std::move(revision))
+      , m_history(std::move(history)) {}
+  void undo() const override { apply(m_before); }
+  void redo() const override { apply(m_after); }
+  int getSize() const override {
+    std::size_t size = sizeof(*this);
+    for (const auto *state : {&m_before, &m_after})
+      size += (state->hidden.size() + state->isolated.size() +
+               state->invisible.size()) *
+              (sizeof(otam::Id) + 4 * sizeof(void *));
+    return int(size);
+  }
+  QString getHistoryString() override { return m_history; }
+  int getHistoryType() override { return HistoryType::ControlPointEditorTool; }
+};
+
 class UndoAMPointGroups final : public TUndo {
   TXshAMLevelP m_level;
   TXshAMLevel::PointGroups m_before, m_after;
@@ -486,6 +520,17 @@ class AMControlPointEditor final : public TTool {
   }
 
   void setSelection(HeadSelection heads) {
+    // This also filters group recall and programmatic selection expansion.
+    if (!heads.empty() && m_drawTarget.level) {
+      if (const auto mask = m_drawTarget.level->visibilityMask()) {
+        for (auto it = heads.begin(); it != heads.end();) {
+          if (*it >= mask->hidden.size() || mask->hidden[*it])
+            it = heads.erase(it);
+          else
+            ++it;
+        }
+      }
+    }
     if (m_selectedHeads == heads) return;
     m_selectionOrder.erase(
         std::remove_if(m_selectionOrder.begin(), m_selectionOrder.end(),
@@ -782,6 +827,11 @@ public:
     m_drawTarget = active;
     m_drawViewer = viewer;
     m_revision   = revision;
+    const auto mask = active.level->visibilityMask();
+    // Undo/Redo can hide points that were selected since the original command.
+    if (mask && std::any_of(m_selectedHeads.begin(), m_selectedHeads.end(),
+                            [&](auto h) { return mask->hidden[h]; }))
+      setSelection(m_selectedHeads);
 
     try {
       m_projection = modelProjection(active.xsheet, active.column, active.row,
@@ -802,6 +852,7 @@ public:
       for (std::size_t i = 0; i + 1 < size || (spline.closed && i < size);
            ++i) {
         const auto segment = otam::splineSegment(*model, spline, i);
+        if (mask && mask->hidesSegment(*model, segment)) continue;
         const bool selected =
             m_occurrence
                 ? m_occurrence == segment.from || m_occurrence == segment.to
@@ -836,7 +887,7 @@ public:
     glBegin(GL_POINTS);
     for (std::size_t i = 0; i < model->points.size(); ++i) {
       const auto &point = model->points[i];
-      if (point.head != i) continue;
+      if (point.head != i || (mask && mask->hidden[i])) continue;
       const auto p = m_projection->project(point.position);
       if (!p) continue;
       const bool selected = m_selectedHeads.count(i);
@@ -905,7 +956,8 @@ public:
                 ? pickPatch(active, *model, pos)
                 : otam::picking::splineAt(
                       *model, pos.x, pos.y, 7 * getViewer()->getDevPixRatio(),
-                      [&](const Vec3 &p) { return m_projection->project(p); });
+                      [&](const Vec3 &p) { return m_projection->project(p); },
+                      active.level->visibilityMask().get());
         if (event.isShiftPressed() || event.isCtrlPressed()) {
           auto combined = m_selectedHeads;
           for (auto h : heads) {
@@ -954,9 +1006,11 @@ public:
       screen  = candidate.screen;
     }
     if (!hit || event.isShiftPressed()) {
+      const auto mask = active.level->visibilityMask();
       for (std::size_t i = 0; i < model->points.size(); ++i) {
         const auto &point = model->points[i];
-        if (point.head != i || point.isSplineHook) continue;
+        if (point.head != i || point.isSplineHook || (mask && mask->hidden[i]))
+          continue;
         const auto p = m_projection->project(point.position);
         if (!p) continue;
         const double distance = norm2(xy(*p) - event.m_pos);
@@ -1023,6 +1077,63 @@ public:
     }
     if (TSelection::getCurrent() == &m_pointSelection)
       TSelectionHandle::getCurrent()->notifySelectionChanged();
+  }
+
+  enum class VisibilityCommand { Hide, Isolate, Invisible, ShowAll };
+
+  void addVisibilityMenu(QMenu *menu, const Target &active) {
+    if (m_selectedHeads.empty() && !active.level->visibilityMask()) return;
+    const auto revision = m_revision;
+    menu->addSeparator();
+    const auto add = [&](const QString &label, VisibilityCommand command) {
+      menu->addAction(label, menu, [this, active, revision, label, command] {
+        if (!(currentTarget() == active) || !(m_drawTarget == active) ||
+            isDragging() || active.level->revision() != revision)
+          return;
+        auto before = active.level->pointVisibility();
+        auto after  = before;
+        if (command == VisibilityCommand::ShowAll) {
+          after = {};
+        } else {
+          const auto model = active.level->editableModel();
+          if (!model || m_selectedHeads.empty() ||
+              *m_selectedHeads.rbegin() >= model->points.size())
+            return;
+          if (command == VisibilityCommand::Isolate) {
+            after.hidden.clear();
+            after.isolated.clear();
+          }
+          auto &ids = command == VisibilityCommand::Hide      ? after.hidden
+                      : command == VisibilityCommand::Isolate ? after.isolated
+                                                              : after.invisible;
+          for (auto h : m_selectedHeads) ids.insert(model->points[h].id);
+        }
+        if (before == after) return;
+        if (!active.level->setPointVisibility(after, revision)) {
+          QMessageBox::warning(
+              nullptr, label,
+              QObject::tr("Cannot change visibility. Restore the original A:M "
+                          "model to edit its visibility."));
+          return;
+        }
+        TUndoManager::manager()->add(
+            new UndoAMVisibility(active.level, std::move(before),
+                                 std::move(after), revision, label));
+        if (command != VisibilityCommand::Isolate) setSelection({});
+        notifyModelChanged(*active.level);
+        invalidate();
+      });
+    };
+    if (!m_selectedHeads.empty()) {
+      add(QObject::tr("Hide Selected"), VisibilityCommand::Hide);
+      add(QObject::tr("Isolate Selection"), VisibilityCommand::Isolate);
+      if (m_selectedHeads.size() > 1)
+        add(QObject::tr("Make Selected Invisible in Renders"),
+            VisibilityCommand::Invisible);
+    }
+    if (active.level->visibilityMask())
+      add(QObject::tr("Show All"), VisibilityCommand::ShowAll);
+    menu->addSeparator();
   }
 
   void changeGroups(const Target &active,
@@ -1157,6 +1268,7 @@ public:
     const auto model = amModelAt(active.xsheet, active.column, active.row);
     if (!model || m_revision != active.level->revision()) return;
     if (m_selectionTool) addGroupMenus(menu, active, *model);
+    if (m_selectionTool) addVisibilityMenu(menu, active);
     const auto binding = actionBinding(active);
     if (binding.action) {
       if (m_selectedHeads.empty() ||
