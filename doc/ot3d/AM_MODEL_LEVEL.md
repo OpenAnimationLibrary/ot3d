@@ -25,7 +25,9 @@ If a control point mixes a compact default tangent with a custom tangent,
 OT3D reports the first affected control point and the number of affected
 records. Choose **Save Repaired Copy…** to expand the defaults and load the
 new `.mdl` while keeping the original file intact. A spline hook follows its
-fractional position along its host spline. Hook positions follow edits and
+fractional position along its host spline. Several hooks can share a segment.
+For example, hooks linked in order at 25%, 50% and 75% use those positions
+on the original curve. Hook positions follow edits and
 poses on the host, and the Control Point Editor moves the host points.
 
 Select its column and choose the **Animate Tool**. Position uses existing X/Y/Z.

@@ -1002,6 +1002,36 @@ int main() {
       }
     }
     {
+      // The third hook precedes the other two in file order. The first
+      // hook has an outgoing spline, the middle hook ends its spline.
+      const auto chain = replace(
+          source, "<PATCHES>",
+          "<SPLINE>\n262145 0 9 0 4 0 . .\n266257 1 10 0.75 12\n</SPLINE>\n"
+          "<SPLINE>\n262145 0 11 0 3 0 . .\n262161 1 12 0.5 13\n</SPLINE>\n"
+          "<SPLINE>\n262161 1 13 0.25 1\n262145 0 14 0 2 0 . .\n</SPLINE>\n"
+          "<PATCHES>");
+      const auto doc = otam::parse(chain);
+      auto model     = doc.models.front();
+      check(doc.source == chain && model.splineHooks.size() == 3,
+            "native hook chain was rewritten or dropped");
+      for (int pass = 0; pass < 2; ++pass) {
+        const auto curve =
+            otam::splineSegment(model, model.splines[0], 0).bezier();
+        for (const auto &h : model.splineHooks) {
+          const auto &cp        = model.points[h.point];
+          const double fraction = cp.id == 10 ? .75 : cp.id == 12 ? .5 : .25;
+          check(h.spline == 0 && h.segment == 0 && h.fraction == fraction &&
+                    cp.position == otam::sampleSpline(curve, fraction),
+                "hook chain missed an absolute position on its host");
+        }
+        model.points[1].position[2] += 2;
+        otam::updateSplineHooks(model);
+      }
+      rejects([&] { otam::parse(replace(chain, "0.25 1\n", "0.25 12\n")); });
+      rejects([&] { otam::parse(replace(chain, "0.25 1\n", "0.25 999\n")); });
+      rejects([&] { otam::parse(replace(chain, "0.25 1\n", "0.25 2\n")); });
+    }
+    {
       auto hooked = replace(source, "262145 1 3 2 . .", "262161 1 3 0.5 1");
       hooked      = replace(hooked, "24 1 2 4 6", "24 1 3 4 6");
       hooked      = replace(hooked, "262145 0 1 -1 -1 0 . .",
