@@ -1,8 +1,11 @@
 #include "amtopology.h"
 #include "amfixture.h"
+#include "ampaintsurface.h"
+#include "amvisibility.h"
 #include <algorithm>
 #include <fstream>
 #include <iterator>
+#include <set>
 #include <stdexcept>
 
 using namespace otam;
@@ -28,6 +31,163 @@ std::size_t find(const Model &model, Id id) {
     if (model.points[i].id == id) return i;
   throw std::runtime_error("Missing control point");
 }
+std::string withoutTable(std::string text) {
+  const auto start        = text.find("<PATCHES>");
+  const std::string close = "</PATCHES>";
+  text.erase(start, text.find(close) + close.size() - start);
+  return text;
+}
+
+bool warned(const Document &doc, const std::string &word) {
+  return std::any_of(doc.warnings.begin(), doc.warnings.end(),
+                     [&](const auto &message) {
+                       return message.find(word) != std::string::npos;
+                     });
+}
+
+void discoverPad(const std::string &text, const Model &original) {
+  const auto input = withoutTable(text);
+  const auto doc   = parse(input);
+  const auto &pad  = doc.models.front();
+  const auto mesh  = previewMesh(doc, 0, 1);
+  check(doc.source == input && pad.patches.size() == 16 &&
+            mesh.triangles.size() == 32 && mesh.adjoiningPatches.size() == 24,
+        "Missing inferred pad or changed source");
+  std::set<std::pair<Id, Id>> directed;
+  std::set<std::set<Id>> faces;
+  for (const auto &patch : pad.patches) {
+    const auto &ids = patch.points;
+    check(ids.size() == 4 && patch.sourceRecord.empty(),
+          "Wrong inferred patch form");
+    for (int i = 0; i < 4; ++i)
+      check(directed.emplace(ids[i], ids[(i + 1) % 4]).second,
+            "Adjacent patches have inconsistent winding");
+    faces.emplace(ids.begin(), ids.end());
+  }
+  for (const auto &patch : original.patches)
+    check(faces.count(std::set<Id>(patch.points.begin(), patch.points.end())) ==
+              1,
+          "Wrong inferred pad boundary");
+  const auto copy = run(doc, E::Export, {});
+  check(copy.source.find("<PATCHES>") == std::string::npos,
+        "Export introduced a patch table");
+  for (std::size_t i = 0; i < pad.patches.size(); ++i)
+    check(copy.models[0].patches.at(i).points == pad.patches[i].points,
+          "Inferred patch identity changed after export");
+  const auto hole = run(doc, E::RemovePatches, {0, 1, 6, 5});
+  check(hole.models[0].patches.size() == 15 &&
+            !hole.models[0].patches[0].sourceRecord.empty(),
+        "Removal lost or rediscovered inferred faces");
+  const auto edit        = run(doc, E::Insert, {16, 17});
+  const auto &facesAfter = edit.models[0].patches;
+  check(facesAfter.size() == 16 &&
+            std::count_if(facesAfter.begin(), facesAfter.end(),
+                          [](const auto &p) { return p.points.size() == 5; }) ==
+                2,
+        "Inserting on a shared inferred boundary lost faces");
+
+  Limits limits;
+  limits.triangles   = 4;
+  const auto limited = parse(input, limits);
+  check(limited.models.front().patches.empty() &&
+            limited.models.front().splines.size() == pad.splines.size() &&
+            warned(limited, "budget"),
+        "Discovery retained a partial surface after reaching its limit");
+}
+
+void discoverLoops() {
+  const auto quad   = withoutTable(amtest::rigidBoneSource());
+  const auto doc    = parse(quad);
+  const auto &model = doc.models.front();
+  check(model.patches.size() == 1 &&
+            model.patches[0].points == std::vector<Id>{1, 2, 4, 6} &&
+            previewMesh(doc, 0, 1).patchGroups.at(0) ==
+                std::vector<std::string>{"Red"} &&
+            makePaintLayout(model).islands.size() == 1 &&
+            VisibilityMask(model, {{1, 2, 4, 6}, {}, {}}).hiddenPatches.at(0),
+        "Welded heads, grouping, visibility or paint lost on an inferred quad");
+  const auto empty = run(doc, E::RemovePatches, {0, 1, 3, 5});
+  check(empty.models[0].patches.empty() &&
+            empty.source.find("<PATCHES>") != std::string::npos,
+        "Last face reappeared despite an explicit empty table");
+  reject(doc, E::CreatePatch, {0, 1, 3, 5});
+
+  auto parallel = quad;
+  parallel.insert(parallel.find("</MESH>"),
+                  "<SPLINE>262145 1 9 3 . .\n262145 1 10 8 . .</SPLINE>");
+  check(parse(parallel).models[0].patches.size() == 1,
+        "A repeated edge through linked attachments duplicated a patch");
+
+  auto split = quad;
+  split.insert(split.find("</MESH>"),
+               "<SPLINE>262145 1 9 1 . .\n262145 1 10 4 . .</SPLINE>");
+  const auto diagonal   = parse(split);
+  const auto &triangles = diagonal.models[0].patches;
+  check(triangles.size() == 2 && warned(diagonal, "diagonal") &&
+            previewMesh(diagonal, 0, 1).triangles.size() == 2,
+        "Diagonal created an overlapping quad");
+  for (const auto &patch : triangles)
+    check(
+        patch.points.size() == 4 && patch.points.front() == patch.points.back(),
+        "Wrong inferred triangular record");
+  split.insert(split.find("</MESH>"), "<PATCHES>24 6 4 2 1</PATCHES>");
+  const auto explicitQuad = parse(split);
+  check(explicitQuad.models[0].patches.size() == 1 &&
+            explicitQuad.models[0].patches[0].sourceRecord == "24 6 4 2 1",
+        "Discovery supplemented an authored table");
+
+  auto shared = quad;
+  shared.insert(shared.find("</MESH>"), R"AM(<SPLINE>
+262145 1 9 1 . .
+262145 1 10 2 . .
+262145 1 11 4 . .
+262145 1 12 6 . .
+</SPLINE>)AM");
+  check(parse(shared).models[0].patches.empty(),
+        "Ignored common spline membership through attachments");
+  const std::string last = "262145 1 8 1 . .";
+  auto gap               = quad;
+  gap.replace(gap.find(last), last.size(), "262145 0 8 -1 -1 0 . .");
+  check(parse(gap).models[0].patches.empty(),
+        "Coincident unwelded corners closed a boundary");
+  auto hook              = quad;
+  const std::string weld = "262145 1 3 2 . .";
+  hook.replace(hook.find(weld), weld.size(), "262161 1 3 0.5 1");
+  const auto hooked = parse(hook);
+  check(hooked.models[0].patches.empty() && warned(hooked, "hook spans"),
+        "Invented a connection across a partial hook span");
+  auto five = quad;
+  five.replace(five.find(last), last.size(),
+               "262145 0 8 -1 0 0 . .\n262145 1 9 1 . .");
+  check(parse(five).models[0].patches.empty(), "Inferred a five-point patch");
+  five.replace(five.find("262145 1 9"), 6, "262149");
+  check(parse(five).models[0].patches.size() == 1,
+        "Lost a closing edge or inferred a single-spline triangle");
+}
+
+void boundDiscovery() {
+  // A hundred strands share the same two ends. Every pair of strands
+  // could become a quad, so count the search even before tessellation.
+  std::string dense = R"AM(<MODELFILE>
+ProductVersion=19.5
+<MODEL><MESH><SPLINE>
+262145 0 1 0 0 0 . .
+262145 0 2 1 0 0 . .
+262145 0 3 2 0 0 . .
+</SPLINE>)AM";
+  for (int i = 4; i < 300; i += 3) {
+    dense += "<SPLINE>262145 1 " + std::to_string(i) + " 1 . .\n";
+    dense += "262145 0 " + std::to_string(i + 1) + " 1 1 0 . .\n";
+    dense += "262145 1 " + std::to_string(i + 2) + " 3 . .</SPLINE>";
+  }
+  dense += "</MESH></MODEL></MODELFILE>";
+  Limits limits;
+  limits.records = 300;
+  const auto doc = parse(dense, limits);
+  check(doc.models[0].patches.empty() && warned(doc, "budget") &&
+            doc.models[0].splines.size() == 100,
+        "Dense discovery exceeded the search budget");
+}
 }  // namespace
 
 int main() {
@@ -37,6 +197,9 @@ int main() {
   const auto &m     = source.models[0];
   check(m.points.size() == 50 && m.patches.size() == 16,
         "Unexpected pad topology");
+  discoverPad(text, m);
+  discoverLoops();
+  boundDiscovery();
   auto changed                  = m;
   changed.points[0].position[2] = 1.25;
   changed.points[25].bias[2]    = .75;
