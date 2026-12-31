@@ -3,6 +3,7 @@
 [Walk.prj](samples/Volt/Walk.prj) contains Volt, an original 12-bone robot,
 and a one-second walk. [Wave.act](samples/Volt/Wave.act) rotates only
 `Right Arm` and `Right Forearm`. Both files are synthetic OT3D test inputs.
+Keep both files from the same revision. They share the arm bones’ local axes.
 The walk works on `964e0ac`. The wave step uses the standalone bone
 importer in [#143](https://github.com/OpenAnimationLibrary/ot3d/pull/143).
 Check which changes your build includes before testing.
@@ -32,6 +33,20 @@ Check which changes your build includes before testing.
 | --- | --- | --- | --- |
 | 24 fps | 1–25 | 13 | 1–24 |
 | 30 fps | 1–31 | 16 | 1–30 |
+
+## Check the sample files
+
+Run `python doc/ot3d/samples/Volt/check_volt.py` from the repository root
+with Python 3.8 or later. This checks the sample independently of the OT3D
+reader. Each of the 308 positions and 372 attachments has two bias fields.
+At a shared junction each new attachment links to the preceding occurrence.
+Each quad corner identifies the point on the spline leading to the next
+corner. Referencing only the shared position can hide a broken edge in
+the OT3D preview.
+
+The check also verifies the 12 bone axes against their endpoints and the
+two arm rotation frames against the wave. Opening and saving the project
+in A:M 19.5 remains a separate check.
 
 ## Numerical checks
 
