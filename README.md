@@ -74,7 +74,13 @@ Select **Sets → Badger Tank** and choose **Open Scene Copy** to explore a
 mist and dirt impact. Each copy lives in its own folder under the current
 project’s scenes folder. Use **File → Open Recent Scene File**
 to return to your edits. The sample includes the effects frames used in
-the shot. **Models**, **Character** and **Props** are empty for now.
+the shot.
+Select **Sets → Red Truck → Open Scene Copy** and use **Loop** to play
+*Ruts and Roll* in place. The wheels turn twice while each suspension
+telescopes and the antenna bounces. The 90-frame shot runs at 30 fps.
+The model column contains editable bone keys. The closing pose at frame
+91 matches frame 1 and falls outside the exposure range. The scene copy’s
+`extras` folder includes the source A:M model, Action and embedded project.
 
 ## Project documents
 

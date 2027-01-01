@@ -188,6 +188,13 @@ public:
     tank->setData(0, Qt::UserRole, "Sets/BadgerTank");
     tank->setToolTip(
         0, translate("A:M animation with 2D effects.\n42 frames at 24 fps."));
+    auto *truck = new QTreeWidgetItem(sets, {translate("Red Truck")}, Scene);
+    truck->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+    truck->setIcon(0, createQIcon("clapboard"));
+    truck->setData(0, Qt::UserRole, "Sets/RedTruck");
+    truck->setToolTip(
+        0, translate("Ruts and Roll: wheels, suspension and antenna.\n"
+                     "90 frames at 30 fps. Use Loop playback."));
     sets->setExpanded(true);
     addEmptySection(translate("Props"));
 

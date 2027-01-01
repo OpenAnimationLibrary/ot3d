@@ -1,0 +1,4 @@
+RedTruck.tnz
+extras/RedTruck.mdl
+extras/RedTruck-RutsAndRoll.act
+extras/RedTruck-RutsAndRoll.prj
