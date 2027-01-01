@@ -35,6 +35,7 @@
 #define MI_LoadFolder "MI_LoadFolder"
 #define MI_SaveLevel "MI_SaveLevel"
 #define MI_SaveLevelAs "MI_SaveLevelAs"
+#define MI_ExplodeDeepExr "MI_ExplodeDeepExr"
 #define MI_ExportLevel "MI_ExportLevel"
 #define MI_ExportToSVG "MI_ExportToSVG"
 #define MI_ExportAllLevels "MI_ExportAllLevels"

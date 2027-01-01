@@ -31,6 +31,9 @@ if(BUILD_EXR_DOCUMENT_TESTS OR BUILD_EXR_TESTS)
     add_executable(exrpack_test tests/exrpack_test.cpp)
     target_link_libraries(exrpack_test PRIVATE otexrdocument OpenEXR::OpenEXR)
     add_test(NAME exrpack COMMAND exrpack_test)
+    add_executable(deepexplode_test tests/deepexplode_test.cpp)
+    target_link_libraries(deepexplode_test PRIVATE otexrdocument)
+    add_test(NAME deepexplode COMMAND deepexplode_test)
 endif()
 
 # Exercise the real scene loader and renderer only in the application build.

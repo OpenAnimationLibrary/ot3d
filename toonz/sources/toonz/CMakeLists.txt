@@ -274,6 +274,7 @@ set(SOURCES
     previewer.cpp
     primitivelibrary.cpp
     chatgptmodelpanel.cpp
+    explodeexr.cpp
     previewfxmanager.cpp
     ruler.cpp
     scanlist.cpp
