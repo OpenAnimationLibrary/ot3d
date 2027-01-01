@@ -469,9 +469,10 @@ QMenuBar *StackedMenuBar::loadMenuBar(const TFilePath &fp) {
             if (title == QStringLiteral("Windows")) {
               ensureAlignmentPanelAction(menu);
               addExrInspector(menu);
-              ensureActionsAfter(menu, MI_OpenFileBrowser,
-                                 {MI_OpenPrimitiveLibrary, MI_OpenDecalManager,
-                                  MI_OpenVectorActions});
+              ensureActionsAfter(
+                  menu, MI_OpenFileBrowser,
+                  {MI_OpenPrimitiveLibrary, MI_OpenDecalManager,
+                   MI_OpenVectorActions, MI_OpenChatGPTModelGenerator});
             }
             if (title == QStringLiteral("Render")) {
               ensureLiveRenderAction(menu);
@@ -651,6 +652,7 @@ QMenuBar *StackedMenuBar::createCleanupMenuBar() {
   QMenu *windowsMenu = addMenu(tr("Windows"), cleanupMenuBar);
   addMenuItem(windowsMenu, MI_OpenFileBrowser);
   addMenuItem(windowsMenu, MI_OpenPrimitiveLibrary);
+  addMenuItem(windowsMenu, MI_OpenChatGPTModelGenerator);
   addMenuItem(windowsMenu, MI_OpenDecalManager);
   addMenuItem(windowsMenu, MI_OpenVectorActions);
   addExrInspector(windowsMenu);
@@ -829,6 +831,7 @@ QMenuBar *StackedMenuBar::createPltEditMenuBar() {
   QMenu *windowsMenu = addMenu(tr("Windows"), pltEditMenuBar);
   addMenuItem(windowsMenu, MI_OpenFileBrowser);
   addMenuItem(windowsMenu, MI_OpenPrimitiveLibrary);
+  addMenuItem(windowsMenu, MI_OpenChatGPTModelGenerator);
   addMenuItem(windowsMenu, MI_OpenDecalManager);
   addMenuItem(windowsMenu, MI_OpenVectorActions);
   addExrInspector(windowsMenu);
@@ -1023,6 +1026,7 @@ QMenuBar *StackedMenuBar::createInknPaintMenuBar() {
   addMenuItem(windowsMenu, MI_OpenColorModel);
   addMenuItem(windowsMenu, MI_OpenFileBrowser);
   addMenuItem(windowsMenu, MI_OpenPrimitiveLibrary);
+  addMenuItem(windowsMenu, MI_OpenChatGPTModelGenerator);
   addMenuItem(windowsMenu, MI_OpenDecalManager);
   addMenuItem(windowsMenu, MI_OpenVectorActions);
   addExrInspector(windowsMenu);
@@ -1215,6 +1219,7 @@ QMenuBar *StackedMenuBar::createXsheetMenuBar() {
   addMenuItem(windowsMenu, MI_OpenComboViewer);
   addMenuItem(windowsMenu, MI_OpenFileBrowser);
   addMenuItem(windowsMenu, MI_OpenPrimitiveLibrary);
+  addMenuItem(windowsMenu, MI_OpenChatGPTModelGenerator);
   addMenuItem(windowsMenu, MI_OpenDecalManager);
   addMenuItem(windowsMenu, MI_OpenVectorActions);
   addExrInspector(windowsMenu);
@@ -1293,6 +1298,7 @@ QMenuBar *StackedMenuBar::createBatchesMenuBar() {
   QMenu *windowsMenu = addMenu(tr("Windows"), batchesMenuBar);
   addMenuItem(windowsMenu, MI_OpenFileBrowser);
   addMenuItem(windowsMenu, MI_OpenPrimitiveLibrary);
+  addMenuItem(windowsMenu, MI_OpenChatGPTModelGenerator);
   addMenuItem(windowsMenu, MI_OpenDecalManager);
   addMenuItem(windowsMenu, MI_OpenVectorActions);
   addExrInspector(windowsMenu);
@@ -1721,6 +1727,7 @@ QMenuBar *StackedMenuBar::createFullMenuBar() {
   windowsMenu->addSeparator();
   addMenuItem(windowsMenu, MI_OpenFileBrowser);
   addMenuItem(windowsMenu, MI_OpenPrimitiveLibrary);
+  addMenuItem(windowsMenu, MI_OpenChatGPTModelGenerator);
   addMenuItem(windowsMenu, MI_OpenDecalManager);
   addMenuItem(windowsMenu, MI_OpenVectorActions);
   addExrInspector(windowsMenu);

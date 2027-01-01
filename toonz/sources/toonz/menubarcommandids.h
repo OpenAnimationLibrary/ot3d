@@ -512,6 +512,7 @@
 #define MI_ZoomInAndFitPanel "MI_ZoomInAndFitPanel"
 #define MI_ZoomOutAndFitPanel "MI_ZoomOutAndFitPanel"
 
+#define MI_OpenChatGPTModelGenerator "MI_OpenChatGPTModelGenerator"
 #define MI_OpenPrimitiveLibrary "MI_OpenPrimitiveLibrary"
 #define MI_OpenDecalManager "MI_OpenDecalManager"
 #define MI_OpenVectorActions "MI_OpenVectorActions"
