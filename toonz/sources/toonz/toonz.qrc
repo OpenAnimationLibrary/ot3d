@@ -5,6 +5,7 @@
 		<file>primitives/Cylinder.glb</file>
 		<file>primitives/Cone.glb</file>
 		<file>3dlibrary/BadgerTank.txt</file>
+		<file>3dlibrary/RedTruck.txt</file>
 		<file alias="3dlibrary/OT3D-Test-Pipe.mdl">../../../doc/ot3d/samples/OT3D-Test-Pipe.mdl</file>
 		<file>icons/dark/actions/16/select_align_left.svg</file>
 		<file>icons/dark/actions/16/select_align_right.svg</file>
