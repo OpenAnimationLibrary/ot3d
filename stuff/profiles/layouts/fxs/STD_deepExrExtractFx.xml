@@ -1,0 +1,16 @@
+<fxlayout>
+  <page name="Deep EXR Extract">
+    <label>"Absolute file path. Part and sample indices start at zero."</label>
+    <control>file</control>
+    <control>part</control>
+    <control>selection</control>
+    <control>sampleIndex</control>
+    <control>nearDepth</control>
+    <control>farDepth</control>
+    <control>channel</control>
+    <control>identifier</control>
+    <control>invert</control>
+    <control>output</control>
+    <control>normalizeDepth</control>
+  </page>
+</fxlayout>

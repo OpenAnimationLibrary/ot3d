@@ -142,6 +142,7 @@ set(SOURCES
     openexraovfx.cpp
     exrpassfx.cpp
     deepexrcompositefx.cpp
+    deepexrextractfx.cpp
     palettefilterfx.cpp
     particles.cpp
     particlesengine.cpp
