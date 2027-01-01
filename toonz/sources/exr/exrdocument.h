@@ -35,4 +35,8 @@ DeepImage readDeepScanlines(const std::filesystem::path &path, int index = 0,
 void writeDeepScanlines(const std::filesystem::path &path,
                         const DeepImage &image,
                         const DeepLimits &limits = DeepLimits());
+
+// Write a new, origin-based float RGBA frame in a caller-owned scratch folder.
+void writeSplitFrame(const std::filesystem::path &path, Window display,
+                     const std::vector<std::array<float, 4>> &pixels);
 }  // namespace otexr

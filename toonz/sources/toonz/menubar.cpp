@@ -460,8 +460,10 @@ QMenuBar *StackedMenuBar::loadMenuBar(const TFilePath &fp) {
                 title == QStringLiteral("Files"))
               updateFileMenu(menu);
             if (title == QStringLiteral("Level") ||
-                title == QStringLiteral("Levels"))
+                title == QStringLiteral("Levels")) {
               ensureActionsAfter(menu, MI_Tracking, {T_AMBones, T_AMSculpt});
+              ensureActionsAfter(menu, MI_ExportLevel, {MI_ExplodeDeepExr});
+            }
             if (title == QStringLiteral("View"))
               ensureActionsAfter(menu, MI_ViewCamera,
                                  {MI_3DWireframe, MI_Frame3DGroupCamera});
@@ -1122,6 +1124,7 @@ QMenuBar *StackedMenuBar::createXsheetMenuBar() {
   addMenuItem(levelsMenu, MI_SaveLevelAs);
   addMenuItem(levelsMenu, MI_ExportLevel);
   addMenuItem(levelsMenu, MI_ExportToSVG);
+  addMenuItem(levelsMenu, MI_ExplodeDeepExr);
   addMenuItem(levelsMenu, MI_OpenRecentLevel);
   addMenuItem(levelsMenu, MI_LevelSettings);
   addMenuItem(levelsMenu, MI_CanvasSize);
@@ -1501,6 +1504,7 @@ QMenuBar *StackedMenuBar::createFullMenuBar() {
   addMenuItem(levelMenu, MI_OpenRecentLevel);
   addMenuItem(levelMenu, MI_ExportLevel);
   addMenuItem(levelMenu, MI_ExportToSVG);
+  addMenuItem(levelMenu, MI_ExplodeDeepExr);
   addMenuItem(levelMenu, MI_ExportAllLevels);
   levelMenu->addSeparator();
   addMenuItem(levelMenu, MI_AddFrames);

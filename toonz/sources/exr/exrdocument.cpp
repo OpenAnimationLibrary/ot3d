@@ -11,6 +11,7 @@
 #include <OpenEXR/ImfIO.h>
 #include <OpenEXR/ImfMultiPartInputFile.h>
 #include <OpenEXR/ImfName.h>
+#include <OpenEXR/ImfOutputFile.h>
 #include <OpenEXR/ImfPartType.h>
 
 #include <cmath>
@@ -314,6 +315,33 @@ void writeDeepScanlines(const std::filesystem::path &path,
     file.writePixels(int(layout.height));
   }
   // The file destructor writes the final scanline offset table.
+  stream.close();
+}
+
+void writeSplitFrame(const std::filesystem::path &path, Window display,
+                     const std::vector<std::array<float, 4>> &pixels) {
+  const auto width  = int64_t(display.maxX) - display.minX + 1;
+  const auto height = int64_t(display.maxY) - display.minY + 1;
+  if (width <= 0 || height <= 0 || width > INT32_MAX || height > INT32_MAX ||
+      uint64_t(width * height) != pixels.size() ||
+      pixels.size() > frameLimits().pixels)
+    throw std::runtime_error("Invalid flat EXR dimensions");
+  Exr::Header header{int(width), int(height)};
+  Exr::FrameBuffer buffer;
+  const char *names[] = {"R", "G", "B", "A"};
+  for (int c = 0; c < 4; ++c) {
+    header.channels().insert(names[c], Exr::Channel(Exr::FLOAT));
+    buffer.insert(names[c],
+                  Exr::Slice::Make(Exr::FLOAT, &pixels.front()[c],
+                                   header.dataWindow(), sizeof(pixels.front()),
+                                   size_t(width) * sizeof(pixels.front())));
+  }
+  NativeOutputStream stream(path);
+  {
+    Exr::OutputFile file(stream, header, 1);
+    file.setFrameBuffer(buffer);
+    file.writePixels(int(height));
+  }
   stream.close();
 }
 }  // namespace otexr
