@@ -216,6 +216,7 @@
     STD_openExrAovFx
     STD_exrPassFx
     STD_deepExrCompositeFx
+    STD_deepExrExtractFx
     STD_nothingFx
   </Utility>
 </fxs>
